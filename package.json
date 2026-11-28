@@ -9,7 +9,14 @@
     "lint": "next lint",
     "seed": "tsx scripts/seed-account.ts",
     "reset": "tsx scripts/reset-account.ts",
-    "test:optimistic": "vitest run --config vitest.optimistic.config.mts"
+    "test:optimistic": "vitest run --config vitest.optimistic.config.mts",
+    "db:limitless:status": "node scripts/limitless-db.mjs status",
+    "db:limitless:apply": "node scripts/limitless-db.mjs apply",
+    "db:limitless:check": "node scripts/limitless-db.mjs check",
+    "db:limitless:verify": "node scripts/limitless-db.mjs verify",
+    "test:auth": "vitest run --config vitest.auth.config.mts",
+    "archive:import": "node scripts/limitless/import_archive.mjs",
+    "test:archive": "vitest run --config vitest.archive.config.mts"
   },
   "dependencies": {
     "@radix-ui/react-dialog": "^1.1.14",
@@ -20,6 +27,8 @@
     "@radix-ui/react-slot": "^1.2.3",
     "@radix-ui/react-switch": "^1.2.6",
     "@radix-ui/react-tooltip": "^1.2.8",
+    "@supabase/ssr": "0.12.7",
+    "@supabase/supabase-js": "2.119.2",
     "@tiptap/extension-link": "^2.14.0",
     "@tiptap/react": "^2.14.0",
     "@tiptap/starter-kit": "^2.14.0",

@@ -1,0 +1,2 @@
+// Private signing configuration stays local.
+#include? "Local.xcconfig"

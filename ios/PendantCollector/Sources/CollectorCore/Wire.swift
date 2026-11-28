@@ -1,0 +1,198 @@
+import Foundation
+
+public enum Wire {
+    public enum Command {
+        case status, info, syncClock(UInt64), download, recordOnly, acknowledge(UInt64)
+
+        public func packet(_ counter: UInt64) -> Data {
+            let request: Data
+            switch self {
+            case .status: request = bytes(21, Data())
+            case .info: request = bytes(14, Data())
+            case .syncClock(let epochMs): request = bytes(6, int(1, epochMs))
+            case .download: request = bytes(8, int(1, 1) + int(2, 0))
+            case .recordOnly: request = bytes(8, int(1, 0) + int(2, 0))
+            case .acknowledge(let through): request = bytes(7, int(1, through))
+            }
+            return int(1, counter) + int(2, 0) + int(3, 1)
+                + bytes(4, request + bytes(30, int(1, counter + 1) + int(2, 0)))
+        }
+    }
+
+    enum Field {
+        case value(Int, UInt64)
+        case bytes(Int, Data)
+    }
+
+    static func varint(_ number: UInt64) -> Data {
+        var n = number, result = Data()
+        while n > 127 { result.append(UInt8(n & 127) | 128); n >>= 7 }
+        result.append(UInt8(n))
+        return result
+    }
+
+    static func int(_ id: Int, _ value: UInt64) -> Data { varint(UInt64(id << 3)) + varint(value) }
+    static func bytes(_ id: Int, _ data: Data) -> Data {
+        varint(UInt64(id << 3 | 2)) + varint(UInt64(data.count)) + data
+    }
+
+    static func fields(_ data: Data) -> [Field]? {
+        var i = data.startIndex
+        func next() -> UInt64? {
+            var n: UInt64 = 0
+            for shift in stride(from: 0, through: 63, by: 7) {
+                guard i < data.endIndex else { return nil }
+                let octet = data[i]
+                i += 1
+                guard shift != 63 || octet <= 1 else { return nil }
+                n |= UInt64(octet & 127) << shift
+                if octet < 128 { return n }
+            }
+            return nil
+        }
+        var out = [Field]()
+        while i < data.endIndex {
+            guard let tag = next(), tag >> 3 > 0, tag >> 3 < (1 << 29) else { return nil }
+            let id = Int(tag >> 3)
+            switch tag & 7 {
+            case 0:
+                guard let value = next() else { return nil }
+                out.append(.value(id, value))
+            case 2:
+                guard let size = next(), size <= UInt64(data.endIndex - i) else { return nil }
+                let end = i + Int(size)
+                out.append(.bytes(id, data.subdata(in: i..<end)))
+                i = end
+            case 1, 5:
+                let size = tag & 7 == 1 ? 8 : 4
+                guard size <= data.endIndex - i else { return nil }
+                i += size
+            default: return nil
+            }
+        }
+        return out
+    }
+
+    static func value(_ id: Int, _ fields: [Field]) -> UInt64? {
+        for case .value(id, let value) in fields { return value }
+        return nil
+    }
+    static func blob(_ id: Int, _ fields: [Field]) -> Data? {
+        for case .bytes(id, let value) in fields { return value }
+        return nil
+    }
+
+    public struct Reassembler {
+        private var buf: [UInt64: [UInt64: Data]] = [:]
+        private var sizes: [UInt64: UInt64] = [:]
+        public init() {}
+        public mutating func accept(_ data: Data) -> Data? {
+            guard let f = fields(data), let n = value(3, f), (1...64).contains(n),
+                  let payload = blob(4, f), payload.count <= 1024 else { return nil }
+            let id = value(1, f) ?? 0, offset = value(2, f) ?? 0
+            guard offset < n else { return nil }
+            if n == 1 { return payload }
+            if sizes[id] != n || (buf[id]?[offset].map { $0 != payload } ?? false) {
+                if buf.count >= 16 { buf.removeAll(); sizes.removeAll() }
+                buf[id] = [:]
+                sizes[id] = n
+            }
+            buf[id]?[offset] = payload
+            guard let parts = buf[id], parts.count == Int(n) else { return nil }
+            buf[id] = nil; sizes[id] = nil
+            return parts.sorted { $0.key < $1.key }.reduce(into: Data()) { $0 += $1.value }
+        }
+    }
+
+    public struct Storage {
+        public let oldest: UInt64
+        public let newest: UInt64?
+        public let free: UInt64?
+        public let total: UInt64?
+    }
+
+    public struct Page {
+        public let index: UInt64
+        public let timestampMs: UInt64?
+        public let frames: [Data]
+        public let hadAudioFields: Bool
+    }
+
+    public static func storagePageIndex(_ payload:Data)->UInt64? {
+        guard let envelope=fields(payload),let raw=blob(2,envelope),let page=fields(raw),blob(6,page) != nil,let index=value(5,page),index<UInt32.max else{return nil}
+        return index
+    }
+
+    public enum Reply {
+        case firmware(String)
+        case storage(Storage)
+        case page(Page)
+
+        public init?(_ payload: Data) {
+            guard let message = fields(payload) else { return nil }
+            if let info = blob(1, message).flatMap(fields),
+               let version = blob(3, info).flatMap({ String(data: $0, encoding: .utf8) }), !version.isEmpty {
+                self = .firmware(version)
+            } else if let status = blob(5, message).flatMap(fields),
+                      let store = blob(5, status).flatMap(fields) {
+                let newest = value(2, store)
+                self = .storage(Storage(oldest: value(1, store) ?? 0,
+                                        newest: newest.flatMap { $0 < UInt32.max ? $0 : nil },
+                                        free: value(4, store), total: value(5, store)))
+            } else if let page = blob(2, message).flatMap(fields), let raw = blob(6, page),
+                      let body = fields(raw), let pageIndex = value(5, page), pageIndex < UInt32.max {
+                var frames = [Data]()
+                var hadAudioFields = false
+                func extract(_ data: Data, depth: Int) {
+                    guard depth < 8, let list = fields(data) else { return }
+                    for case .bytes(_, let bytes) in list {
+                        if (10...200).contains(bytes.count),
+                           let toc = bytes.first, [0xb8, 0x78, 0xf8, 0xb0, 0x70, 0xf0].contains(toc) {
+                            frames.append(bytes)
+                        } else if bytes.count >= 10 {
+                            extract(bytes, depth: depth + 1)
+                        }
+                    }
+                }
+                for case .bytes(3, let record) in body {
+                    if let audio = fields(record).flatMap({ blob(2, $0) }), audio.count >= 10 {
+                        hadAudioFields = true
+                        extract(audio, depth: 0)
+                    }
+                }
+                self = .page(Page(index: pageIndex, timestampMs: value(1, body),
+                                  frames: frames, hadAudioFields: hadAudioFields))
+            } else { return nil }
+        }
+    }
+
+    public static func ogg(_ frames: [Data]) -> Data {
+        guard !frames.isEmpty, frames.allSatisfy({ (1...254).contains($0.count) }) else { return Data() }
+        func le<T: FixedWidthInteger>(_ n: T) -> Data { withUnsafeBytes(of: n.littleEndian) { Data($0) } }
+        var output = Data()
+        var seq: UInt32 = 0
+        func append(_ packets: [Data], granule: UInt64, flags: UInt8) {
+            var page = Data("OggS".utf8) + Data([0, flags]) + le(granule)
+            page += le(UInt32(0xdee9106)) + le(seq) + le(UInt32(0))
+            page += Data([UInt8(packets.count)] + packets.map { UInt8($0.count) })
+            for packet in packets { page += packet }
+            let crc = page.reduce(UInt32(0)) { acc, octet in
+                var n = acc ^ (UInt32(octet) << 24)
+                for _ in 0..<8 { n = (n << 1) ^ (n & 0x8000_0000 == 0 ? 0 : 0x04c11db7) }
+                return n
+            }
+            page.replaceSubrange(22..<26, with: le(crc))
+            output += page
+            seq += 1
+        }
+        append([Data("OpusHead".utf8) + Data([1, 1, 0, 0]) + le(UInt32(16000)) + Data([0, 0, 0])],
+               granule: 0, flags: 2)
+        let vendor = Data("Pendant Probe".utf8)
+        append([Data("OpusTags".utf8) + le(UInt32(vendor.count)) + vendor + le(UInt32(0))], granule: 0, flags: 0)
+        for i in stride(from: 0, to: frames.count, by: 40) {
+            let end = min(i + 40, frames.count)
+            append(Array(frames[i..<end]), granule: UInt64(end) * 960, flags: end == frames.count ? 4 : 0)
+        }
+        return output
+    }
+}
