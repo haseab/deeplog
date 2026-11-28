@@ -8,6 +8,7 @@ public struct UploadBundle: Codable, Sendable {
     public let streamId: String
     public let firstPage: UInt64
     public let pages: [String]
+    public let precedingGap: CollectionGap?
 }
 public struct PendingUpload: Codable, Sendable {
     public let id: String
@@ -24,6 +25,7 @@ public struct CollectorStream: Codable, Sendable {
     public let first: UInt64
     public var acknowledged: UInt64?
     public var chunks: [PendingUpload]
+    public let precedingGap: CollectionGap?
 }
 public enum CustodyError: Error {
     case conflictingPage, missingPage, checkpointBeyondLocalCopy, unknownStream
@@ -58,17 +60,116 @@ public actor PageStore {
         #endif
     }
     private func read(_ pendant:String,_ stream:String) throws -> CollectorStream {
-        try JSONDecoder().decode(CollectorStream.self,from:Data(contentsOf:directory(pendant,stream).appendingPathComponent("stream.json")))
+        guard pendant.range(of:"^[a-zA-Z0-9_-]{1,200}$",options:.regularExpression) != nil,
+              UUID(uuidString:stream) != nil else {throw CustodyError.unknownStream}
+        let state=try JSONDecoder().decode(CollectorStream.self,from:Data(contentsOf:directory(pendant,stream).appendingPathComponent("stream.json")))
+        guard state.pendant==pendant,state.id==stream,state.first<UInt32.max else {throw CustodyError.unknownStream}
+        let chunks=try state.chunks.map { chunk -> PendingUpload in
+            guard UUID(uuidString:chunk.id) != nil,chunk.pendant==pendant,chunk.stream==stream,
+                  chunk.first>=state.first,chunk.last>=chunk.first,chunk.last<UInt32.max else {throw CustodyError.conflictingPage}
+            // iOS can relocate the data container during an application update.
+            let file=directory(pendant,stream).appendingPathComponent(chunk.id+".upload.json")
+            return PendingUpload(id:chunk.id,file:file,pendant:pendant,stream:stream,first:chunk.first,last:chunk.last,uploaded:chunk.uploaded)
+        }
+        return CollectorStream(pendant:pendant,id:stream,first:state.first,acknowledged:state.acknowledged,chunks:chunks,precedingGap:state.precedingGap)
     }
     private func write(_ stream:CollectorStream) throws {
         try save(stream,to:directory(stream.pendant,stream.id).appendingPathComponent("stream.json"))
     }
-    public func prepare(pendant:String,first:UInt64) throws -> CollectorStream {
-        if let id=active[pendant] {return try read(pendant,id)}
-        let stream=CollectorStream(pendant:pendant,id:UUID().uuidString.lowercased(),first:first,acknowledged:nil,chunks:[])
+    public func prepare(pendant:String,first:UInt64,allowGapRecovery:Bool=true) throws -> CollectorStream {
+        guard first<UInt32.max else {throw CustodyError.conflictingPage}
+        if let id=active[pendant] {
+            let state=try read(pendant,id)
+            if allowGapRecovery,let next=gapStart(state,deviceOldest:first) {
+                return try recoverGap(state,missingFrom:next,deviceOldest:first)
+            }
+            return state
+        }
+        let stream=CollectorStream(pendant:pendant,id:UUID().uuidString.lowercased(),first:first,acknowledged:nil,chunks:[],precedingGap:nil)
         try write(stream)
         active[pendant]=stream.id;try save(active,to:root.appendingPathComponent("active.json"))
         return stream
+    }
+    private func gapStart(_ state:CollectorStream,deviceOldest:UInt64) -> UInt64? {
+        let next=state.chunks.map(\.last).max().map{$0+1} ?? state.first
+        guard deviceOldest>next,state.chunks.allSatisfy({$0.uploaded}),
+              !FileManager.default.fileExists(atPath:directory(state.pendant,state.id).appendingPathComponent(String(next)+".bin").path) else {return nil}
+        return next
+    }
+    public func hasStream(pendant:String) -> Bool {active[pendant] != nil}
+    public func needsGapRecovery(pendant:String,deviceOldest:UInt64) throws -> Bool {
+        guard let id=active[pendant] else{return false}
+        return gapStart(try read(pendant,id),deviceOldest:deviceOldest) != nil
+    }
+    public func observeDevice(_ storage:Wire.Storage) throws {
+        struct Observation:Encodable {let observedAt:String;let storage:Wire.Storage}
+        try save(Observation(observedAt:ISO8601DateFormatter().string(from:Date()),storage:storage),to:root.appendingPathComponent("device-state.json"))
+    }
+    private func recoverGap(_ old:CollectorStream,missingFrom:UInt64,deviceOldest:UInt64) throws -> CollectorStream {
+        let folder=directory(old.pendant,old.id)
+        let files=try FileManager.default.contentsOfDirectory(at:folder,includingPropertiesForKeys:nil)
+        let indices=files.filter{$0.pathExtension=="bin"}.compactMap{UInt64($0.deletingPathExtension().lastPathComponent)}.filter{$0>=missingFrom}.sorted()
+        let origin=min(indices.first ?? deviceOldest,deviceOldest)
+        guard origin>missingFrom else {throw CustodyError.conflictingPage}
+        let ledgerFile=root.appendingPathComponent("gaps.json")
+        var gaps=FileManager.default.fileExists(atPath:ledgerFile.path) ? try JSONDecoder().decode([SavedCollectionGap].self,from:Data(contentsOf:ledgerFile)) : []
+        let saved:SavedCollectionGap
+        if let prior=gaps.first(where:{$0.gap.previousStreamId==old.id && $0.gap.firstMissingPage==missingFrom && $0.firstPage==origin}) {
+            saved=prior
+        }else{
+            let formatter=ISO8601DateFormatter();formatter.formatOptions=[.withInternetDateTime,.withFractionalSeconds]
+            let gap=CollectionGap(previousStreamId:old.id,firstMissingPage:missingFrom,lastMissingPage:origin-1,observedAt:formatter.string(from:Date()))
+            saved=SavedCollectionGap(streamId:UUID().uuidString.lowercased(),firstPage:origin,gap:gap)
+            gaps.append(saved)
+            // Persist the transition identity before copying, so an interrupted
+            // transition retries the same stream without discarding the source.
+            try save(gaps,to:ledgerFile)
+        }
+        guard UUID(uuidString:saved.streamId) != nil else {throw CustodyError.unknownStream}
+        let state=CollectorStream(pendant:old.pendant,id:saved.streamId,first:origin,acknowledged:nil,chunks:[],precedingGap:saved.gap)
+        let destination=directory(old.pendant,state.id)
+        for index in indices where index>=origin {
+            let bytes=try Data(contentsOf:folder.appendingPathComponent(String(index)+".bin"))
+            let file=destination.appendingPathComponent(String(index)+".bin")
+            if FileManager.default.fileExists(atPath:file.path) {
+                guard try Data(contentsOf:file)==bytes else {throw CustodyError.conflictingPage}
+            }else{try durableCopy(bytes,to:file)}
+        }
+        try write(state)
+        let previous=active
+        active[old.pendant]=state.id
+        do{try save(active,to:root.appendingPathComponent("active.json"))}
+        catch{active=previous;throw error}
+        // The previous stream and every original page remain intact. Its server
+        // checkpoint is never advanced across the observed missing range.
+        return state
+    }
+    private func durableCopy(_ bytes:Data,to file:URL) throws {
+        try FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
+        try durable(bytes,to:file)
+    }
+    public func beginStream(pendant:String,first:UInt64) throws -> CollectorStream {
+        guard first<UInt32.max else {throw CustodyError.conflictingPage}
+        let state=CollectorStream(pendant:pendant,id:UUID().uuidString.lowercased(),first:first,acknowledged:nil,chunks:[],precedingGap:nil)
+        try write(state)
+        let previous=active
+        active[pendant]=state.id
+        do{try save(active,to:root.appendingPathComponent("active.json"))}
+        catch{active=previous;throw error}
+        return state
+    }
+    private func savedStreams() throws -> [CollectorStream] {
+        var states=[CollectorStream]()
+        for pendant in active.keys {
+            let parent=root.appendingPathComponent(pendant,isDirectory:true)
+            for folder in try FileManager.default.contentsOfDirectory(at:parent,includingPropertiesForKeys:nil) {
+                let id=folder.lastPathComponent
+                guard UUID(uuidString:id) != nil,
+                      FileManager.default.fileExists(atPath:folder.appendingPathComponent("stream.json").path) else {continue}
+                states.append(try read(pendant,id))
+            }
+        }
+        return states
     }
     public func append(_ payload:Data,index:UInt64,pendant:String,stream:String) throws -> Bool {
         let state=try read(pendant,stream)
@@ -97,7 +198,7 @@ public actor PageStore {
         }
         guard !pages.isEmpty,(pages.count>=minimumPages || pages.reduce(0,{$0+$1.utf8.count})>1_800_000) else {return nil}
         let id=UUID().uuidString.lowercased(),file=folder.appendingPathComponent(id+".upload.json")
-        try save(UploadBundle(pendantId:pendant,streamId:stream,firstPage:state.first,pages:pages),to:file)
+        try save(UploadBundle(pendantId:pendant,streamId:stream,firstPage:state.first,pages:pages,precedingGap:state.precedingGap),to:file)
         let upload=PendingUpload(id:id,file:file,pendant:pendant,stream:stream,first:start,last:last,uploaded:false)
         state.chunks.append(upload);try write(state)
         return upload
@@ -109,14 +210,12 @@ public actor PageStore {
     }
     public func pending() throws -> [PendingUpload] {
         var uploads=[PendingUpload]()
-        for (pendant,id) in active {
-            uploads += try read(pendant,id).chunks.filter{!$0.uploaded}
-        }
+        for state in try savedStreams() {uploads += state.chunks.filter{!$0.uploaded}}
         return uploads.sorted{$0.first<$1.first}
     }
     public func markUploaded(id:String) throws {
-        for (pendant,stream) in active {
-            var state=try read(pendant,stream)
+        for saved in try savedStreams() {
+            var state=saved
             if let index=state.chunks.firstIndex(where:{$0.id==id}) {
                 state.chunks[index].uploaded=true;try write(state);return
             }

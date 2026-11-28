@@ -75,6 +75,21 @@ export function validateBundle(value, options = { decodeAudio: true }) {
     !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value.streamId||"")||
     !Number.isSafeInteger(value.firstPage)||value.firstPage<0||
     !Array.isArray(value.pages)||value.pages.length<1||value.pages.length>96)throw new Error("Invalid flash bundle");
+  let precedingGap=null;
+  if(value.precedingGap!==undefined) {
+    const gap=value.precedingGap;
+    if(!gap||typeof gap!=="object"||Array.isArray(gap)||
+      Object.keys(gap).some(k=>!["previousStreamId","firstMissingPage","lastMissingPage","observedAt"].includes(k))||
+      !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(gap.previousStreamId||"")||
+      gap.previousStreamId.toLowerCase()===value.streamId.toLowerCase()||
+      !Number.isSafeInteger(gap.firstMissingPage)||gap.firstMissingPage<0||
+      !Number.isSafeInteger(gap.lastMissingPage)||gap.lastMissingPage<gap.firstMissingPage||
+      gap.lastMissingPage!==value.firstPage-1||typeof gap.observedAt!=="string"||
+      !/^\d{4}-\d{2}-\d{2}T/.test(gap.observedAt)||!Number.isFinite(Date.parse(gap.observedAt)))
+      throw new Error("Invalid collection gap");
+    precedingGap={previousStreamId:gap.previousStreamId.toLowerCase(),firstMissingPage:gap.firstMissingPage,
+      lastMissingPage:gap.lastMissingPage,observedAt:new Date(gap.observedAt).toISOString()};
+  }
   const pages=[];let first=null,last=null;const frames=[];
   for(const entry of value.pages){
     if(typeof entry!=="string"||entry.length>90000||!/^[A-Za-z0-9+/]+={0,2}$/.test(entry))throw new Error("Invalid flash page bytes");
@@ -88,7 +103,8 @@ export function validateBundle(value, options = { decodeAudio: true }) {
     if(first===null)first=page.index;last=page.index;
     frames.push(...page.frames);pages.push(page);
   }
-  const canonical={pendantId:value.pendantId,streamId:value.streamId,firstPage:value.firstPage,pages:value.pages};
+  const canonical={pendantId:value.pendantId,streamId:value.streamId,firstPage:value.firstPage,pages:value.pages,
+    ...(precedingGap?{precedingGap}:{})};
   const bytes=Buffer.from(JSON.stringify(canonical));
   if(bytes.length>2097152)throw new Error("Flash bundle is too large");
   const dated=pages.filter(p=>p.timestamp!==null);

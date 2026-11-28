@@ -23,3 +23,4 @@ REVOKE ALL ON FUNCTION public.transcript_time_cursor(text,timestamptz) FROM PUBL
 GRANT EXECUTE ON FUNCTION public.list_recording_overlaps(timestamptz,timestamptz,integer,timestamptz,text) TO authenticated,service_role;
 GRANT EXECUTE ON FUNCTION public.transcript_time_cursor(text,timestamptz) TO authenticated,service_role;
 NOTIFY pgrst,'reload schema';
+

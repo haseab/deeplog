@@ -104,11 +104,15 @@ public enum Wire {
         }
     }
 
-    public struct Storage {
+    public struct Storage: Codable, Sendable {
         public let oldest: UInt64
         public let newest: UInt64?
         public let free: UInt64?
         public let total: UInt64?
+        public let recordingState: UInt64?
+        public let wifiConnected: Bool?
+        public let backendHost: String?
+        public let backendConfigured: Bool?
     }
 
     public struct Page {
@@ -131,14 +135,22 @@ public enum Wire {
         public init?(_ payload: Data) {
             guard let message = fields(payload) else { return nil }
             if let info = blob(1, message).flatMap(fields),
-               let version = blob(3, info).flatMap({ String(data: $0, encoding: .utf8) }), !version.isEmpty {
+               let version = blob(1, info).flatMap({ String(data: $0, encoding: .utf8) }), !version.isEmpty {
                 self = .firmware(version)
             } else if let status = blob(5, message).flatMap(fields),
                       let store = blob(5, status).flatMap(fields) {
                 let newest = value(2, store)
+                let recording=blob(7,status).flatMap(fields)
+                let wifi=blob(1,status).flatMap(fields)
+                let serverInfo=blob(2,status).flatMap(fields)
+                let server=serverInfo.flatMap{blob(1,$0)}.flatMap{String(data:$0,encoding:.utf8)}
                 self = .storage(Storage(oldest: value(1, store) ?? 0,
                                         newest: newest.flatMap { $0 < UInt32.max ? $0 : nil },
-                                        free: value(4, store), total: value(5, store)))
+                                        free: value(4, store), total: value(5, store),
+                                        recordingState:recording.map{value(1,$0) ?? 0},
+                                        wifiConnected:wifi.map{(value(1,$0) ?? 0) != 0},
+                                        backendHost:server.flatMap{URL(string:$0)?.host},
+                                        backendConfigured:serverInfo.map{_ in !(server ?? "").isEmpty}))
             } else if let page = blob(2, message).flatMap(fields), let raw = blob(6, page),
                       let body = fields(raw), let pageIndex = value(5, page), pageIndex < UInt32.max {
                 var frames = [Data]()

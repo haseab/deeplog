@@ -64,3 +64,36 @@ Keep the original pairing intact during initial checks. This implementation does
 ## Protocol references
 
 The wire format is independently implemented from the previously tested probe and public community protocol notes. References include the [Pendant protocol definitions](https://github.com/sdelcore/pendant-cli/blob/main/proto/pendant.proto) and [protocol notes](https://github.com/sdelcore/pendant-cli/blob/main/PROTOCOL.md). These are reverse-engineered descriptions, not a vendor compatibility guarantee. The decoder deliberately rejects unsupported audio rather than claiming it was transcribed.
+
+## Released pages and collection gaps
+
+Use one active collector during normal operation. Another client can release
+pages before this client downloads them. When the device's oldest available page
+has advanced beyond an unavailable local prefix, the app preserves the previous
+stream and its original files, records an explicit missing range, and starts a
+new stream with retained or available pages. Pending uploads must finish before
+that transition. An interrupted transition reuses its durable identity.
+
+The server stores the observation in collection_gaps with owner-only reads.
+Recording a gap never advances the previous stream's durable, transcription or
+acknowledgement checkpoint. A new stream may acknowledge only its own verified
+pages. A gap observation does not certify that missing audio was transcribed.
+Keep the original service archive until the migration has been reconciled.
+
+Upload file references are resolved against the current iOS data container, so
+an app update does not strand the durable queue at an old absolute path. The
+app also saves content-free device status metadata for recording state, storage
+bounds and network configuration. No microphone audio, Wi-Fi credentials or
+authentication token is included in that status record.
+
+## Fresh pairing after a hardware reset
+
+After preserving outstanding recordings and resetting the device, use Pair
+Pendant in the collector. This clears the client's stale connection attempt,
+discovers the device, and starts a separate collection stream at the device's
+reported origin. Old stream files and pending uploads are retained and continue
+to upload, even if the new device session reuses the same page numbers. A reset
+does not certify the missing or unprocessed pages of an earlier session.
+
+The factory-reset procedure deletes recordings not yet synced to the phone; see
+the [vendor reset documentation](https://help.limitless.ai/en/articles/10547401-how-do-i-factory-reset-my-pendant).

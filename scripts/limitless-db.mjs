@@ -160,8 +160,9 @@ async function check() {
   try{lock=fs.openSync(lockPath,"wx",0o600);fs.writeFileSync(lock,String(process.pid));}
   catch{throw new Error("A validation lock exists; inspect its owner before retrying");}
   const work=fs.mkdtempSync(path.join(runtime,"run-"));
-  const data=path.join(work,"data"),socket=path.join(work,"socket");
-  fs.mkdirSync(socket,{mode:0o700});
+  const data=path.join(work,"data");
+  // Darwin's Unix socket path limit is short even when the checkout is valid.
+  const socket=fs.mkdtempSync(path.join(process.platform==="darwin"?"/tmp":os.tmpdir(),"pendant-pg-"));
   const env={...process.env,PGHOST:socket,PGPORT:"5432",PGDATABASE:"postgres",
     PGUSER:os.userInfo().username,PGSSLMODE:"disable",PGCONNECT_TIMEOUT:"5",
     PGOPTIONS:"-c statement_timeout=180000 -c lock_timeout=10000"};
@@ -231,10 +232,12 @@ GRANT USAGE ON SCHEMA public TO authenticated,service_role;`);
     console.log(output.trim());
   }catch(error){failure=error;throw error;}
   finally {
+    let serverStopped=!started && !fs.existsSync(path.join(data,"postmaster.pid"));
     if(started || fs.existsSync(path.join(data,"postmaster.pid"))){
-      try{await run(pgctl,["-D",data,"-m","fast","-w","stop"],env);}
+      try{await run(pgctl,["-D",data,"-m","fast","-w","stop"],env);serverStopped=true;}
       catch(error){failure ||= error; console.error("The task-owned database could not be stopped; runtime files retained.");}
     }
+    if(serverStopped)fs.rmSync(socket,{recursive:true,force:true});
     progress.finish(failure);
     fs.closeSync(lock);fs.unlinkSync(lockPath);
     if(!failure){
