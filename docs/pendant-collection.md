@@ -97,3 +97,12 @@ does not certify the missing or unprocessed pages of an earlier session.
 
 The factory-reset procedure deletes recordings not yet synced to the phone; see
 the [vendor reset documentation](https://help.limitless.ai/en/articles/10547401-how-do-i-factory-reset-my-pendant).
+
+
+A newly reset device can report a zero boundary while its first delivered page
+is one. After a completed download, an unused provisional zero origin is
+resolved to one only when every page from one through that read boundary is
+saved locally and page zero is absent. The provisional metadata is preserved in
+initial-origin.json. Existing chunks or acknowledged streams are never rebased,
+and a received page zero is included normally. This resolves the initial bound;
+it does not certify a missing page zero as transcribed.
