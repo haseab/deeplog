@@ -18,10 +18,12 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     return auth.finish(NextResponse.json({ error: error instanceof Error ? error.message : "Invalid bundle" }, { status: 400 }));
   }
+  let stage = "configuration";
   try {
     const { client, bucket } = collectionAdmin();
     const key = [auth.settings.ownerId,bundle.canonical.pendantId,bundle.canonical.streamId,
       bundle.first + "-" + bundle.last + "-" + bundle.sha256 + ".json"].join("/");
+    stage = "storage";
     const uploaded = await client.storage.from(bucket).upload(key, bundle.bytes, { contentType: "application/json", upsert: false });
     if (uploaded.error) {
       // An uncertain upload is accepted only after reading back and verifying it.
@@ -30,15 +32,23 @@ export async function POST(request: NextRequest) {
         return auth.finish(NextResponse.json({ error: "Durable upload could not be verified. Keep the local copy and retry." }, { status: 503 }));
       }
     }
+    stage = "registration";
     const { data, error } = await client.rpc("register_audio_chunk", {
       p_owner: auth.settings.ownerId, p_pendant: bundle.canonical.pendantId,
       p_stream: bundle.canonical.streamId, p_origin: bundle.canonical.firstPage,
       p_first: bundle.first, p_last: bundle.last, p_object: key, p_sha: bundle.sha256,
       p_size: bundle.bytes.length, p_start: bundle.start, p_end: bundle.end,
     });
-    if (error) return auth.finish(NextResponse.json({ error: error.code === "23505" ? "Stored page content conflicts with this bundle." : "Chunk registration is unavailable. Keep the local copy and retry." }, { status: error.code === "23505" ? 409 : 503 }));
+    if (error) {
+      // Operational codes only. Provider messages can contain private row values.
+      const code = /^[A-Z0-9_]{1,32}$/.test(error.code || "") ? error.code : "unknown";
+      console.error("pendant_chunk_registration_failed", { code });
+      return auth.finish(NextResponse.json({ error: error.code === "23505" ? "Stored page content conflicts with this bundle." : "Chunk registration is unavailable. Keep the local copy and retry." }, { status: error.code === "23505" ? 409 : 503 }));
+    }
+    stage = "response";
     return auth.finish(NextResponse.json({ chunkId: data.id, stored: true, transcribed: Boolean(data.transcribed_at) }));
   } catch {
+    console.error("pendant_chunk_upload_failed", { stage });
     return auth.finish(NextResponse.json({ error: "Collection is not configured yet. Keep the local copy." }, { status: 503 }));
   }
 }
