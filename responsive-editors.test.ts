@@ -178,7 +178,7 @@ it("description: completes only the item at the caret and keeps editing", async 
   }
 });
 
-it("description: completes activity, item, and context without changing project or tags", async () => {
+it("description: keeps recent timers before the first hyphen and completes items and context", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const storage = new Map<string, string>();
   vi.stubGlobal("localStorage", {
@@ -204,9 +204,9 @@ it("description: completes activity, item, and context without changing project 
     const editor = (host.querySelector(".tiptap") as HTMLElement & { editor: Editor }).editor;
     expect(document.body.textContent).toContain("Contexts");
     await React.act(async () => { editor.commands.setTextSelection(6); });
-    expect(document.body.textContent).toContain("Activities");
-    await React.act(async () => { editor.view.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
-    expect(editor.getText()).toBe("Building - Rev - alpha");
+    expect(document.body.textContent).toContain("Recent Timers");
+    expect(document.body.textContent).toContain("Building - Review navigation - alpha-project");
+    await React.act(async () => { editor.commands.setContent("<p>Building - Rev - alpha</p>", true); });
     await React.act(async () => { editor.commands.setTextSelection(editor.getText().indexOf("Rev") + 4); });
     expect(document.body.textContent).toContain("Description items");
     await React.act(async () => { editor.view.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
@@ -218,7 +218,7 @@ it("description: completes activity, item, and context without changing project 
     expect(editor.getText()).toBe("Building - Review navigation - alpha-project");
     expect(onRecentTimerSelect).not.toHaveBeenCalled();
     expect(host.querySelector(".tiptap")).not.toBeNull();
-    for (const key of ["activities", "items", "contexts"]) {
+    for (const key of ["items", "contexts"]) {
       expect(JSON.parse(storage.get(`deeplog_description_${key}`)!)).toContainEqual(expect.objectContaining({ usageCount: 1 }));
     }
     await React.act(async () => document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
@@ -232,3 +232,55 @@ it("description: completes activity, item, and context without changing project 
     vi.unstubAllGlobals();
   }
 });
+
+for (const input of ["keyboard", "mouse"] as const) {
+  it(`description: ${input} selects a whole historical timer in the first section`, async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const storage = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: vi.fn((key: string, value: string) => { storage.set(key, value); }),
+    });
+    const { updateRecentTimersCache } = await import("./src/lib/recent-timers-cache");
+    const description = "Building - Review navigation - alpha-project";
+    updateRecentTimersCache([{ id: 1, description, project_id: 7, tag_ids: [8] }]);
+    const scroll = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+    vi.useFakeTimers();
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const onRecentTimerSelect = vi.fn();
+    try {
+      await React.act(async () => root.render(React.createElement(ExpandableDescription, {
+        description: "Build", "data-testid": "history-editor", onRecentTimerSelect,
+        projects: [{ id: 7, name: "Example project", color: "#123456" }],
+        availableTags: [{ id: 8, name: "Example tag" }],
+      })));
+      await React.act(async () => host.querySelector('[data-testid="history-editor"]')!.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+      await React.act(async () => { vi.advanceTimersByTime(200); });
+      expect(document.body.textContent).toContain("Recent Timers");
+      expect(document.body.textContent).toContain(description);
+      expect(document.body.textContent).toContain("Example project");
+      expect(document.body.textContent).toContain("Example tag");
+      expect(document.querySelector('[aria-label="Reset recent timer ranking"]')).not.toBeNull();
+      if (input === "keyboard") {
+        const editor = (host.querySelector(".tiptap") as HTMLElement & { editor: Editor }).editor;
+        await React.act(async () => { editor.view.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+      } else {
+        const option = [...document.querySelectorAll(".font-medium.truncate")].find((element) => element.textContent === description)!;
+        await React.act(async () => { option.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+      }
+      expect(onRecentTimerSelect).toHaveBeenCalledWith(expect.objectContaining({ description, projectId: 7, tagIds: [8] }));
+      expect(host.querySelector(".tiptap")).toBeNull();
+      expect(JSON.parse(storage.get("deeplog_description_activities")!)).toContainEqual(expect.objectContaining({ description: "Building", usageCount: 1 }));
+    } finally {
+      await React.act(async () => root.unmount());
+      await React.act(async () => { vi.runOnlyPendingTimers(); });
+      host.remove();
+      HTMLElement.prototype.scrollIntoView = scroll;
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+}
