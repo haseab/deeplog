@@ -2,7 +2,7 @@
 import {createHash} from "node:crypto";
 import {createClient} from "@supabase/supabase-js";
 import {configuration,reporter} from "./runtime.mjs";
-import {validateBundle} from "../../src/lib/collection/flash.mjs";
+import {validateBundle,bundleClockAnchors,flashPage} from "../../src/lib/collection/flash.mjs";
 import {waveFromOpus} from "./audio.mjs";
 
 const env=configuration();
@@ -35,8 +35,32 @@ async function processJob(job,chunk) {
     const bytes=Buffer.from(await stored.data.arrayBuffer());
     if(createHash("sha256").update(bytes).digest("hex")!==chunk.sha256)throw new Error("stored_checksum_mismatch");
     let bundle;
-    try {bundle=validateBundle(JSON.parse(bytes.toString("utf8")));}
-    catch {throw new Error("audio_decode_unsupported");}
+    const source=JSON.parse(bytes.toString("utf8"));
+    const observed=bundleClockAnchors(source);
+    if(observed.length){
+      const rows=observed.map(a=>({owner_id:env.APP_OWNER_ID,pendant_id:chunk.pendant_id,
+        stream_id:chunk.stream_id,run_id:a.run,boot_epoch_ms:a.bootEpochMs,observed_page:a.observedPage,source_chunk_id:chunk.id}));
+      const {error}=await client.from("device_clock_anchors").upsert(rows,
+        {onConflict:"owner_id,pendant_id,stream_id,run_id",ignoreDuplicates:true});
+      if(error)throw new Error("database_unavailable");
+    }
+    const runs=[...new Set(source.pages.map(page=>flashPage(Buffer.from(page,"base64"),true).run).filter(Number.isSafeInteger))];
+    let anchors=[];
+    if(runs.length){
+      const {data,error}=await client.from("device_clock_anchors").select("run_id,boot_epoch_ms")
+        .eq("owner_id",env.APP_OWNER_ID).eq("pendant_id",chunk.pendant_id).eq("stream_id",chunk.stream_id).in("run_id",runs);
+      if(error)throw new Error("database_unavailable");
+      anchors=(data||[]).map(a=>({run:Number(a.run_id),bootEpochMs:Number(a.boot_epoch_ms)}));
+    }
+    try {bundle=validateBundle(source,{clockAnchors:anchors});}
+    catch(error){throw new Error(/clock anchor missing/.test(error.message)?"device_clock_anchor_pending":"audio_decode_unsupported");}
+    // The original object/hash stays immutable; only derived calendar ranges
+    // are corrected before the leased transcript transaction consumes them.
+    if(Date.parse(chunk.recorded_start)!==Date.parse(bundle.start)||Date.parse(chunk.recorded_end)!==Date.parse(bundle.end)){
+      const {error}=await client.from("audio_chunks").update({recorded_start:bundle.start,recorded_end:bundle.end})
+        .eq("owner_id",env.APP_OWNER_ID).eq("id",chunk.id).is("transcribed_at",null);
+      if(error)throw new Error("database_unavailable");
+    }
     let audio=Buffer.alloc(0);
     if(bundle.frames.length) {
       stage(0,"Preparing saved audio");
@@ -66,6 +90,8 @@ async function processJob(job,chunk) {
       result=await response.json();
       if(typeof result.text!=="string")throw new Error("provider_response_invalid");
     }
+    result={...result,recordingClock:{corrected:bundle.clockCorrected,
+      runs:anchors.filter(a=>runs.includes(a.run))}};
     stage(2,"Committing transcript");
     const accepted=await rpc("finish_transcription_job",{p_job:job.id,p_lease:job.lease_id,p_text:result.text,p_result:result});
     if(!accepted)throw new Error("lease_expired");

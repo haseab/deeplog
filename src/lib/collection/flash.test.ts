@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { flashPage, validateBundle, ogg } from "./flash.mjs";
+import { flashPage, validateBundle, ogg, bundleClockAnchors } from "./flash.mjs";
 function integer(n:number){const a=[];do{a.push((n&127)|(n>127?128:0));n=Math.floor(n/128)}while(n);return Buffer.from(a);}
 function value(id:number,n:number){return Buffer.concat([integer(id*8),integer(n)]);}
 function bytes(id:number,data:Buffer){return Buffer.concat([integer(id*8+2),integer(data.length),data]);}
@@ -96,5 +96,43 @@ describe("observed collection gaps",()=>{
   {...gap,unexpected:1},
  ])("rejects an invalid or ambiguous gap observation",invalid=>{
   expect(()=>validateBundle({...base,firstPage:20,pages:[page(20).toString("base64")],precedingGap:invalid})).toThrow(/gap/);
+ });
+});
+
+
+describe("reset clock recovery",()=>{
+ const epoch=1767225600000;
+ function timed(index:number,timestamp:number,uptime:number,run=7,encrypted=false){
+  const sound=bytes(2,bytes(encrypted?13:4,encrypted?Buffer.alloc(24,3):Buffer.from([0xb8,1,2])));
+  return bytes(2,Buffer.concat([value(3,run),value(5,index),bytes(6,Buffer.concat([
+   value(1,timestamp),value(2,uptime),bytes(3,sound)
+  ]))])).toString("base64");
+ }
+ it("recovers earlier pages using a dated page from the same boot without rewriting source",()=>{
+  const input={...base,pages:[timed(0,1500,1500),timed(1,epoch+2500,2500)]};
+  const result=validateBundle(input);
+  expect(result.start).toBe(new Date(epoch+1500).toISOString());
+  expect(result.clockCorrected).toBe(true);expect(result.frames).toHaveLength(2);
+  expect(bundleClockAnchors(input)).toEqual([{run:7,bootEpochMs:epoch,observedPage:1}]);
+  expect(result.canonical.pages).toEqual(input.pages);
+  expect(result.sha256).toBe(validateBundle(input,{decodeAudio:false}).sha256);
+ });
+ it("uses a persisted anchor only for the matching boot run",()=>{
+  const input={...base,pages:[timed(0,4500,4500)]};
+  expect(()=>validateBundle(input)).toThrow(/clock anchor missing/);
+  expect(()=>validateBundle(input,{clockAnchors:[{run:8,bootEpochMs:epoch}]})).toThrow(/clock anchor missing/);
+  const result=validateBundle(input,{clockAnchors:[{run:7,bootEpochMs:epoch}]});
+  expect(result.start).toBe(new Date(epoch+4500).toISOString());
+  expect(result.clockCorrected).toBe(true);
+ });
+ it("retains encrypted or unsupported audio despite having a clock anchor",()=>{
+  expect(()=>validateBundle({...base,pages:[timed(0,3500,3500,7,true)]},
+   {clockAnchors:[{run:7,bootEpochMs:epoch}]})).toThrow(/encoding/);
+ });
+ it("does not treat a reset clock as a calendar date during durable upload",()=>{
+  const before=Date.now();
+  const result=validateBundle({...base,pages:[timed(0,7500,7500)]},{decodeAudio:false});
+  expect(Date.parse(result.start)).toBeGreaterThanOrEqual(before);
+  expect(result.frames).toHaveLength(0);
  });
 });

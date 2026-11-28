@@ -170,13 +170,14 @@ import CollectorCore
     func peripheral(_ device:CBPeripheral,didUpdateNotificationStateFor characteristic:CBCharacteristic,error:Error?) {
         guard peripheral === device,device.state == .connected else{return}
         guard error==nil,characteristic.isNotifying else{issue="Could not receive Pendant data.";return}
-        send(.info)
+        send(.syncClock(UInt64(Date().timeIntervalSince1970*1000)))
     }
     func peripheral(_ device:CBPeripheral,didWriteValueFor characteristic:CBCharacteristic,error:Error?) {
         guard peripheral === device,device.state == .connected else{return}
         guard !writes.isEmpty else{return}
         let command=writes.removeFirst()
         if error != nil {issue="Bluetooth write failed. No unverified pages will be released.";downloading=false;return}
+        if case .syncClock=command {send(.info)}
         if case .info=command {send(.status)}
         if case .acknowledge=command {awaitingAck=true;send(.status)}
     }

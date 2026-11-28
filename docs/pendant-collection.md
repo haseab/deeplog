@@ -106,3 +106,12 @@ saved locally and page zero is absent. The provisional metadata is preserved in
 initial-origin.json. Existing chunks or acknowledged streams are never rebased,
 and a received page zero is included normally. This resolves the initial bound;
 it does not certify a missing page zero as transcribed.
+
+
+A hardware reset can clear the device calendar clock. The collector synchronizes
+it before requesting device status or downloading. Valid dated pages retain a
+boot epoch derived from their monotonic uptime, scoped to owner, device, stream
+and boot run. The worker uses that anchor to recover pre-sync page dates, keeps
+source bytes unchanged, and corrects derived recording ranges before committing
+text. Pages without a matching anchor remain queued. Encryption and decoding
+checks still apply independently.

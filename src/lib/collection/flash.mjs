@@ -36,7 +36,23 @@ function framesIn(data,depth=0){
   }
   return out;
 }
-export function flashPage(payload, tolerateUndecoded = false) {
+const validWallTime=value=>Number.isSafeInteger(value)&&value>=1577836800000&&value<=Date.now()+86400000;
+export function bundleClockAnchors(value) {
+  if(!Array.isArray(value?.pages)||value.pages.length>96)throw new Error("Invalid flash bundle");
+  const anchors=new Map();
+  for(const entry of value.pages){
+    if(typeof entry!=="string"||entry.length>90000)throw new Error("Invalid flash page bytes");
+    const storage=fields(blob(2,fields(Buffer.from(entry,"base64")))||Buffer.alloc(0));
+    const raw=blob(6,storage);if(!raw||number(7,storage))continue;
+    const body=fields(raw),timestamp=number(1,body),uptime=number(2,body),run=number(3,storage),index=number(5,storage);
+    if(body.some(f=>![1,2,3].includes(f.id)))continue;
+    if(Number.isSafeInteger(run)&&run>=0&&Number.isSafeInteger(uptime)&&uptime>=0&&
+       Number.isSafeInteger(index)&&index>=0&&validWallTime(timestamp)&&validWallTime(timestamp-uptime)&&!anchors.has(run))
+      anchors.set(run,{run,bootEpochMs:timestamp-uptime,observedPage:index});
+  }
+  return [...anchors.values()];
+}
+export function flashPage(payload, tolerateUndecoded = false, clockAnchors = []) {
   const envelope=fields(payload),page=blob(2,envelope);
   if(!page)throw new Error("Flash page envelope missing");
   const storage=fields(page),index=number(5,storage),raw=blob(6,storage);
@@ -62,14 +78,23 @@ export function flashPage(payload, tolerateUndecoded = false) {
     }
   }
   if(audio&&!frames.length)throw new Error("Audio page is not decodable");
-  const timestamp=number(1,body);
-  if(frames.length&&(!timestamp||timestamp<1577836800000||timestamp>Date.now()+86400000))throw new Error("Audio page timestamp is invalid");
-  return {index,timestamp:timestamp||null,frames,audio,session:number(2,storage)??null};
+  const originalTimestamp=number(1,body),uptime=number(2,body),run=number(3,storage);
+  let timestamp=validWallTime(originalTimestamp)?originalTimestamp:null,clockCorrected=false;
+  if(timestamp===null){
+    const anchor=clockAnchors.find(a=>a.run===run&&validWallTime(a.bootEpochMs));
+    if(anchor&&Number.isSafeInteger(uptime)&&uptime>=0&&validWallTime(anchor.bootEpochMs+uptime)){
+      timestamp=anchor.bootEpochMs+uptime;clockCorrected=true;
+    }
+  }
+  if(frames.length&&timestamp===null)throw new Error("Audio page clock anchor missing");
+  return {index,timestamp,frames,audio,session:number(2,storage)??null,run:run??null,clockCorrected};
   } catch(error) {
     if (!tolerateUndecoded) throw error;
-    return {index,timestamp:null,frames:[],audio:true,session:number(2,storage)??null,undecoded:true};
+    return {index,timestamp:null,frames:[],audio:true,session:number(2,storage)??null,run:number(3,storage)??null,undecoded:true};
   }
 }
+/** @param {any} value
+ * @param {{decodeAudio?: boolean, clockAnchors?: Array<{run: number, bootEpochMs: number}>}} [options] */
 export function validateBundle(value, options = { decodeAudio: true }) {
   if(!value||typeof value!=="object"||!/^[a-zA-Z0-9_-]{1,200}$/.test(value.pendantId||"")||
     !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value.streamId||"")||
@@ -90,12 +115,14 @@ export function validateBundle(value, options = { decodeAudio: true }) {
     precedingGap={previousStreamId:gap.previousStreamId.toLowerCase(),firstMissingPage:gap.firstMissingPage,
       lastMissingPage:gap.lastMissingPage,observedAt:new Date(gap.observedAt).toISOString()};
   }
+  const observedClockAnchors=bundleClockAnchors(value);
+  const clockAnchors=[...(options.clockAnchors||[]),...observedClockAnchors];
   const pages=[];let first=null,last=null;const frames=[];
   for(const entry of value.pages){
     if(typeof entry!=="string"||entry.length>90000||!/^[A-Za-z0-9+/]+={0,2}$/.test(entry))throw new Error("Invalid flash page bytes");
     const bytes=Buffer.from(entry,"base64");
     if(!bytes.length||bytes.length>65536||bytes.toString("base64")!==entry)throw new Error("Invalid flash page encoding");
-    const page=flashPage(bytes, options.decodeAudio === false);
+    const page=flashPage(bytes, options.decodeAudio === false, clockAnchors);
     if(last!==null&&page.index!==last+1)throw new Error("Flash bundle has a page gap");
     if(page.index<value.firstPage)throw new Error("Flash page precedes stream origin");
     // Flash indices remain contiguous across recording sessions. The original
@@ -111,7 +138,7 @@ export function validateBundle(value, options = { decodeAudio: true }) {
   const start=dated[0]?.timestamp??Date.now();
   const endPage=dated[dated.length-1];
   const end=(endPage?.timestamp??start)+(endPage?.frames.reduce((n,f)=>n+frameTicks(f)/48,0)??0);
-  return {canonical,bytes,sha256:createHash("sha256").update(bytes).digest("hex"),first,last,frames,
+  return {canonical,bytes,sha256:createHash("sha256").update(bytes).digest("hex"),first,last,frames,observedClockAnchors,clockCorrected:pages.some(p=>p.clockCorrected),
     start:new Date(start).toISOString(),end:new Date(Math.max(start,end)).toISOString()};
 }
 export function frameTicks(frame){return [0xb0,0x70,0xf0].includes(frame[0])?480:960;}
