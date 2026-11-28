@@ -65,6 +65,9 @@ BEGIN
    WHERE owner_id=owner AND stream_id='00000000-0000-4000-8000-000000000010';
  IF d.first_page<>20 OR d.durable_through_page IS NOT NULL OR d.transcribed_through_page IS NOT NULL
    OR d.acknowledged_through_page IS NOT NULL THEN RAISE EXCEPTION 'Empty prior stream was falsely certified'; END IF;
+ INSERT INTO public.device_clock_anchors(owner_id,pendant_id,stream_id,run_id,boot_epoch_ms,observed_page,source_chunk_id)
+  VALUES(owner,'example-pendant',stream,7,1767225600000,4,
+    (SELECT id FROM public.audio_chunks WHERE owner_id=owner AND stream_id=stream AND first_page=0));
  SELECT count(*) INTO n FROM public.lifelogs WHERE owner_id=owner;
  IF n<>3 THEN RAISE EXCEPTION 'Unexpected transcript recording count'; END IF;
 END
@@ -73,6 +76,11 @@ SELECT set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000003'
 SET LOCAL ROLE authenticated;
 DO $test$
 BEGIN
+ IF (SELECT count(*) FROM public.device_clock_anchors)<>1 THEN RAISE EXCEPTION 'Owner could not read clock anchor'; END IF;
+ BEGIN
+  DELETE FROM public.device_clock_anchors;
+  RAISE EXCEPTION 'Client changed clock anchors';
+ EXCEPTION WHEN insufficient_privilege THEN NULL; END;
  IF (SELECT count(*) FROM public.collection_gaps)<>2 THEN RAISE EXCEPTION 'Owner could not read gap observations'; END IF;
  BEGIN
   PERFORM public.record_collection_gap('00000000-0000-4000-8000-000000000003','example-pendant',
@@ -90,6 +98,7 @@ RESET ROLE;
 SELECT set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000099',true);
 SET LOCAL ROLE authenticated;
 DO $isolation$ BEGIN
+ IF EXISTS(SELECT 1 FROM public.device_clock_anchors) THEN RAISE EXCEPTION 'Clock anchor leaked to another owner'; END IF;
  IF EXISTS(SELECT 1 FROM public.collection_gaps) THEN RAISE EXCEPTION 'Gap observations leaked to another owner'; END IF;
 END $isolation$;
 RESET ROLE;
