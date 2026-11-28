@@ -1,7 +1,8 @@
 "use client";
 
 import * as React from "react";
-import { searchDescriptionItems } from "@/lib/description-completions";
+import type { DescriptionCompletion } from "@/lib/description-sections";
+import { searchDescriptionItems, searchDescriptionSections } from "@/lib/description-completions";
 import { Clock, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
@@ -28,6 +29,7 @@ type Tag = {
 
 interface RecentTimersPopoverProps {
   descriptionItemsOnly?: boolean;
+  completionContext?: DescriptionCompletion | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   searchQuery: string;
@@ -50,6 +52,7 @@ interface RecentTimersPopoverProps {
 export function RecentTimersPopover({
   open,
   descriptionItemsOnly = false,
+  completionContext,
   onOpenChange,
   searchQuery,
   projects,
@@ -69,13 +72,13 @@ export function RecentTimersPopover({
   const refreshTimers = React.useCallback((): RecentTimerEntry[] => {
     // Re-read local storage when a keyboard ranking reset increments this revision.
     void refreshRevision;
-    const results = descriptionItemsOnly
+    const results = completionContext ? searchDescriptionSections(completionContext, maxResults) : descriptionItemsOnly
       ? searchDescriptionItems(searchQuery, maxResults)
       : searchRecentTimers(searchQuery, maxResults);
     setRecentTimers(results);
     onTimersChange?.(results);
     return results;
-  }, [searchQuery, maxResults, onTimersChange, refreshRevision, descriptionItemsOnly]);
+  }, [searchQuery, maxResults, onTimersChange, refreshRevision, descriptionItemsOnly, completionContext]);
 
   React.useEffect(() => {
     if (!open) return;
@@ -153,7 +156,7 @@ export function RecentTimersPopover({
         <div className="space-y-1">
           <div className="px-3 py-2 text-xs text-muted-foreground font-medium flex items-center gap-2">
             <Clock className="w-3 h-3" />
-            {descriptionItemsOnly ? "Description items" : "Recent Timers"}
+            {completionContext ? ({ activity: "Activities", item: "Description items", context: "Contexts" }[completionContext.section]) : descriptionItemsOnly ? "Description items" : "Recent Timers"}
           </div>
           {recentTimers.map((timer, index) => {
             const project = getProjectById(timer.projectId);
@@ -210,7 +213,7 @@ export function RecentTimersPopover({
                     )}
                   </div>
                 </div>
-                {!descriptionItemsOnly && <button
+                {!completionContext && !descriptionItemsOnly && <button
                   className={cn(
                     "shrink-0 w-6 h-6 rounded-md flex items-center justify-center",
                     "text-muted-foreground hover:text-foreground",

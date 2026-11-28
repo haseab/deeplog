@@ -19,7 +19,7 @@ it("retains items from full descriptions that recent timers shorten", () => {
 });
 
 it("deduplicates case-insensitively and treats matching text as plain text", () => {
-  rememberDescriptionItems(["Review navigation, Publish report", "review navigation, <example>"]);
+  rememberDescriptionItems(["Building - Review navigation, Publish report", "Building - review navigation, <example>"]);
   expect(searchDescriptionItems("nav")).toHaveLength(1);
   expect(searchDescriptionItems("<ex")[0].description).toBe("<example>");
   expect(searchDescriptionItems("Review navigation")).toEqual([]);
@@ -69,7 +69,7 @@ it("evicts the oldest never-selected items and preserves selected items", async 
   recordDescriptionItemSelection("Task 0");
   recordDescriptionItemSelection("TASK 0");
   // Re-encountering an old item must not renew its age or count as selection.
-  rememberDescriptionItems(["Task 1", "New task"]);
+  rememberDescriptionItems(["Building - Task 1", "Building - New task"]);
   const items = readDescriptionItems();
   expect(items).toHaveLength(2000);
   expect(items.find((item) => item.description === "Task 0")?.usageCount).toBe(2);
@@ -85,9 +85,133 @@ it("migrates string caches and never evicts selected items when all slots are pr
   localStorage.setItem("deeplog_description_items", JSON.stringify(Array.from({ length: 2000 }, (_, i) => ({
     description: `Task ${i}`, usageCount: 1, firstSeenAt: i + 1,
   }))));
-  rememberDescriptionItems(["Unused newcomer"]);
+  rememberDescriptionItems(["Building - Unused newcomer"]);
   expect(readDescriptionItems()).toHaveLength(2000);
   recordDescriptionItemSelection("Explicitly chosen newcomer");
   expect(readDescriptionItems()).toHaveLength(2001);
   expect(readDescriptionItems().every((item) => item.usageCount > 0)).toBe(true);
+});
+
+it("keeps separate activity, item, and context pools with hyphenated words intact", async () => {
+  const { readDescriptionItems } = await import("./description-item-cache");
+  rememberDescriptionItems(["Building - Fix sign-in, Review navigation - alpha-project", "Investigating"]);
+  expect(readDescriptionItems("activity").map((item) => item.description)).toEqual(["Building", "Investigating"]);
+  expect(readDescriptionItems("item").map((item) => item.description)).toEqual(["Fix sign-in", "Review navigation"]);
+  expect(readDescriptionItems("context").map((item) => item.description)).toEqual(["alpha-project"]);
+});
+
+it("ranks by the typed activity and then by activity plus items, without inflating reloads", async () => {
+  const { descriptionCompletion } = await import("./description-sections");
+  const { descriptionAffinities, readDescriptionHistory } = await import("./description-history");
+  const { searchDescriptionSections } = await import("./description-completions");
+  const entries = [
+    { id: 1, description: "Building - Analyze layout - alpha-project", project_id: null, tag_ids: [] },
+    { id: 2, description: "Investigating - Analyze traces - beta-project", project_id: null, tag_ids: [] },
+    { id: 3, description: "Building - Fix sign-in - gamma-project", project_id: null, tag_ids: [] },
+  ];
+  updateRecentTimersCache(entries);
+  const query = "Investigating - Analyze";
+  const completion = descriptionCompletion(query, query.length)!;
+  const once = [...descriptionAffinities(completion)];
+  updateRecentTimersCache(entries);
+  expect([...descriptionAffinities(completion)]).toEqual(once);
+  expect(readDescriptionHistory()).toHaveLength(3);
+  expect(searchDescriptionSections(completion)[0].description).toBe("Analyze traces");
+  const contextQuery = "Building - Fix sign-in - ";
+  const context = descriptionCompletion(contextQuery, contextQuery.length)!;
+  expect(searchDescriptionSections(context)[0].description).toBe("gamma-project");
+  // Editing a source replaces its evidence instead of retaining both versions.
+  updateRecentTimersCache([{ ...entries[1], description: "Building - Analyze traces - beta-project" }]);
+  expect(descriptionAffinities(completion).get("analyze traces")).toBeUndefined();
+});
+
+it("keeps a clear prefix match above a context-favored fuzzy match", async () => {
+  const { descriptionCompletion } = await import("./description-sections");
+  const { searchDescriptionSections } = await import("./description-completions");
+  updateRecentTimersCache(Array.from({ length: 100 }, (_, id) => ({
+    id, description: "Building - Alpha navigation - alpha-project", project_id: null, tag_ids: [],
+  })));
+  rememberDescriptionItems(["Investigating - Navigation review - beta-project"]);
+  const text = "Building - Nav";
+  expect(searchDescriptionSections(descriptionCompletion(text, text.length)!)[0].description).toBe("Navigation review");
+});
+
+it("identifies all three cursor sections and replaces only the active range", async () => {
+  const { descriptionCompletion } = await import("./description-sections");
+  const text = "Build - Planning, Rev - alpha";
+  for (const [partial, section, replacement] of [["Build", "activity", "Building"], ["Rev", "item", "Review navigation"], ["alpha", "context", "alpha-project"]] as const) {
+    const completion = descriptionCompletion(text, text.indexOf(partial) + partial.length)!;
+    expect(completion.section).toBe(section);
+    expect(completion.query).toBe(partial);
+    expect(text.slice(0, completion.from) + replacement + text.slice(completion.to)).toBe(text.replace(partial, replacement));
+  }
+});
+
+it("maps multiline rich-text completions back to the correct document positions", async () => {
+  const { Schema } = await import("@tiptap/pm/model");
+  const { documentDescriptionCompletion } = await import("./description-completions");
+  const schema = new Schema({
+    nodes: { doc: { content: "paragraph+" }, paragraph: { content: "text*", group: "block" }, text: { group: "inline" } },
+    marks: { strong: {} },
+  });
+  const doc = schema.node("doc", null, [
+    schema.node("paragraph", null, schema.text("Building -", [schema.mark("strong")])),
+    schema.node("paragraph", null, [schema.text("Planning, "), schema.text("Rev", [schema.mark("strong")]), schema.text(" - alpha")]),
+  ]);
+  let caret = 0;
+  doc.descendants((node, pos) => { if (node.text === "Rev") caret = pos + 3; });
+  const completion = documentDescriptionCompletion(doc, caret)!;
+  expect(completion.section).toBe("item");
+  expect(completion.activity).toBe("Building");
+  expect(completion.items).toEqual(["Planning"]);
+  expect(doc.textBetween(completion.from, completion.to)).toBe("Rev");
+});
+
+it.each(["activity", "context"] as const)("preserves selected %s suggestions and evicts old unused ones", async (section) => {
+  const { readDescriptionItems, recordDescriptionItemSelection } = await import("./description-item-cache");
+  const key = section === "activity" ? "deeplog_description_activities" : "deeplog_description_contexts";
+  localStorage.setItem(key, JSON.stringify(Array.from({ length: 2000 }, (_, i) => ({
+    description: `Choice ${i}`, usageCount: 0, firstSeenAt: i + 1,
+  }))));
+  recordDescriptionItemSelection("Choice 0", section);
+  rememberDescriptionItems([section === "activity" ? "New activity - Task - known-context" : "Building - Task - new-context"]);
+  const items = readDescriptionItems(section);
+  expect(items).toHaveLength(2000);
+  expect(items.find((item) => item.description === "Choice 0")?.usageCount).toBe(1);
+  expect(items.some((item) => item.description === "Choice 1")).toBe(false);
+});
+
+it("never caches or suggests more than ten words in any category or historical relationship", async () => {
+  const { descriptionCompletion } = await import("./description-sections");
+  const { searchDescriptionSections } = await import("./description-completions");
+  const { readDescriptionItems, recordDescriptionItemSelection } = await import("./description-item-cache");
+  const { readDescriptionHistory } = await import("./description-history");
+  const ten = "one two three four five six seven eight nine ten";
+  const eleven = `${ten} eleven`;
+  updateRecentTimersCache([
+    { id: 1, description: `${eleven} - Valid item - good-context`, project_id: null, tag_ids: [] },
+    { id: 2, description: `Building - ${eleven}, Valid item - ${eleven}`, project_id: null, tag_ids: [] },
+    { id: 3, description: `${ten} - ${ten} - ${ten}`, project_id: null, tag_ids: [] },
+  ]);
+  for (const section of ["activity", "item", "context"] as const) {
+    recordDescriptionItemSelection(eleven, section);
+    const items = readDescriptionItems(section).map((item) => item.description);
+    expect(items).not.toContain(eleven);
+    expect(items).toContain(ten);
+    const text = section === "activity" ? "one" : section === "item" ? "Building - one" : "Building - Valid item - one";
+    const suggestions = searchDescriptionSections(descriptionCompletion(text, text.length)!);
+    expect(suggestions.some((item) => item.description === ten)).toBe(true);
+    expect(suggestions.some((item) => item.description === eleven)).toBe(false);
+  }
+  expect(JSON.stringify(readDescriptionHistory())).not.toContain(eleven);
+  expect(localStorage.getItem("deeplog_description_history_v1")).not.toContain(eleven);
+});
+
+it("filters previously cached overlong suggestions even when they were selected", async () => {
+  const { readDescriptionItems } = await import("./description-item-cache");
+  const tooLong = "one two three four five six seven eight nine ten eleven";
+  for (const [section, key] of [["activity", "activities"], ["item", "items"], ["context", "contexts"]] as const) {
+    localStorage.setItem(`deeplog_description_${key}`, JSON.stringify([{ description: tooLong, usageCount: 5, firstSeenAt: 1 }]));
+    expect(readDescriptionItems(section)).toEqual([]);
+  }
 });

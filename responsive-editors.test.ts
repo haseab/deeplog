@@ -178,13 +178,15 @@ it("description: completes only the item at the caret and keeps editing", async 
   }
 });
 
-it("description: uses the original recent timer selection before the first spaced hyphen", async () => {
+it("description: completes activity, item, and context without changing project or tags", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  const timer = { id: 1, description: "Building", projectId: 7, tagIds: [8], usageCount: 0 };
+  const storage = new Map<string, string>();
   vi.stubGlobal("localStorage", {
-    getItem: (key: string) => key === "deeplog_recent_timers" ? JSON.stringify([timer]) : JSON.stringify(["Review navigation"]),
-    setItem: vi.fn(),
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: vi.fn((key: string, value: string) => { storage.set(key, value); }),
   });
+  const { updateRecentTimersCache } = await import("./src/lib/recent-timers-cache");
+  updateRecentTimersCache([{ id: 1, description: "Building - Review navigation - alpha-project", project_id: 7, tag_ids: [8] }]);
   const scroll = HTMLElement.prototype.scrollIntoView;
   HTMLElement.prototype.scrollIntoView = vi.fn();
   vi.useFakeTimers();
@@ -192,27 +194,35 @@ it("description: uses the original recent timer selection before the first space
   document.body.append(host);
   const root = createRoot(host);
   const onRecentTimerSelect = vi.fn();
+  const onSave = vi.fn();
   try {
     await React.act(async () => root.render(React.createElement(ExpandableDescription, {
-      description: "Build", "data-testid": "mode-editor", onRecentTimerSelect,
+      description: "Build - Rev - alpha", "data-testid": "mode-editor", onRecentTimerSelect, onSave,
     })));
     await React.act(async () => host.querySelector('[data-testid="mode-editor"]')!.dispatchEvent(new MouseEvent("click", { bubbles: true })));
     await React.act(async () => { vi.advanceTimersByTime(200); });
     const editor = (host.querySelector(".tiptap") as HTMLElement & { editor: Editor }).editor;
-    expect(document.body.textContent).toContain("Recent Timers");
-    expect(document.body.textContent).not.toContain("Description items");
-    await React.act(async () => { editor.commands.insertContent("ing - Rev"); });
+    expect(document.body.textContent).toContain("Contexts");
+    await React.act(async () => { editor.commands.setTextSelection(6); });
+    expect(document.body.textContent).toContain("Activities");
+    await React.act(async () => { editor.view.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+    expect(editor.getText()).toBe("Building - Rev - alpha");
+    await React.act(async () => { editor.commands.setTextSelection(editor.getText().indexOf("Rev") + 4); });
     expect(document.body.textContent).toContain("Description items");
-    await React.act(async () => { editor.commands.setContent("<p>Building -</p>", true); editor.commands.focus("end"); });
     await React.act(async () => { editor.view.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
-    expect(editor.getText()).toBe("Building - Review navigation");
+    expect(editor.getText()).toBe("Building - Review navigation - alpha");
+    await React.act(async () => { editor.commands.focus("end"); });
+    const option = [...document.querySelectorAll(".font-medium.truncate")].find((element) => element.textContent === "alpha-project");
+    expect(option).toBeDefined();
+    await React.act(async () => { option!.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    expect(editor.getText()).toBe("Building - Review navigation - alpha-project");
     expect(onRecentTimerSelect).not.toHaveBeenCalled();
-    await React.act(async () => { editor.commands.setTextSelection(4); });
-    expect(document.body.textContent).toContain("Recent Timers");
-    await React.act(async () => { editor.commands.setContent("<p>Build</p>", true); });
-    await React.act(async () => { editor.view.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
-    expect(onRecentTimerSelect).toHaveBeenCalledWith({ description: "Building", projectId: 7, tagIds: [8], id: 1, usageCount: 0 });
-    expect(host.querySelector(".tiptap")).toBeNull();
+    expect(host.querySelector(".tiptap")).not.toBeNull();
+    for (const key of ["activities", "items", "contexts"]) {
+      expect(JSON.parse(storage.get(`deeplog_description_${key}`)!)).toContainEqual(expect.objectContaining({ usageCount: 1 }));
+    }
+    await React.act(async () => document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
+    expect(onSave).toHaveBeenCalledWith("Building - Review navigation - alpha-project", true, "Build - Rev - alpha");
   } finally {
     await React.act(async () => root.unmount());
     await React.act(async () => { vi.runOnlyPendingTimers(); });

@@ -21,9 +21,9 @@ import {
   descriptionMarkdownToHtml,
 } from "@/lib/description-markdown";
 import { RecentTimersPopover } from "./recent-timers-popover";
-import { resetRecentTimerRanking } from "@/lib/recent-timers-cache";
 import { recordDescriptionItemSelection } from "@/lib/description-item-cache";
-import { completionRange, descriptionItemStart } from "@/lib/description-completions";
+import { documentDescriptionCompletion } from "@/lib/description-completions";
+import type { DescriptionCompletion } from "@/lib/description-sections";
 
 const MARKDOWN_LINK_DETECTION_REGEX = /\[[^\]]+\]\([^)]+\)/;
 const MARKDOWN_LIST_DETECTION_REGEX = /^\s*(?:[-+*]|\d+[.)])\s+/m;
@@ -65,7 +65,6 @@ export function ExpandableDescription({
   onNavigateVertical,
   projects = [],
   availableTags = [],
-  onRecentTimerSelect,
   "data-testid": dataTestId,
 }: ExpandableDescriptionProps) {
   const drafts = useDescriptionDrafts();
@@ -86,8 +85,7 @@ export function ExpandableDescription({
   const [currentCharCount, setCurrentCharCount] = React.useState(0);
   const [isCaretOnFirstLine, setIsCaretOnFirstLine] = React.useState(true);
   const [showRecentTimers, setShowRecentTimers] = React.useState(false);
-  const [descriptionItemsOnly, setDescriptionItemsOnly] = React.useState(false);
-  const [recentTimersRevision, setRecentTimersRevision] = React.useState(0);
+  const [completionContext, setCompletionContext] = React.useState<DescriptionCompletion | null>(null);
   const [searchQuery, setSearchQuery] = React.useState("");
   const [highlightedIndex, setHighlightedIndex] = React.useState(0);
   const justSelectedTimerRef = React.useRef(false);
@@ -202,17 +200,9 @@ export function ExpandableDescription({
     if (editorRef.current) {
       const content = getMarkdownContent();
       setCurrentCharCount(content.length);
-      // Update search query for recent timers
-      const { $from, empty } = editorRef.current.state.selection;
-      const range = completionRange($from.parent.textBetween(0, $from.parent.content.size, "\n", "\ufffc"), $from.parentOffset);
-      const itemMode = descriptionItemStart(editorRef.current.state.doc.textBetween(0, editorRef.current.state.selection.from, "\n", "\ufffc")) !== null;
-      setDescriptionItemsOnly(itemMode);
-      const plainText = editorRef.current.getText();
-      const prefixEnd = descriptionItemStart(plainText);
-      const timerQuery = prefixEnd === null
-        ? content
-        : plainText.slice(0, prefixEnd).replace(/[ \t]+-[ \t]*$/, "");
-      setSearchQuery(itemMode ? (empty ? range.query : "") : timerQuery);
+      const completion = documentDescriptionCompletion(editorRef.current.state.doc, editorRef.current.state.selection.from);
+      setCompletionContext(completion);
+      setSearchQuery(completion?.query ?? "");
     }
   }, [getMarkdownContent]);
 
@@ -364,16 +354,6 @@ export function ExpandableDescription({
           } else if (event.key === "ArrowUp") {
             event.preventDefault();
             setHighlightedIndex((prev) => Math.max(0, prev - 1));
-            return true;
-          } else if (!descriptionItemsOnly && event.key.toLowerCase() === "d" && (event.metaKey || event.ctrlKey) && !event.shiftKey) {
-            event.preventDefault();
-            event.stopPropagation();
-            const selectedTimer = recentTimersRef.current[highlightedIndex];
-            if (selectedTimer) {
-              resetRecentTimerRanking(selectedTimer.description, selectedTimer.projectId, selectedTimer.tagIds);
-              setHighlightedIndex(0);
-              setRecentTimersRevision((revision) => revision + 1);
-            }
             return true;
           } else if (event.key === "Enter" && !event.metaKey && !event.ctrlKey && !event.shiftKey) {
             event.preventDefault();
@@ -700,28 +680,16 @@ export function ExpandableDescription({
   };
 
   const selectSuggestion = (entry: (typeof recentTimersRef.current)[number]) => {
-    if (descriptionItemsOnly) {
-      applyCompletion(entry.description);
-    } else {
-      justSelectedTimerRef.current = true;
-      onRecentTimerSelect?.(entry);
-      setShowRecentTimers(false);
-      setIsEditing(false);
-      setHighlightedIndex(0);
-    }
-  };
-
-  const applyCompletion = (text: string) => {
     if (!editor || !editor.state.selection.empty) return;
-    const { $from } = editor.state.selection;
-    const blockText = $from.parent.textBetween(0, $from.parent.content.size, "\n", "\ufffc");
-    const range = completionRange(blockText, $from.parentOffset);
-    const insertion = blockText[range.from - 1] === "-" ? ` ${text}` : text;
+    const completion = documentDescriptionCompletion(editor.state.doc, editor.state.selection.from);
+    if (!completion) return;
+    const preceding = editor.state.doc.textBetween(Math.max(0, completion.from - 1), completion.from);
+    const insertion = preceding === "-" ? ` ${entry.description}` : entry.description;
     const inserted = editor.chain().focus().insertContentAt(
-      { from: $from.start() + range.from, to: $from.start() + range.to },
+      { from: completion.from, to: completion.to },
       { type: "text", text: insertion }
     ).run();
-    if (inserted) recordDescriptionItemSelection(text);
+    if (inserted) recordDescriptionItemSelection(entry.description, completion.section);
     setShowRecentTimers(false);
     setHighlightedIndex(0);
   };
@@ -788,14 +756,13 @@ export function ExpandableDescription({
   if (isEditing && editor) {
     return (
       <RecentTimersPopover
-        open={showRecentTimers}
+        open={showRecentTimers && !!completionContext}
         onOpenChange={handleRecentTimersOpenChange}
         searchQuery={searchQuery}
         projects={projects}
         availableTags={availableTags}
         maxResults={20}
-        descriptionItemsOnly={descriptionItemsOnly}
-        refreshRevision={recentTimersRevision}
+        completionContext={completionContext}
         onSelect={selectSuggestion}
         highlightedIndex={highlightedIndex}
         onHighlightedIndexChange={setHighlightedIndex}
