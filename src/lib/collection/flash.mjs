@@ -24,13 +24,14 @@ function fields(data) {
 }
 const number=(id,list)=>list.find(f=>f.id===id&&f.value!==undefined)?.value;
 const blob=(id,list)=>list.find(f=>f.id===id&&f.bytes)?.bytes;
+// RFC 6716: a code-0 packet has one TOC byte plus at most 1275 frame bytes.
 const toc=new Set([0xb8,0x78,0xf8,0xb0,0x70,0xf0]);
 function framesIn(data,depth=0){
   if(depth>=8)throw new Error("Audio nesting exceeds supported format");
   const out=[];
   for(const field of fields(data)){
     const b=field.bytes;if(!b)continue;
-    if(b.length>=10&&b.length<=200&&toc.has(b[0]))out.push(b);
+    if(b.length>=1&&b.length<=1276&&toc.has(b[0]))out.push(b);
     else if(b.length>=10)out.push(...framesIn(b,depth+1));
   }
   return out;
@@ -54,7 +55,7 @@ export function flashPage(payload, tolerateUndecoded = false) {
       if(encoded.some(f=>f.bytes&&![4,5].includes(f.id)))throw new Error("Unsupported audio encoding");
       for(const f of encoded.filter(f=>f.bytes)){
         audio=true;
-        if(f.bytes.length>=10&&f.bytes.length<=200&&toc.has(f.bytes[0]))frames.push(f.bytes);
+        if(f.bytes.length>=1&&f.bytes.length<=1276&&toc.has(f.bytes[0]))frames.push(f.bytes);
         else {const decoded=framesIn(f.bytes);if(!decoded.length)throw new Error("Audio packet is not decodable");frames.push(...decoded);}
       }
       if(number(11,encoded)>0&&!audio)throw new Error("Audio frames are missing");
@@ -74,7 +75,7 @@ export function validateBundle(value, options = { decodeAudio: true }) {
     !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value.streamId||"")||
     !Number.isSafeInteger(value.firstPage)||value.firstPage<0||
     !Array.isArray(value.pages)||value.pages.length<1||value.pages.length>96)throw new Error("Invalid flash bundle");
-  const pages=[];let first=null,last=null;const frames=[];let session;
+  const pages=[];let first=null,last=null;const frames=[];
   for(const entry of value.pages){
     if(typeof entry!=="string"||entry.length>90000||!/^[A-Za-z0-9+/]+={0,2}$/.test(entry))throw new Error("Invalid flash page bytes");
     const bytes=Buffer.from(entry,"base64");
@@ -82,8 +83,8 @@ export function validateBundle(value, options = { decodeAudio: true }) {
     const page=flashPage(bytes, options.decodeAudio === false);
     if(last!==null&&page.index!==last+1)throw new Error("Flash bundle has a page gap");
     if(page.index<value.firstPage)throw new Error("Flash page precedes stream origin");
-    if(session!==undefined&&session!==page.session)throw new Error("Flash session changed");
-    session=page.session;
+    // Flash indices remain contiguous across recording sessions. The original
+    // per-page session headers are retained in the canonical source bytes.
     if(first===null)first=page.index;last=page.index;
     frames.push(...page.frames);pages.push(page);
   }
@@ -103,7 +104,10 @@ export function ogg(frames) {
   const le=(value,n)=>{const b=Buffer.alloc(n);if(n===8)b.writeBigUInt64LE(BigInt(value));else b.writeUIntLE(value,0,n);return b;};
   const pages=[];let sequence=0;
   function append(packets,granule,flags){
-    const head=Buffer.concat([Buffer.from("OggS"),Buffer.from([0,flags]),le(granule,8),le(0xdee9106,4),le(sequence++,4),Buffer.alloc(4),Buffer.from([packets.length]),Buffer.from(packets.map(p=>p.length))]);
+    const segments=[];
+    for(const packet of packets){let remaining=packet.length;while(remaining>=255){segments.push(255);remaining-=255;}segments.push(remaining);}
+    if(segments.length>255)throw new Error("Ogg page has too many segments");
+    const head=Buffer.concat([Buffer.from("OggS"),Buffer.from([0,flags]),le(granule,8),le(0xdee9106,4),le(sequence++,4),Buffer.alloc(4),Buffer.from([segments.length]),Buffer.from(segments)]);
     const page=Buffer.concat([head,...packets]);let crc=0;
     for(const byte of page){crc^=byte<<24;for(let i=0;i<8;i++)crc=((crc<<1)^((crc&0x80000000)?0x04c11db7:0))>>>0;}
     page.writeUInt32LE(crc,22);pages.push(page);
