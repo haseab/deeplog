@@ -1,0 +1,101 @@
+import Foundation
+import Security
+import CryptoKit
+import SwiftUI
+
+struct NativeTokens: Codable {
+    let accessToken: String
+    let refreshToken: String
+    let expiresAt: Double
+}
+enum NetworkError: Error {case invalidConfiguration, invalidResponse, signInRequired}
+
+enum SecureStore {
+    static func read(_ key:String)->Data? {
+        let q:[String:Any]=[kSecClass as String:kSecClassGenericPassword,kSecAttrService as String:Bundle.main.bundleIdentifier ?? "PendantCollector",
+            kSecAttrAccount as String:key,kSecReturnData as String:true]
+        var data:CFTypeRef?;guard SecItemCopyMatching(q as CFDictionary,&data)==errSecSuccess else{return nil};return data as? Data
+    }
+    static func write(_ bytes:Data,key:String)throws {
+        let q:[String:Any]=[kSecClass as String:kSecClassGenericPassword,kSecAttrService as String:Bundle.main.bundleIdentifier ?? "PendantCollector",kSecAttrAccount as String:key]
+        SecItemDelete(q as CFDictionary)
+        var v=q;v[kSecValueData as String]=bytes;v[kSecAttrAccessible as String]=kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        guard SecItemAdd(v as CFDictionary,nil)==errSecSuccess else{throw NetworkError.invalidConfiguration}
+    }
+}
+private func configuredServer()->String {
+    if let saved=UserDefaults.standard.string(forKey:"collector.server"),!saved.isEmpty{return saved}
+    if let value=Bundle.main.object(forInfoDictionaryKey:"CollectorServerURL") as? String,let u=URL(string:value),u.scheme=="https",u.host != nil{return value}
+    return ""
+}
+@MainActor final class CollectorSession:ObservableObject {
+    @Published var server=configuredServer()
+    @Published var email=UserDefaults.standard.string(forKey:"collector.email") ?? ""
+    @Published var signedIn=false
+    @Published var message=""
+    private var tokens:NativeTokens?
+    init(){if let bytes=SecureStore.read("session"),let value=try? JSONDecoder().decode(NativeTokens.self,from:bytes){tokens=value;signedIn=true}}
+    func base()throws->URL {
+        guard let url=URL(string:server),url.scheme=="https",url.host != nil,url.user==nil,url.password==nil,url.query==nil,url.fragment==nil,
+            url.path=="" || url.path=="/" else{throw NetworkError.invalidConfiguration}
+        return url
+    }
+    func call(_ path:String,body:[String:Any]) async throws->Data {
+        var request=URLRequest(url:try base().appendingPathComponent(path));request.httpMethod="POST"
+        request.setValue("application/json",forHTTPHeaderField:"Content-Type");request.httpBody=try JSONSerialization.data(withJSONObject:body)
+        let(data,response)=try await URLSession.shared.data(for:request)
+        guard let http=response as? HTTPURLResponse else{throw NetworkError.invalidResponse}
+        if http.statusCode==401 || http.statusCode==403 {throw NetworkError.signInRequired}
+        guard (200..<300).contains(http.statusCode) else{throw NetworkError.invalidResponse}
+        return data
+    }
+    func signIn()async {
+        do {
+            _=try base()
+            var bytes=[UInt8](repeating:0,count:48)
+            guard SecRandomCopyBytes(kSecRandomDefault,bytes.count,&bytes)==errSecSuccess else{throw NetworkError.invalidConfiguration}
+            func url64(_ d:Data)->String{d.base64EncodedString().replacingOccurrences(of:"+",with:"-").replacingOccurrences(of:"/",with:"_").replacingOccurrences(of:"=",with:"")}
+            let verifier=url64(Data(bytes));let challenge=url64(Data(SHA256.hash(data:Data(verifier.utf8))))
+            try SecureStore.write(Data(verifier.utf8),key:"pkce")
+            _=try await call("api/collector/login",body:["email":email,"challenge":challenge])
+            UserDefaults.standard.set(server,forKey:"collector.server");UserDefaults.standard.set(email,forKey:"collector.email")
+            message="Open the sign-in email on this iPhone."
+        }catch{message="Could not request a link. Check the server address and email delivery settings."}
+    }
+    func receive(_ url:URL)async {
+        guard url.scheme=="deeplog-pendant",url.host=="auth",
+            let code=URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems?.first(where:{$0.name=="code"})?.value,
+            let saved=SecureStore.read("pkce"),let verifier=String(data:saved,encoding:.utf8) else{message="This sign-in link could not be used.";return}
+        do {
+            let data=try await call("api/collector/token",body:["code":code,"verifier":verifier])
+            let value=try JSONDecoder().decode(NativeTokens.self,from:data);try SecureStore.write(data,key:"session")
+            tokens=value;signedIn=true;message="Signed in."
+        }catch{message="Sign-in failed. Request a new link on this iPhone."}
+    }
+    func accessToken()async throws->String {
+        guard var value=tokens else{throw NetworkError.signInRequired}
+        if value.expiresAt<Date().timeIntervalSince1970+60 {
+            let data:Data
+            do {data=try await call("api/collector/token",body:["refreshToken":value.refreshToken])}
+            catch NetworkError.signInRequired {tokens=nil;signedIn=false;message="Please sign in again.";throw NetworkError.signInRequired}
+            value=try JSONDecoder().decode(NativeTokens.self,from:data);try SecureStore.write(data,key:"session");tokens=value
+        }
+        return value.accessToken
+    }
+    func checkpoint(pendant:String,stream:String)async throws->[String:Any] {
+        var u=URLComponents(url:try base().appendingPathComponent("api/archive/checkpoint"),resolvingAgainstBaseURL:false)!
+        u.queryItems=[URLQueryItem(name:"pendant",value:pendant),URLQueryItem(name:"stream",value:stream)]
+        var request=URLRequest(url:u.url!);request.setValue("Bearer "+(try await accessToken()),forHTTPHeaderField:"Authorization")
+        let(data,response)=try await URLSession.shared.data(for:request)
+        guard (response as? HTTPURLResponse)?.statusCode==200,let result=try JSONSerialization.jsonObject(with:data) as? [String:Any] else{throw NetworkError.invalidResponse}
+        return result
+    }
+    func recordAck(pendant:String,stream:String,through:UInt64)async throws {
+        var request=URLRequest(url:try base().appendingPathComponent("api/archive/checkpoint"));request.httpMethod="POST"
+        request.setValue("Bearer "+(try await accessToken()),forHTTPHeaderField:"Authorization")
+        request.setValue("application/json",forHTTPHeaderField:"Content-Type")
+        request.httpBody=try JSONSerialization.data(withJSONObject:["pendant":pendant,"stream":stream,"through":through])
+        let(_,response)=try await URLSession.shared.data(for:request)
+        guard (response as? HTTPURLResponse)?.statusCode==200 else{throw NetworkError.invalidResponse}
+    }
+}

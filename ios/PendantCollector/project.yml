@@ -1,0 +1,19 @@
+name: PendantCollector
+targets:
+  PendantCollector:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - Sources/CollectorApp
+      - Sources/CollectorCore
+    configFiles:
+      Debug: Config.xcconfig
+      Release: Release.xcconfig
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.deeplog.collector
+        SWIFT_VERSION: "5.0"
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: Info.plist
+        CODE_SIGN_STYLE: Automatic

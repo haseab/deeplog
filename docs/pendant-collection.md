@@ -1,0 +1,63 @@
+# Pendant collection
+
+The archive web reader is at /pendant. The native app collects stored Pendant pages over CoreBluetooth and uploads them through the same owner's HTTPS server. It does not depend on Omi.
+
+## Data custody
+
+1. Reassemble a complete flash page and save the original bytes atomically on the phone. Sync the file and its containing directory before considering it saved.
+2. Create a durable, bounded upload file with a stable stream origin. Retries reuse that file.
+3. Verify and store the raw bundle in a private Storage bucket. Register its checksum, exact page range and transcription job transactionally.
+4. A server worker reads and verifies the stored bytes, decodes supported Opus packets, transcribes them and commits the text, job result and contiguous checkpoint in one transaction.
+5. Only then may the phone acknowledge those pages to the Pendant. The phone removes its local copies only after a subsequent storage status confirms the Pendant has advanced.
+
+Uploaded and transcribed are separate states. A later page never advances the checkpoint across a missing earlier page. An unknown, corrupt or encrypted audio format stays retained for retry and investigation. Upload success alone never authorizes releasing recordings.
+
+The server retains original page objects after transcription. There is currently no automatic retention cleanup. Monitor Storage usage. This deliberately provides a recovery copy even though the principal archive is text.
+
+## Runtime settings
+
+Keep these settings in private server configuration, never frontend bundles:
+
+- SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY
+- SUPABASE_SECRET_KEY
+- APP_OWNER_EMAIL and APP_OWNER_ID
+- APP_AUTH_ORIGIN, the exact public HTTPS origin
+- SUPABASE_STORAGE_BUCKET, a private JSON bucket with a 2 MB object limit
+- OPENAI_API_KEY, required only on the transcription worker
+- TRANSCRIPTION_MODEL, optional model override
+
+Apply all versioned migrations before running the app. The archive schema, RPCs, import ledger and collection queue are separate from the older time-tracking integrations.
+
+Run the worker from the checkout with Node.js 22 or newer:
+
+    node scripts/limitless/transcribe.mjs
+
+Use --once to claim at most one job or verify an empty queue. A persistent deployment must supervise the process and restart failed workers. On macOS, node scripts/limitless/install-worker.mjs installs or reuses an owner-scoped LaunchAgent from the checkout. It contains executable paths, not credentials, and restarts failed workers after a delay. Private credentials are loaded from runtime configuration. No provider key belongs in the iPhone app.
+
+The worker publishes a credential-free Processes report, including actual committed chunks, waiting state and errors. Expired leases can be reclaimed. Failed work remains queued with retry backoff. Do not start competing copies merely because an external request is slow.
+
+## Sign-in
+
+The owner uses an existing, confirmed Supabase Auth account. Public signup is disabled. Both the confirmed email and account UUID are checked by the application. Database reads also enforce owner RLS. The service role is used only by trusted server code and workers.
+
+The native app generates its PKCE verifier and stores it in the iOS Keychain. The owner requests their own email link in the app. The HTTPS callback hands the code back to the native app when the browser has no web PKCE verifier. Only the app holding the verifier can exchange it. Session and refresh tokens remain in Keychain.
+
+Keep the exact HTTPS /auth/callback URL in Supabase's redirect allowlist. The server does not send or request a test sign-in link on behalf of the owner.
+
+## Cutover verification
+
+A successful build or a single audible sample does not establish unattended reliability. Before retiring the original collector, verify:
+
+- A distinctive spoken phrase reaches the database through the installed app.
+- Collection continues with the screen locked.
+- A recording made away from the phone arrives after reconnecting.
+- A server or network interruption leaves pages queued and catches up after recovery.
+- Restarting the app preserves pending work.
+- Page ranges and acknowledged/transcribed checkpoints reconcile without gaps.
+- The historical archive receives its final incremental reconciliation through the cutover time.
+
+Keep the original pairing intact during initial checks. This implementation does not factory-reset, unpair or change Pendant encryption keys. Concurrent collectors can interfere with page delivery and acknowledgements, so coexistence is not proof of a complete cutover. Do not promise zero loss before the checks pass. Pendant and phone storage remain finite, and iOS force-quit/background behavior requires real-device testing.
+
+## Protocol references
+
+The wire format is independently implemented from the previously tested probe and public community protocol notes. References include the [Pendant protocol definitions](https://github.com/sdelcore/pendant-cli/blob/main/proto/pendant.proto) and [protocol notes](https://github.com/sdelcore/pendant-cli/blob/main/PROTOCOL.md). These are reverse-engineered descriptions, not a vendor compatibility guarantee. The decoder deliberately rejects unsupported audio rather than claiming it was transcribed.

@@ -49,3 +49,15 @@ next-env.d.ts
 
 # Local extraction ledger (production uses a Railway volume)
 /data/task-extraction/
+
+# Private archive and collector runtime
+!/scripts/limitless-db.mjs
+/.limitless-db-check/
+!/scripts/limitless/
+!/scripts/limitless/**
+/.limitless-data/
+/ios/**/Local.xcconfig
+/ios/**/.build/
+/ios/**/DerivedData/
+/ios/PendantCollector/PendantCollector.xcodeproj/
+**/__pycache__/

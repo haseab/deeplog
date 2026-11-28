@@ -1,0 +1,2 @@
+// Public builds do not load private development overrides.
+COLLECTOR_SERVER_HOST =
