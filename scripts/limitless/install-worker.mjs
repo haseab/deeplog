@@ -13,6 +13,8 @@ const env = configuration();
 for (const key of ["SUPABASE_URL", "SUPABASE_SECRET_KEY", "SUPABASE_STORAGE_BUCKET", "APP_OWNER_ID", "OPENAI_API_KEY"]) {
   if (!env[key]) throw new Error("Collection runtime settings are incomplete");
 }
+const codec = spawnSync(env.FFMPEG_BIN || "ffmpeg", ["-version"], { stdio: "ignore" });
+if (codec.status !== 0) throw new Error("FFmpeg is required on the transcription worker");
 const label = "app.deeplog.pendant-transcription";
 const service = "gui/" + process.getuid() + "/" + label;
 const agents = path.join(os.homedir(), "Library/LaunchAgents");

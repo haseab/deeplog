@@ -3,11 +3,11 @@ import { flashPage, validateBundle, ogg } from "./flash.mjs";
 function integer(n:number){const a=[];do{a.push((n&127)|(n>127?128:0));n=Math.floor(n/128)}while(n);return Buffer.from(a);}
 function value(id:number,n:number){return Buffer.concat([integer(id*8),integer(n)]);}
 function bytes(id:number,data:Buffer){return Buffer.concat([integer(id*8+2),integer(data.length),data]);}
-function page(index:number,sound=true) {
+function page(index:number,sound=true,session=1) {
  const frame=Buffer.concat([Buffer.from([0xb8]),Buffer.alloc(15,1)]);
  const record=sound?bytes(2,bytes(4,frame)):bytes(9,Buffer.from("diagnostic"));
  const body=Buffer.concat([value(1,1767225600000),bytes(3,record)]);
- return bytes(2,Buffer.concat([value(2,1),value(5,index),bytes(6,body)]));
+ return bytes(2,Buffer.concat([value(2,session),value(5,index),bytes(6,body)]));
 }
 const base={pendantId:"example-pendant",streamId:"11111111-1111-4111-8111-111111111111",firstPage:0};
 describe("flash custody",()=>{
@@ -56,5 +56,23 @@ describe("unknown pages and signed metadata",()=>{
   const raw=bytes(2,Buffer.concat([value(5,0),value(7,1),bytes(6,body)]));
   expect(()=>flashPage(raw)).toThrow(/unreadable/);
   expect(flashPage(raw,true).undecoded).toBe(true);
+ });
+});
+
+describe("recording-session continuity",()=>{
+ it("retains contiguous pages across a session boundary",()=>{
+  const pages=[page(20,true,1).toString("base64"),page(21,true,2).toString("base64")];
+  const result=validateBundle({...base,firstPage:20,pages});
+  expect(result.first).toBe(20);expect(result.last).toBe(21);
+  expect(result.canonical.pages).toEqual(pages);
+ });
+});
+
+describe("complete Opus packet retention",()=>{
+ it("retains a code-0 packet above the old 200-byte limit",()=>{
+  const frame=Buffer.concat([Buffer.from([0xb8]),Buffer.alloc(299,1)]);
+  const body=Buffer.concat([value(1,1767225600000),bytes(3,bytes(2,bytes(4,frame)))]);
+  const raw=bytes(2,Buffer.concat([value(5,0),bytes(6,body)]));
+  expect(flashPage(raw).frames).toEqual([frame]);
  });
 });

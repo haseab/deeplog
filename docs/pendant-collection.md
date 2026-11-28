@@ -25,8 +25,11 @@ Keep these settings in private server configuration, never frontend bundles:
 - SUPABASE_STORAGE_BUCKET, a private JSON bucket with a 2 MB object limit
 - OPENAI_API_KEY, required only on the transcription worker
 - TRANSCRIPTION_MODEL, optional model override
+- FFMPEG_BIN, an optional path to the worker's FFmpeg executable
 
 Apply all versioned migrations before running the app. The archive schema, RPCs, import ledger and collection queue are separate from the older time-tracking integrations.
+
+Install FFmpeg on the worker host. Valid Opus packets are decoded into bounded mono PCM WAV data in memory before transcription; malformed audio remains queued. No intermediate audio files are written.
 
 Run the worker from the checkout with Node.js 22 or newer:
 
