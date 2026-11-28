@@ -203,6 +203,33 @@ public actor PageStore {
         state.chunks.append(upload);try write(state)
         return upload
     }
+    public func resolveInitialOrigin(pendant:String,stream:String,readThrough:UInt64) throws -> CollectorStream {
+        let state=try read(pendant,stream)
+        // Freshly reset devices can report zero before emitting their first page
+        // at one. Resolve only an unused origin after a complete, durable read.
+        guard state.first==0,state.acknowledged==nil,state.chunks.isEmpty,
+              readThrough>=1,readThrough<UInt32.max else{return state}
+        let folder=directory(pendant,stream)
+        let indices=try FileManager.default.contentsOfDirectory(at:folder,includingPropertiesForKeys:nil)
+            .filter{$0.pathExtension=="bin"}.compactMap{UInt64($0.deletingPathExtension().lastPathComponent)}.sorted()
+        guard indices.first==1,indices.last.map({$0>=readThrough})==true else{return state}
+        let prefix=indices.prefix(while:{$0<=readThrough})
+        guard UInt64(prefix.count)==readThrough,
+              prefix.enumerated().allSatisfy({UInt64($0.offset)+1==$0.element}) else{return state}
+        struct OriginObservation:Codable {
+            let previous:CollectorStream
+            let firstReceived:UInt64
+            let completedReadThrough:UInt64
+            let observedAt:String
+        }
+        // Retain the provisional origin explicitly. No page zero is certified.
+        let observation=OriginObservation(previous:state,firstReceived:1,completedReadThrough:readThrough,
+            observedAt:ISO8601DateFormatter().string(from:Date()))
+        try save(observation,to:folder.appendingPathComponent("initial-origin.json"))
+        let resolved=CollectorStream(pendant:state.pendant,id:state.id,first:1,acknowledged:nil,chunks:[],precedingGap:state.precedingGap)
+        try write(resolved)
+        return resolved
+    }
     public func localPageCount() throws -> Int {
         var count=0
         for (pendant,id) in active {count += try FileManager.default.contentsOfDirectory(at:directory(pendant,id),includingPropertiesForKeys:nil).filter{$0.pathExtension=="bin"}.count}

@@ -195,4 +195,45 @@ final class PageStoreTests:XCTestCase {
   XCTAssertEqual(same.id,fresh.id)
  }
 
+ func testFreshZeroBoundaryResolvesAfterACompleteOneBasedRead()async throws {
+  let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer{try? FileManager.default.removeItem(at:dir)}
+  let store=try PageStore(root:dir),state=try await store.beginStream(pendant:"example",first:0)
+  for i:UInt64 in 1...3 {_=try await store.append(Data([UInt8(i)]),index:i,pendant:"example",stream:state.id)}
+  let before=try await store.bundle(pendant:"example",stream:state.id);XCTAssertNil(before)
+  let resolved=try await store.resolveInitialOrigin(pendant:"example",stream:state.id,readThrough:3)
+  XCTAssertEqual(resolved.first,1);XCTAssertEqual(resolved.id,state.id)
+  let folder=dir.appendingPathComponent("example").appendingPathComponent(state.id)
+  let observation=try JSONSerialization.jsonObject(with:Data(contentsOf:folder.appendingPathComponent("initial-origin.json"))) as! [String:Any]
+  XCTAssertEqual((observation["previous"] as? [String:Any])?["first"] as? Int,0)
+  XCTAssertTrue(FileManager.default.fileExists(atPath:folder.appendingPathComponent("1.bin").path))
+  let batch=try await store.bundle(pendant:"example",stream:state.id)
+  XCTAssertEqual(batch?.first,1);XCTAssertEqual(batch?.last,3)
+  let unsafe=try await store.maximumAcknowledgement(pendant:"example",stream:state.id,transcribed:3);XCTAssertNil(unsafe)
+  try await store.markUploaded(id:batch!.id)
+  let safe=try await store.maximumAcknowledgement(pendant:"example",stream:state.id,transcribed:3);XCTAssertEqual(safe,3)
+  let reopened=try PageStore(root:dir),same=try await reopened.prepare(pendant:"example",first:0)
+  XCTAssertEqual(same.first,1)
+ }
+ func testZeroBoundaryIsRetainedWhenPageZeroActuallyExists()async throws {
+  let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer{try? FileManager.default.removeItem(at:dir)}
+  let store=try PageStore(root:dir),state=try await store.beginStream(pendant:"example",first:0)
+  for i:UInt64 in 0...2 {_=try await store.append(Data([UInt8(i)]),index:i,pendant:"example",stream:state.id)}
+  let same=try await store.resolveInitialOrigin(pendant:"example",stream:state.id,readThrough:2)
+  XCTAssertEqual(same.first,0)
+  let batch=try await store.bundle(pendant:"example",stream:state.id);XCTAssertEqual(batch?.first,0)
+ }
+ func testIncompleteInitialReadDoesNotChangeTheOrigin()async throws {
+  let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer{try? FileManager.default.removeItem(at:dir)}
+  let store=try PageStore(root:dir),state=try await store.beginStream(pendant:"example",first:0)
+  for i:UInt64 in [1,3] {_=try await store.append(Data([UInt8(i)]),index:i,pendant:"example",stream:state.id)}
+  let same=try await store.resolveInitialOrigin(pendant:"example",stream:state.id,readThrough:3)
+  XCTAssertEqual(same.first,0)
+  let beyond=try await store.resolveInitialOrigin(pendant:"example",stream:state.id,readThrough:5)
+  XCTAssertEqual(beyond.first,0)
+  let batch=try await store.bundle(pendant:"example",stream:state.id);XCTAssertNil(batch)
+ }
+
 }

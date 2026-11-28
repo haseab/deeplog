@@ -30,6 +30,7 @@ import CollectorCore
     private var flushPartial=false
     private var downloadDeadline=Date.distantFuture
     private var target:UInt64?
+    private var completedReadThrough:UInt64?
     private var ackLimit:UInt64?
     private var awaitingAck=false
     private var timer:Timer?
@@ -143,7 +144,7 @@ import CollectorCore
     private func resetTransport(){
         transportGeneration &+= 1
         tx=nil;writes=[];counter=0;assembler=Wire.Reassembler();downloading=false
-        target=nil;ackLimit=nil;awaitingAck=false;pendingStorage=nil;downloadDeadline=Date.distantFuture
+        target=nil;completedReadThrough=nil;ackLimit=nil;awaitingAck=false;pendingStorage=nil;downloadDeadline=Date.distantFuture
     }
     private func lostConnection(_ device:CBPeripheral){
         guard peripheral === device else{return}
@@ -194,13 +195,16 @@ import CollectorCore
     private func persistPage(_ payload:Data,index:UInt64) {
         guard downloading,let stream else{return}
         saving+=1;readCount+=1;downloadDeadline=Date().addingTimeInterval(25)
-        if target.map({index >= $0})==true {target=nil;flushPartial=true}
+        if target.map({index >= $0})==true {target=nil;completedReadThrough=index;flushPartial=true}
         Task {
             do {if try await store.append(payload,index:index,pendant:stream.pendant,stream:stream.id){pagesSaved+=1}}
             catch {issue="Could not save a page. Collection paused; no pending pages were released.";pause()}
             saving-=1
             if saving==0 {
-                if !downloading || flushPartial {flushPartial=false;readCount=0;await flush()}
+                if !downloading || flushPartial {
+                    let through=completedReadThrough;completedReadThrough=nil
+                    flushPartial=false;readCount=0;await flush(readThrough:through)
+                }
                 else if readCount>=25 {readCount=0;await flush(complete:false)}
             }
         }
@@ -248,9 +252,16 @@ import CollectorCore
             if issue=="Collection state needs attention. Existing pages were preserved." {issue=""}
         }catch {issue="Collection state needs attention. Existing pages were preserved."}
     }
-    private func flush(complete:Bool=true)async {
-        guard let stream else{return}
-        do {while let _=try await store.bundle(pendant:stream.pendant,stream:stream.id,minimumPages:complete ? 1:25) {}}
+    private func flush(complete:Bool=true,readThrough:UInt64?=nil)async {
+        guard var stream else{return}
+        let generation=transportGeneration
+        do {
+            if let readThrough {
+                stream=try await store.resolveInitialOrigin(pendant:stream.pendant,stream:stream.id,readThrough:readThrough)
+                if generation==transportGeneration,self.stream?.id==stream.id {self.stream=stream}
+            }
+            while let _=try await store.bundle(pendant:stream.pendant,stream:stream.id,minimumPages:complete ? 1:25) {}
+        }
         catch {issue="Could not prepare a durable upload. Local pages were retained.";return}
         await sync()
     }
