@@ -21,9 +21,10 @@ import {
   descriptionMarkdownToHtml,
 } from "@/lib/description-markdown";
 import { RecentTimersPopover } from "./recent-timers-popover";
+import { resetRecentTimerRanking } from "@/lib/recent-timers-cache";
 import { recordDescriptionItemSelection } from "@/lib/description-item-cache";
 import { documentDescriptionCompletion } from "@/lib/description-completions";
-import type { DescriptionCompletion } from "@/lib/description-sections";
+import { parseDescription, type DescriptionCompletion } from "@/lib/description-sections";
 
 const MARKDOWN_LINK_DETECTION_REGEX = /\[[^\]]+\]\([^)]+\)/;
 const MARKDOWN_LIST_DETECTION_REGEX = /^\s*(?:[-+*]|\d+[.)])\s+/m;
@@ -65,6 +66,7 @@ export function ExpandableDescription({
   onNavigateVertical,
   projects = [],
   availableTags = [],
+  onRecentTimerSelect,
   "data-testid": dataTestId,
 }: ExpandableDescriptionProps) {
   const drafts = useDescriptionDrafts();
@@ -88,6 +90,7 @@ export function ExpandableDescription({
   const [completionContext, setCompletionContext] = React.useState<DescriptionCompletion | null>(null);
   const [searchQuery, setSearchQuery] = React.useState("");
   const [highlightedIndex, setHighlightedIndex] = React.useState(0);
+  const [recentTimersRevision, setRecentTimersRevision] = React.useState(0);
   const justSelectedTimerRef = React.useRef(false);
   const recentTimersRef = React.useRef<Array<{
     description: string;
@@ -202,7 +205,7 @@ export function ExpandableDescription({
       setCurrentCharCount(content.length);
       const completion = documentDescriptionCompletion(editorRef.current.state.doc, editorRef.current.state.selection.from);
       setCompletionContext(completion);
-      setSearchQuery(completion?.query ?? "");
+      setSearchQuery(completion?.section === "activity" ? completion.activity : completion?.query ?? "");
     }
   }, [getMarkdownContent]);
 
@@ -354,6 +357,16 @@ export function ExpandableDescription({
           } else if (event.key === "ArrowUp") {
             event.preventDefault();
             setHighlightedIndex((prev) => Math.max(0, prev - 1));
+            return true;
+          } else if (completionContext?.section === "activity" && event.key.toLowerCase() === "d" && (event.metaKey || event.ctrlKey) && !event.shiftKey) {
+            event.preventDefault();
+            event.stopPropagation();
+            const selectedTimer = recentTimersRef.current[highlightedIndex];
+            if (selectedTimer) {
+              resetRecentTimerRanking(selectedTimer.description, selectedTimer.projectId, selectedTimer.tagIds);
+              setHighlightedIndex(0);
+              setRecentTimersRevision((revision) => revision + 1);
+            }
             return true;
           } else if (event.key === "Enter" && !event.metaKey && !event.ctrlKey && !event.shiftKey) {
             event.preventDefault();
@@ -683,6 +696,16 @@ export function ExpandableDescription({
     if (!editor || !editor.state.selection.empty) return;
     const completion = documentDescriptionCompletion(editor.state.doc, editor.state.selection.from);
     if (!completion) return;
+    if (completion.section === "activity") {
+      recordDescriptionItemSelection(parseDescription(entry.description).activity, "activity");
+      justSelectedTimerRef.current = true;
+      if (onRecentTimerSelect) onRecentTimerSelect(entry);
+      else onSave?.(entry.description, true, editStartDescriptionRef.current);
+      setShowRecentTimers(false);
+      setIsEditing(false);
+      setHighlightedIndex(0);
+      return;
+    }
     const preceding = editor.state.doc.textBetween(Math.max(0, completion.from - 1), completion.from);
     const insertion = preceding === "-" ? ` ${entry.description}` : entry.description;
     const inserted = editor.chain().focus().insertContentAt(
@@ -762,7 +785,8 @@ export function ExpandableDescription({
         projects={projects}
         availableTags={availableTags}
         maxResults={20}
-        completionContext={completionContext}
+        completionContext={completionContext?.section === "activity" ? null : completionContext}
+        refreshRevision={recentTimersRevision}
         onSelect={selectSuggestion}
         highlightedIndex={highlightedIndex}
         onHighlightedIndexChange={setHighlightedIndex}
