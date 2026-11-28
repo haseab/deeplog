@@ -76,3 +76,25 @@ describe("complete Opus packet retention",()=>{
   expect(flashPage(raw).frames).toEqual([frame]);
  });
 });
+
+describe("observed collection gaps",()=>{
+ const gap={previousStreamId:"22222222-2222-4222-8222-222222222222",firstMissingPage:10,lastMissingPage:19,observedAt:"2026-01-01T00:00:00Z"};
+ it("retains the gap observation and original pages without changing legacy bundles",()=>{
+  const pages=[page(20).toString("base64")];
+  const result=validateBundle({...base,firstPage:20,pages,precedingGap:gap});
+  expect(result.canonical.pages).toEqual(pages);
+  expect(result.canonical.precedingGap).toEqual({...gap,observedAt:"2026-01-01T00:00:00.000Z"});
+  expect(JSON.parse(result.bytes.toString()).precedingGap).toEqual(result.canonical.precedingGap);
+  expect(Object.hasOwn(validateBundle({...base,pages:[page(0).toString("base64")]}).canonical,"precedingGap")).toBe(false);
+ });
+ it.each([
+  {...gap,previousStreamId:base.streamId},
+  {...gap,firstMissingPage:-1},
+  {...gap,firstMissingPage:20},
+  {...gap,lastMissingPage:20},
+  {...gap,observedAt:"invalid"},
+  {...gap,unexpected:1},
+ ])("rejects an invalid or ambiguous gap observation",invalid=>{
+  expect(()=>validateBundle({...base,firstPage:20,pages:[page(20).toString("base64")],precedingGap:invalid})).toThrow(/gap/);
+ });
+});

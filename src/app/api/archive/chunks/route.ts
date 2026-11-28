@@ -33,6 +33,17 @@ export async function POST(request: NextRequest) {
       }
     }
     stage = "registration";
+    const gap = bundle.canonical.precedingGap;
+    if (gap) {
+      const { error: gapError } = await client.rpc("record_collection_gap", {
+        p_owner: auth.settings.ownerId, p_pendant: bundle.canonical.pendantId,
+        p_previous: gap.previousStreamId, p_next: bundle.canonical.streamId,
+        p_first: gap.firstMissingPage, p_last: gap.lastMissingPage, p_observed: gap.observedAt,
+      });
+      if (gapError) return auth.finish(NextResponse.json({
+        error: "Collection gap could not be recorded. Keep the local copy and retry.",
+      }, { status: 503 }));
+    }
     const { data, error } = await client.rpc("register_audio_chunk", {
       p_owner: auth.settings.ownerId, p_pendant: bundle.canonical.pendantId,
       p_stream: bundle.canonical.streamId, p_origin: bundle.canonical.firstPage,

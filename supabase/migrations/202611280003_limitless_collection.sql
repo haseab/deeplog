@@ -157,3 +157,4 @@ BEGIN
 END
 $grants$;
 NOTIFY pgrst,'reload schema';
+
