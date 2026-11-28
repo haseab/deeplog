@@ -1,20 +1,68 @@
 import { fuzzyMatch, getRecentTimers, type RecentTimerEntry } from "./recent-timers-cache";
 
-import { descriptionItems, descriptionItemStart, readItems } from "./description-item-cache";
+import { readDescriptionItems, descriptionItemStart } from "./description-item-cache";
+import { descriptionAffinities } from "./description-history";
+import { descriptionCompletion, descriptionSuggestions, isDescriptionSuggestion, type DescriptionCompletion } from "./description-sections";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 export { descriptionItemStart, rememberDescriptionItems } from "./description-item-cache";
 
 export function searchDescriptionItems(query: string, limit = 20): RecentTimerEntry[] {
-  const unique = new Map<string, string>();
-  for (const item of [...readItems(), ...getRecentTimers().flatMap((timer) => descriptionItems(timer.description))]) {
-    const key = item.toLocaleLowerCase();
-    if (!unique.has(key)) unique.set(key, item);
+  return searchDescriptionSections({ activity: "", items: [], context: "", section: "item", from: 0, to: query.length, query }, limit);
+}
+
+export function searchDescriptionSections(completion: DescriptionCompletion, limit = 20): RecentTimerEntry[] {
+  const candidates = new Map(readDescriptionItems(completion.section).map((item) => [item.description.toLocaleLowerCase(), item]));
+  for (const past of getRecentTimers()) {
+    const parts = descriptionSuggestions(past.description);
+    const texts = completion.section === "activity" ? [parts.activity]
+      : completion.section === "item" ? parts.items : [parts.context];
+    for (const description of texts.filter(isDescriptionSuggestion)) {
+      const key = description.toLocaleLowerCase();
+      if (!candidates.has(key)) candidates.set(key, { description, usageCount: 0, firstSeenAt: 0 });
+    }
   }
-  return [...unique.values()]
-    .map((description) => ({ description, ...fuzzyMatch(query.trim(), description) }))
-    .filter((item) => item.matches && item.description.toLocaleLowerCase() !== query.trim().toLocaleLowerCase())
+  const affinity = descriptionAffinities(completion);
+  const query = completion.query.trim().toLocaleLowerCase();
+  return [...candidates.values()].map((item) => {
+    const key = item.description.toLocaleLowerCase();
+    const match = fuzzyMatch(query, item.description);
+    // Text relevance dominates context: prefix > substring > fuzzy matches.
+    // Relationship and explicit-selection boosts are bounded within those tiers.
+    const tier = query && key.startsWith(query) ? 10000 : query && key.includes(query) ? 1000 : 0;
+    const boost = Math.min(30, Math.log2(1 + (affinity.get(key) ?? 0)) * 5)
+      + Math.min(10, Math.log2(1 + item.usageCount) * 2);
+    return { item, key, matches: match.matches, score: tier + match.score + boost };
+  }).filter((result) => result.matches && result.key !== query)
     .sort((a, b) => b.score - a.score)
     .slice(0, limit)
-    .map((item, id) => ({ id, description: item.description, projectId: null, tagIds: [], usageCount: 0 }));
+    .map(({ item }, id) => ({ id, description: item.description, projectId: null, tagIds: [], usageCount: item.usageCount }));
+}
+
+// Map plain-text offsets back to document positions, preserving marks and block
+// boundaries. A ProseMirror paragraph boundary occupies more than one position.
+export function documentDescriptionCompletion(doc: ProseMirrorNode, caret: number) {
+  let text = "";
+  let seenBlock = false;
+  const positions: number[] = [];
+  doc.descendants((node, pos) => {
+    if (node.isTextblock) {
+      if (seenBlock) { text += "\n"; positions.push(pos - 1); }
+      seenBlock = true;
+    }
+    if (node.isText) {
+      const value = node.text ?? "";
+      text += value;
+      for (let i = 0; i < value.length; i++) positions.push(pos + i);
+    } else if (node.isLeaf && node.isInline) {
+      text += node.type.name === "hardBreak" ? "\n" : "\ufffc";
+      positions.push(pos);
+    }
+  });
+  const offset = positions.findIndex((position) => position >= caret);
+  const completion = descriptionCompletion(text, offset < 0 ? text.length : offset);
+  if (!completion) return null;
+  return { ...completion, from: positions[completion.from] ?? doc.content.size - 1,
+    to: positions[completion.to] ?? doc.content.size - 1 };
 }
 
 // Offsets are local to a text block, so rich text outside the item is untouched.

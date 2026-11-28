@@ -1,14 +1,17 @@
-const CACHE_KEY = "deeplog_description_items";
+import { descriptionSuggestions, isDescriptionSuggestion, descriptionSeparators, type DescriptionSection } from "./description-sections";
+
+const CACHE_KEYS: Record<DescriptionSection, string> = {
+  activity: "deeplog_description_activities",
+  item: "deeplog_description_items",
+  context: "deeplog_description_contexts",
+};
 
 export function descriptionItemStart(text: string): number | null {
-  const separator = /[ \t]+-(?:[ \t]+|$)/.exec(text);
-  return separator ? separator.index + separator[0].length : null;
+  return descriptionSeparators(text)[0]?.to ?? null;
 }
 
 export function descriptionItems(description: string): string[] {
-  const start = descriptionItemStart(description);
-  const body = description.slice(start ?? 0).split(/[ \t]+-(?:[ \t]+|$)/, 1)[0];
-  return body.split(/[,\n]/).map((item) => item.trim()).filter(Boolean);
+  return descriptionSuggestions(description).items;
 }
 
 export type DescriptionItem = {
@@ -17,17 +20,17 @@ export type DescriptionItem = {
   firstSeenAt: number;
 };
 
-export function readDescriptionItems(): DescriptionItem[] {
+export function readDescriptionItems(section: DescriptionSection = "item"): DescriptionItem[] {
   try {
-    const items: unknown = JSON.parse(localStorage.getItem(CACHE_KEY) || "[]");
+    const items: unknown = JSON.parse(localStorage.getItem(CACHE_KEYS[section]) || "[]");
     if (!Array.isArray(items)) return [];
     const unique = new Map<string, DescriptionItem>();
     for (const value of items) {
       // Existing string-only caches migrate without losing their descriptions.
       const raw = typeof value === "string" ? { description: value } : value;
       if (!raw || typeof raw.description !== "string") continue;
-      const description = raw.description.split(/[ \t]+-(?:[ \t]+|$)/, 1)[0].trim();
-      if (!description) continue;
+      const description = (section === "item" ? raw.description.split(/[ \t]+-(?:[ \t]+|$)/, 1)[0] : raw.description).trim();
+      if (!isDescriptionSuggestion(description)) continue;
       const item = {
         description,
         usageCount: Number.isSafeInteger(raw.usageCount) && raw.usageCount > 0 ? raw.usageCount : 0,
@@ -50,43 +53,50 @@ export function readItems(): string[] {
   return readDescriptionItems().map((item) => item.description);
 }
 
-function writeItems(items: DescriptionItem[]): void {
+function writeItems(items: DescriptionItem[], section: DescriptionSection = "item"): void {
   const protectedItems = items.filter((item) => item.usageCount > 0);
   const unusedItems = items.filter((item) => item.usageCount === 0)
     .sort((a, b) => b.firstSeenAt - a.firstSeenAt);
   // The limit applies only while there are never-selected items to evict.
   // Explicit selections are protected even if they eventually exceed the cap.
   const kept = [...protectedItems, ...unusedItems.slice(0, Math.max(0, 2000 - protectedItems.length))];
-  localStorage.setItem(CACHE_KEY, JSON.stringify(kept));
+  localStorage.setItem(CACHE_KEYS[section], JSON.stringify(kept));
 }
 
 // Capture full descriptions before the recent-timer cache shortens them.
 export function rememberDescriptionItems(descriptions: string[]): void {
   try {
-    const existing = readDescriptionItems();
-    const known = new Set(existing.map((item) => item.description.toLocaleLowerCase()));
-    const added: DescriptionItem[] = [];
-    const firstSeenAt = Date.now();
-    for (const description of descriptions.flatMap(descriptionItems)) {
-      const key = description.toLocaleLowerCase();
-      if (known.has(key)) continue;
-      known.add(key);
-      added.push({ description, usageCount: 0, firstSeenAt });
+    const parts = descriptions.map(descriptionSuggestions);
+    for (const section of ["activity", "item", "context"] as const) {
+      const existing = readDescriptionItems(section);
+      const known = new Set(existing.map((item) => item.description.toLocaleLowerCase()));
+      const added: DescriptionItem[] = [];
+      const firstSeenAt = Date.now();
+      const candidates = section === "item" ? descriptions.flatMap(descriptionItems)
+        : parts.map((part) => section === "activity" ? part.activity : part.context);
+      for (const description of candidates) {
+        if (!isDescriptionSuggestion(description)) continue;
+        const key = description.toLocaleLowerCase();
+        if (known.has(key)) continue;
+        known.add(key);
+        added.push({ description, usageCount: 0, firstSeenAt });
+      }
+      writeItems([...added, ...existing], section);
     }
-    writeItems([...added, ...existing]);
   } catch {
     // Completion is optional when browser storage is unavailable.
   }
 }
 
-export function recordDescriptionItemSelection(description: string): void {
+export function recordDescriptionItemSelection(description: string, section: DescriptionSection = "item"): void {
+  if (!isDescriptionSuggestion(description)) return;
   try {
-    const items = readDescriptionItems();
+    const items = readDescriptionItems(section);
     const key = description.toLocaleLowerCase();
     const item = items.find((candidate) => candidate.description.toLocaleLowerCase() === key);
     if (item) item.usageCount = Math.min(Number.MAX_SAFE_INTEGER, item.usageCount + 1);
     else items.unshift({ description, usageCount: 1, firstSeenAt: Date.now() });
-    writeItems(items);
+    writeItems(items, section);
   } catch {
     // A storage failure must not interrupt insertion into the editor.
   }
