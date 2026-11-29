@@ -73,6 +73,9 @@ async function processJob(job,chunk) {
         .eq("owner_id",env.APP_OWNER_ID).eq("id",chunk.id).is("transcribed_at",null);
       if(error)throw new Error("database_unavailable");
     }
+    const {error:durationError}=await client.from("audio_chunks")
+      .update({audio_seconds:bundle.audioSeconds}).eq("owner_id",env.APP_OWNER_ID).eq("id",chunk.id).is("audio_seconds",null);
+    if(durationError)throw new Error("database_unavailable");
     let audio=Buffer.alloc(0);
     if(bundle.frames.length) {
       stage(0,"Preparing saved audio");

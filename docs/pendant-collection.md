@@ -136,7 +136,7 @@ AccessorySetupKit migrates the existing peripheral before a new CoreBluetooth ma
 
 Apple controls scheduling. Bluetooth switched off in Settings, first unlock after reboot, exhausted storage and an unavailable server can delay collection. AccessorySetupKit adds recovery eligibility in situations such as force quit on supported iOS versions; it is not a promise of continuous execution. See Apple's [Bluetooth relaunch rules](https://developer.apple.com/documentation/technotes/tn3115-bluetooth-state-restoration-app-relaunch-rules) and [background transfer documentation](https://developer.apple.com/documentation/foundation/downloading-files-in-the-background).
 
-The native app has Timeline and Pendant tabs. It intentionally keeps search in the web/API surface. Timeline reads are cursor-paginated and previews bounded. Conversation transcripts are retrieved in bounded batches with owner RLS, displayed progressively and cached with iOS file protection. Mobile sync status uses actual Opus packet duration for queued uploads and observed transfer throughput for estimates, never a fixed audio-hours-per-page conversion.
+The native app has Timeline and Pendant tabs. It intentionally keeps search in the web/API surface. Timeline reads are cursor-paginated and previews bounded. Conversation transcripts are retrieved in bounded batches with owner RLS, displayed progressively and cached with iOS file protection. Mobile sync status uses verified Opus packet duration for pending uploads and confirmed server events for processed totals. It does not convert storage counters or transfer estimates into audio time.
 
 ## Deployed transcription
 
@@ -145,3 +145,13 @@ The production start command runs scripts/limitless/service.mjs. It supervises t
 The worker publishes content-free health to collection_workers while waiting and during requests. Owner-only status returns pending recording duration, recent completion and worker freshness. The read-only monitor (node scripts/limitless/monitor.mjs) mirrors these records into a connected host's Processes report. Install its macOS supervisor with node scripts/limitless/install-monitor.mjs. It never starts, stops or duplicates cloud processing.
 
 Recognition normalizes bounded PCM windows, overlaps neighboring windows and performs a second, shorter-window pass after an empty result. Requests contain no expected phrase. Original provider window results and source audio remain retained. Empty audio recognitions are flagged for review, distinguished from diagnostic-only device data and can be requeued from the Pendant tab. A recheck keeps prior result revisions and does not replace existing nonempty text with an empty result. Recognition still needs real-speech quality checks; no ASR engine guarantees every word.
+
+## Audio activity and reliable duration
+
+The Pendant screen separates audio arriving on the phone, audio waiting to upload, and audio waiting for transcription. The reception indicator reacts only to newly saved pages with verified audio frames. It is not a voice detector or microphone level meter.
+
+Processed totals and the 60-minute histogram use server-confirmed media duration. Each recording contributes once to upload and processing events, in the same transaction as the corresponding durable state. Retrying uploads or rechecking speech cannot inflate or reduce these totals. The all-time total is cumulative; the past-hour total rolls as older minutes leave the chart. A processed recording can still require speech review.
+
+Durations come from audio packets, excluding gaps in recording timestamps and transcription padding or overlap. Unknown duration stays unknown. Newly saved audio is included in the local pending time before upload packaging; uploaded local recovery copies are excluded. The last confirmed server snapshot remains available offline, with a visible stale timestamp.
+
+For existing saved objects, run `node scripts/limitless/measure-audio.mjs` with private runtime configuration. It verifies each source checksum and measures its packets without replaying transcription or changing checkpoints. Missing or undecodable media remain explicitly unmeasured.

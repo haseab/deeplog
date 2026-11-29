@@ -2,7 +2,7 @@ import Foundation
 import SwiftUI
 import CryptoKit
 
-struct ServerProgress: Decodable {
+struct ServerProgress: Codable {
     let queued: Int
     let processing: Int
     let retry: Int
@@ -13,6 +13,8 @@ struct ServerProgress: Decodable {
     let oldestPendingAt: String?
     let workerAvailable: Bool?
     let workerSeenAt: String?
+    let observedAt: String?
+    let activity: ConfirmedActivity?
     let pendingSeconds: Double?
     var pending: Int { queued + processing + retry + failed }
 }

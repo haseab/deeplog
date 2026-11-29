@@ -139,6 +139,7 @@ export function validateBundle(value, options = { decodeAudio: true }) {
   const endPage=dated[dated.length-1];
   const end=(endPage?.timestamp??start)+(endPage?.frames.reduce((n,f)=>n+frameTicks(f)/48,0)??0);
   return {canonical,bytes,sha256:createHash("sha256").update(bytes).digest("hex"),first,last,frames,observedClockAnchors,clockCorrected:pages.some(p=>p.clockCorrected),
+    audioSeconds:pages.some(p=>p.undecoded)?null:frames.reduce((n,f)=>n+frameTicks(f)/48000,0),
     start:new Date(start).toISOString(),end:new Date(Math.max(start,end)).toISOString()};
 }
 export function frameTicks(frame){return [0xb0,0x70,0xf0].includes(frame[0])?480:960;}

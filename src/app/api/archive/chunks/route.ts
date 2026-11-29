@@ -56,6 +56,15 @@ export async function POST(request: NextRequest) {
       console.error("pendant_chunk_registration_failed", { code });
       return auth.finish(NextResponse.json({ error: error.code === "23505" ? "Stored page content conflicts with this bundle." : "Chunk registration is unavailable. Keep the local copy and retry." }, { status: error.code === "23505" ? 409 : 503 }));
     }
+    if (bundle.audioSeconds !== null) {
+      stage = "duration";
+      const { error: timingError } = await client.from("audio_chunks")
+        .update({ audio_seconds: bundle.audioSeconds }).eq("owner_id", auth.settings.ownerId)
+        .eq("id", data.id).is("audio_seconds", null);
+      if (timingError) return auth.finish(NextResponse.json({
+        error: "Recording timing could not be saved. Keep the local copy and retry.",
+      }, { status: 503 }));
+    }
     stage = "response";
     return auth.finish(NextResponse.json({ chunkId: data.id, stored: true, transcribed: Boolean(data.transcribed_at) }));
   } catch {

@@ -106,7 +106,7 @@ public actor PageStore {
         struct Observation:Encodable {let observedAt:String;let storage:Wire.Storage}
         try save(Observation(observedAt:ISO8601DateFormatter().string(from:Date()),storage:storage),to:root.appendingPathComponent("device-state.json"))
     }
-    public func observeConnection(radio:String,authorization:String,collecting:Bool,connected:Bool,lastContact:Date?,backgroundRecovery:Bool=false,setupNeeded:Bool=false) throws {
+    public func observeConnection(radio:String,authorization:String,collecting:Bool,connected:Bool,lastContact:Date?,backgroundRecovery:Bool=false,setupNeeded:Bool=false,audioReceivedAt:Date?=nil) throws {
         struct Observation:Encodable {
             let observedAt:String
             let radio:String
@@ -114,12 +114,13 @@ public actor PageStore {
             let collecting:Bool
             let connected:Bool
             let lastDeviceContact:String?
+            let lastAudioReceived:String?
             let backgroundRecoveryEnabled:Bool
             let accessorySetupNeeded:Bool
         }
         let formatter=ISO8601DateFormatter()
         try save(Observation(observedAt:formatter.string(from:Date()),radio:radio,authorization:authorization,
-            collecting:collecting,connected:connected,lastDeviceContact:lastContact.map{formatter.string(from:$0)},
+            collecting:collecting,connected:connected,lastDeviceContact:lastContact.map{formatter.string(from:$0)},lastAudioReceived:audioReceivedAt.map{formatter.string(from:$0)},
             backgroundRecoveryEnabled:backgroundRecovery,accessorySetupNeeded:setupNeeded),
             to:root.appendingPathComponent("connection-state.json"))
     }
@@ -272,6 +273,43 @@ public actor PageStore {
         var count=0
         for (pendant,id) in active {count += try FileManager.default.contentsOfDirectory(at:directory(pendant,id),includingPropertiesForKeys:nil).filter{$0.pathExtension=="bin"}.count}
         return count
+    }
+    public func saveActivityStatus(_ data:Data) throws {
+        try durable(data,to:root.appendingPathComponent("activity-status.json"))
+    }
+    public func activityStatus() throws -> Data? {
+        let file=root.appendingPathComponent("activity-status.json")
+        return FileManager.default.fileExists(atPath:file.path) ? try Data(contentsOf:file):nil
+    }
+    /// Includes newly saved audio before bundle creation, excludes every uploaded range.
+    public func pendingAudio() throws -> PendingAudio {
+        var total=0.0,known=true,hasRecordings=false
+        for state in try savedStreams() {
+            let ranges=state.chunks.sorted{$0.first<$1.first}
+            for chunk in ranges where !chunk.uploaded {
+                hasRecordings=true
+                if let seconds=chunk.durationSeconds {total+=seconds}
+                else if let data=try? Data(contentsOf:chunk.file),
+                        let bundle=try? JSONDecoder().decode(UploadBundle.self,from:data) {
+                    for raw in bundle.pages {
+                        if let bytes=Data(base64Encoded:raw),let seconds=Wire.audioDuration(bytes){total+=seconds}
+                        else{known=false}
+                    }
+                }else{known=false}
+            }
+            let folder=directory(state.pendant,state.id)
+            let indices=try FileManager.default.contentsOfDirectory(at:folder,includingPropertiesForKeys:nil)
+                .filter{$0.pathExtension=="bin"}.compactMap{UInt64($0.deletingPathExtension().lastPathComponent)}.sorted()
+            var cursor=0
+            for index in indices {
+                while cursor<ranges.count && ranges[cursor].last<index {cursor+=1}
+                if cursor<ranges.count && ranges[cursor].first<=index {continue}
+                hasRecordings=true
+                let bytes=try Data(contentsOf:folder.appendingPathComponent(String(index)+".bin"))
+                if let seconds=Wire.audioDuration(bytes){total+=seconds}else{known=false}
+            }
+        }
+        return PendingAudio(seconds:known ? total:nil,hasRecordings:hasRecordings)
     }
     public func pending() throws -> [PendingUpload] {
         var uploads=[PendingUpload]()

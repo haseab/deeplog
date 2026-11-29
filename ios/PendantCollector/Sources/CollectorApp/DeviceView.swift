@@ -31,6 +31,7 @@ struct PendantDeviceView: View {
                             Spacer(minLength: 0)
                         }
                     }
+                    PendantActivityView(model:model)
                     if model.needsAccessorySetup {
                         DeepCard {
                             VStack(alignment: .leading, spacing: 14) {
@@ -45,15 +46,15 @@ struct PendantDeviceView: View {
                         VStack(alignment: .leading, spacing: 16) {
                             Text("Recording & sync").font(.headline)
                             Text(model.status).font(.subheadline).foregroundStyle(.secondary)
-                            HStack(alignment: .top, spacing: 12) {
-                                stage("1", title:"Pendant", value:transferLabel, unit:"transfer remaining",
-                                      active:model.isConnected && (model.progress.pagesToDownload ?? 0)>0)
-                                Spacer()
-                                stage("2", title:"Upload", value:model.pendingUploads==0 ? "Up to date":model.pendingAudioSeconds.map(duration) ?? "Queued",
-                                      unit:"recorded audio",active:model.pendingUploads>0 && model.networkName != "Offline")
-                                Spacer()
-                                stage("3", title:"Transcribe", value:model.serverProgress.map{ $0.pending==0 ? ($0.needsReview>0 ? "Review":"Up to date"):$0.pendingSeconds.map(duration) ?? "Processing" } ?? "Checking",
-                                      unit:"recordings",active:(model.serverProgress?.processing ?? 0)>0)
+                            VStack(spacing:14) {
+                                pipeline("1",title:"From Pendant",value:transferLabel,
+                                    active:model.isConnected && (model.progress.pagesToDownload ?? 0)>0)
+                                Divider()
+                                pipeline("2",title:"Waiting to upload",value:uploadLabel,
+                                    active:model.localAudioWaiting && model.networkName != "Offline")
+                                Divider()
+                                pipeline("3",title:"Waiting to process",value:processingLabel,
+                                    active:(model.serverProgress?.processing ?? 0)>0)
                             }
                             if let cloud=model.serverProgress,cloud.pending>0,cloud.workerAvailable==false {
                                 Label("Recordings are saved. The server processor is not responding yet.",systemImage:"exclamationmark.circle")
@@ -141,13 +142,29 @@ struct PendantDeviceView: View {
     private var transferLabel:String {
         guard let remaining=model.progress.pagesToDownload else{return "Checking"}
         if remaining==0 {return "Up to date"}
-        return model.downloadEstimate.map(duration) ?? (model.isConnected ? "Estimating":"Waiting")
+        return model.isConnected ? "Transferring":"Waiting for connection"
     }
-    private func duration(_ seconds:Double)->String {
-        let value=max(1,Int(ceil(seconds)))
-        if value<60 {return "\(value)s"}
-        if value<3600 {return "\(Int(ceil(seconds/60)))m"}
-        return "\(value/3600)h \((value%3600+59)/60)m"
+    private var uploadLabel:String {
+        guard model.pendingAudioKnown else{return "Checking"}
+        guard model.localAudioWaiting else{return "Up to date"}
+        guard let seconds=model.pendingAudioSeconds else{return "Measuring"}
+        return seconds>0 ? AudioTime.text(seconds):"Syncing"
+    }
+    private var processingLabel:String {
+        guard let cloud=model.serverProgress else{return "Checking"}
+        if cloud.pending==0 {return "Up to date"}
+        return cloud.pendingSeconds.map(AudioTime.text) ?? "Measuring"
+    }
+    private func pipeline(_ number:String,title:String,value:String,active:Bool)->some View {
+        HStack(spacing:10) {
+            Group {
+                if active {ProgressView().controlSize(.mini)}
+                else{Text(number).font(.caption2)}
+            }.frame(width:20,height:20).background(DeepTheme.ink.opacity(0.06),in:Circle())
+            Text(title).foregroundStyle(.secondary)
+            Spacer(minLength:8)
+            Text(value).monospacedDigit().multilineTextAlignment(.trailing)
+        }.font(.subheadline)
     }
     private func row(_ title: String, value: String) -> some View {
         HStack(alignment: .firstTextBaseline) {
@@ -160,16 +177,5 @@ struct PendantDeviceView: View {
             Spacer()
             Text(at, style: .relative).monospacedDigit().accessibilityLabel(at.formatted())
         }.font(.caption)
-    }
-    private func stage(_ number: String, title: String, value: String, unit: String, active: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 5) {
-                if active { ProgressView().controlSize(.mini) }
-                else { Text(number).font(.caption2).frame(width: 15, height: 15).background(DeepTheme.ink.opacity(0.08), in: Circle()) }
-                Text(title).font(.caption.weight(.medium))
-            }.foregroundStyle(.secondary)
-            Text(value).font(.title3.weight(.semibold)).monospacedDigit()
-            Text(unit).font(.caption2).foregroundStyle(.secondary)
-        }
     }
 }

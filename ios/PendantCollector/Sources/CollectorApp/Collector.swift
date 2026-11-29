@@ -19,6 +19,9 @@ import CollectorCore
     @Published var priorGap=false
     @Published var recordingState:UInt64?
     @Published var deviceWifiConnected:Bool?
+    @Published var lastAudioReceived:Date?
+    @Published var localAudioWaiting=false
+    @Published var pendingAudioKnown=false
     @Published var lastDeviceContact:Date?
     @Published var battery:Wire.Battery?
     @Published var batteryObservedAt:Date?
@@ -31,13 +34,10 @@ import CollectorCore
     @Published var lastUpload:Date?
     @Published var serverProgress:ServerProgress?
     @Published var serverContact:Date?
-    @Published var downloadEstimate:TimeInterval?
     private let network=ConnectionMonitor()
     private var accessorySetup:AnyObject?
     private var tailFlush:Task<Void,Never>?
     private var storageSnapshot:Wire.Storage?
-    private var rateSamples=[(Date,UInt64)]()
-    private var receivedUnique:UInt64=0
     private var central:CBCentralManager!
     private var peripheral:CBPeripheral?
     private var tx:CBCharacteristic?
@@ -71,6 +71,7 @@ import CollectorCore
         let folder=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("PendantCollector",isDirectory:true)
         do {store=try PageStore(root:folder)}catch{fatalError("Could not open the durable collection queue. Existing files were preserved.")}
         super.init()
+        if let at=UserDefaults.standard.object(forKey:"collector.lastAudioReceived") as? Double {lastAudioReceived=Date(timeIntervalSince1970:at)}
         BackgroundUploads.shared.store=store
         BackgroundUploads.shared.onResult={ [weak self] success,httpStatus in
             guard let self else{return}
@@ -89,7 +90,10 @@ import CollectorCore
             if online {BackgroundWork.perform{await self.backgroundWake()}}
         }
         prepareAccessoryAuthorization()
-        Task{try? await store.recoverBundles();await sync()}
+        Task{
+            if let data=try? await store.activityStatus(),let saved=try? JSONDecoder().decode(ServerProgress.self,from:data){serverProgress=saved}
+            try? await store.recoverBundles();await sync()
+        }
         timer=Timer.scheduledTimer(withTimeInterval:15,repeats:true){ [weak self] _ in Task{@MainActor in await self?.tick()} }
     }
     private func prepareAccessoryAuthorization() {
@@ -129,7 +133,7 @@ import CollectorCore
             if stream != nil {await flush()}else{await sync()}
         }else{await sync()}
     }
-    func refresh() {refreshConnection();BackgroundWork.perform{await self.backgroundWake()}}
+    func refresh() {serverContact=nil;refreshConnection();BackgroundWork.perform{await self.backgroundWake()}}
     func retryUploads() {
         BackgroundUploads.shared.retryNow()
         BackgroundWork.perform{await self.sync()}
@@ -141,12 +145,6 @@ import CollectorCore
         guard let storage=storageSnapshot,let stream else{return}
         let through=try? await store.savedThrough(pendant:stream.pendant,stream:stream.id)
         progress=CollectionProgress(oldest:storage.oldest,newest:storage.newest,free:storage.free,total:storage.total,savedThrough:through)
-        let now=Date()
-        rateSamples.removeAll{now.timeIntervalSince($0.0)>30}
-        if let first=rateSamples.first,let last=rateSamples.last,last.0.timeIntervalSince(first.0)>=3,last.1>first.1,
-           let remaining=progress.pagesToDownload,remaining>0 {
-            downloadEstimate=Double(remaining)*last.0.timeIntervalSince(first.0)/Double(last.1-first.1)
-        }else{downloadEstimate=nil}
     }
     private func observeBattery(_ value:Wire.Battery?) {
         guard let value else{return};battery=value;batteryObservedAt=Date()
@@ -199,7 +197,7 @@ import CollectorCore
         let collecting=enabled,connected=peripheral?.state == .connected,contact=lastDeviceContact
         isConnected=connected
         Task{try? await store.observeConnection(radio:radio,authorization:authorization,
-            collecting:collecting,connected:connected,lastContact:contact,backgroundRecovery:backgroundRecoveryEnabled,setupNeeded:needsAccessorySetup)}
+            collecting:collecting,connected:connected,lastContact:contact,backgroundRecovery:backgroundRecoveryEnabled,setupNeeded:needsAccessorySetup,audioReceivedAt:lastAudioReceived)}
     }
     func start() {
         guard session.signedIn else{return}
@@ -297,7 +295,7 @@ import CollectorCore
     private func resetTransport(){
         transportGeneration &+= 1
         tx=nil;writes=[];counter=0;assembler=Wire.Reassembler();downloading=false
-        tailFlush?.cancel();tailFlush=nil;rateSamples=[]
+        tailFlush?.cancel();tailFlush=nil
         target=nil;completedReadThrough=nil;ackLimit=nil;awaitingAck=false;pendingStorage=nil;downloadDeadline=Date.distantFuture
     }
     private func lostConnection(_ device:CBPeripheral){
@@ -358,7 +356,11 @@ import CollectorCore
         if target.map({index >= $0})==true {target=nil;completedReadThrough=index;flushPartial=true}
         Task {
             do {if try await store.append(payload,index:index,pendant:stream.pendant,stream:stream.id){
-                pagesSaved+=1;receivedUnique+=1;rateSamples.append((Date(),receivedUnique))
+                pagesSaved+=1
+                if let seconds=Wire.audioDuration(payload),seconds>0 {
+                    lastAudioReceived=Date()
+                    UserDefaults.standard.set(lastAudioReceived!.timeIntervalSince1970,forKey:"collector.lastAudioReceived")
+                }
             }}
             catch {issue="Could not save a recording. Collection paused; no pending recordings were released.";pause()}
             saving-=1
@@ -448,19 +450,21 @@ import CollectorCore
         }
         do {
             let pending=try await store.pending();pendingUploads=pending.count
-            pendingAudioSeconds=pending.allSatisfy{$0.durationSeconds != nil} ? pending.reduce(0){$0+($1.durationSeconds ?? 0)}:nil
+            let waiting=try await store.pendingAudio();pendingAudioSeconds=waiting.seconds;localAudioWaiting=waiting.hasRecordings;pendingAudioKnown=true
             pagesSaved=try await store.localPageCount()
             if !pending.isEmpty {
                 let token=try await session.accessToken(),base=try session.base()
                 await BackgroundUploads.shared.schedule(pending,base:base,token:token)
             }
+            if serverContact.map({Date().timeIntervalSince($0)>15}) ?? true {
+                if let data=try? await session.get("api/archive/status"),
+                   let value=try? JSONDecoder().decode(ServerProgress.self,from:data) {
+                    serverProgress=value;serverContact=Date();try? await store.saveActivityStatus(data)
+                }
+            }
             if enabled,!awaitingAck,ackLimit==nil,let stream {
                 let generation=transportGeneration
                 let checkpoint=try await session.checkpoint(pendant:stream.pendant,stream:stream.id)
-                if serverContact.map({Date().timeIntervalSince($0)>15}) ?? true {
-                    if let data=try? await session.get("api/archive/status"),
-                       let value=try? JSONDecoder().decode(ServerProgress.self,from:data) {serverProgress=value;serverContact=Date()}
-                }
                 if let through=(checkpoint["transcribed_through_page"] as? NSNumber)?.uint64Value,
                     let safe=try await store.maximumAcknowledgement(pendant:stream.pendant,stream:stream.id,transcribed:through) {
                     guard generation==transportGeneration,peripheral?.state == .connected,tx != nil,
