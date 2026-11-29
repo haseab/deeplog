@@ -85,6 +85,17 @@ struct PendantDeviceView: View {
                     DeepCard {
                         VStack(alignment: .leading, spacing: 14) {
                             DeepSectionTitle(title: "Connection", icon: "antenna.radiowaves.left.and.right")
+                            if !session.signedIn {
+                                Label("Audio continues saving on this iPhone. Sign in on Timeline to resume cloud uploads.",systemImage:"person.crop.circle.badge.exclamationmark")
+                                    .font(.subheadline).foregroundStyle(DeepTheme.warning)
+                            }
+                            if let message=model.recoveryMessage {
+                                Text(message).font(.subheadline).foregroundStyle(DeepTheme.warning)
+                            }
+                            if let warning=model.storageWarning {
+                                Label(warning,systemImage:"externaldrive.badge.exclamationmark")
+                                    .font(.subheadline).foregroundStyle(DeepTheme.warning)
+                            }
                             row("Network", value: model.networkName)
                             Toggle("Use mobile data", isOn: $cellular).font(.subheadline)
                             Text(cellular ? "Recordings can upload over Wi-Fi or mobile data." : "Uploads wait for an unmetered Wi-Fi connection.")

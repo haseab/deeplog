@@ -17,6 +17,17 @@ import CollectorCore
     var pendingAudioSeconds:Double?=0
     private var control=CollectionControl()
     var enabled:Bool {control.wantsCollection}
+    var hasPairedPendant:Bool {
+        UserDefaults.standard.string(forKey:"collector.peripheral").flatMap(UUID.init(uuidString:)) != nil
+    }
+    var canCollectLocally:Bool {control.mayConnect(knownDevice:hasPairedPendant,signedIn:session.signedIn)}
+    var recoveryMessage:String?
+    var storageWarning:String? {
+        guard let free=storageSnapshot?.free,let total=storageSnapshot?.total,total>0,free<=total else{return nil}
+        if free==0{return "Pendant storage is full. Restore cloud sync and keep your phone nearby."}
+        if Double(free)/Double(total)<0.1{return "Pendant storage is nearly full. Keep your phone nearby while recordings sync."}
+        return nil
+    }
     var collectionRetryAt:Date? {control.retryAfter}
     var manuallyPaused:Bool {control.pausedByUser}
     var issue=""
@@ -44,28 +55,35 @@ import CollectorCore
     @ObservationIgnored private var accessorySetup:AnyObject?
     @ObservationIgnored private var tailFlush:Task<Void,Never>?
     @ObservationIgnored private var storageSnapshot:Wire.Storage?
+    @ObservationIgnored private var storageConfirmedGeneration:UInt64?
+    @ObservationIgnored private var storageObservations=StorageObservationGate()
     @ObservationIgnored private var central:CBCentralManager!
     @ObservationIgnored private var peripheral:CBPeripheral?
     @ObservationIgnored private var tx:CBCharacteristic?
     @ObservationIgnored private var stream:CollectorStream?
     @ObservationIgnored private var assembler=Wire.Reassembler()
-    @ObservationIgnored private var writes=[Wire.Command]()
+    @ObservationIgnored private var writes=BluetoothCommandQueue()
+    @ObservationIgnored private var health=TransportRecovery()
+    @ObservationIgnored private var acknowledgements=AcknowledgementRecovery()
+    @ObservationIgnored private var counters=DeviceCounterRecovery()
+    @ObservationIgnored private var reconnectTask:Task<Void,Never>?
+    @ObservationIgnored private var counterCheck:Task<Void,Never>?
+    @ObservationIgnored private var verifyingCounters=false
+    @ObservationIgnored private var coverageObservedAt=Date.distantPast
+    @ObservationIgnored private var disconnectRequestedAt:Date?
     @ObservationIgnored private var counter:UInt64=0
     private(set) var downloading=false
     private var bundleThreshold:Int {(progress.pagesToDownload ?? 0)>96 ? 96:8}
     @ObservationIgnored private var saving=0
     @ObservationIgnored private var readCount=0
     @ObservationIgnored private var flushPartial=false
-    @ObservationIgnored private var downloadDeadline=Date.distantFuture
     @ObservationIgnored private var target:UInt64?
     @ObservationIgnored private var completedReadThrough:UInt64?
-    @ObservationIgnored private var ackLimit:UInt64?
-    @ObservationIgnored private var awaitingAck=false
     @ObservationIgnored private var timer:Timer?
     @ObservationIgnored private var synchronizing=false
     @ObservationIgnored private var syncAgain=false
     @ObservationIgnored private var handlingStorage=false
-    @ObservationIgnored private var pendingStorage:Wire.Storage?
+    @ObservationIgnored private var pendingStorage:(value:Wire.Storage,generation:UInt64,observation:UInt64)?
     @ObservationIgnored private var transportGeneration:UInt64=0
     @ObservationIgnored private var freshStreamOnConnect=false
     @ObservationIgnored private var receivedBluetoothState=false
@@ -135,7 +153,9 @@ import CollectorCore
         issue="";setup.showPicker()
     }
     func backgroundWake()async {
-        if enabled,session.signedIn,central?.state == .poweredOn {discover()}
+        session.restoreStoredSession()
+        checkTransportHealth()
+        if canCollectLocally,central?.state == .poweredOn {discover()}
         if saving==0 {
             do{try await store.recoverBundles()}catch{issue="Saved recordings need upload recovery. Originals were retained."}
             if stream != nil {await flush()}else{await sync()}
@@ -159,8 +179,11 @@ import CollectorCore
     }
     private func updateProgress()async {
         guard let storage=storageSnapshot,let stream else{return}
+        let generation=transportGeneration
         let through=try? await store.savedThrough(pendant:stream.pendant,stream:stream.id)
+        guard generation==transportGeneration,self.stream?.id==stream.id else{return}
         progress=CollectionProgress(oldest:storage.oldest,newest:storage.newest,free:storage.free,total:storage.total,savedThrough:through)
+        health.observeRead(lastComplete:downloading ? progress.lastCompletePage:nil,savedThrough:through,at:Date())
     }
     private func observeContact() {
         let now=Date()
@@ -179,7 +202,7 @@ import CollectorCore
         guard let manager=central else{return}
         // Foregrounding is a separate recovery opportunity from delegate events.
         // Preserve a paused collector and never repeatedly recreate at startup.
-        if enabled,session.signedIn,receivedBluetoothState,
+        if canCollectLocally,receivedBluetoothState,
            (CBCentralManager.authorization == .allowedAlways || backgroundRecoveryEnabled),
            manager.state == .poweredOff || manager.state == .resetting || manager.state == .unknown {
             reconnect();return
@@ -188,7 +211,8 @@ import CollectorCore
         Task{await sync()}
     }
     func reconnect() {
-        guard session.signedIn else{return}
+        guard canCollectLocally else{return}
+        reconnectTask?.cancel();reconnectTask=nil;health.reset()
         if central?.state == .poweredOn {
             central.stopScan()
             if let device=peripheral {central.cancelPeripheralConnection(device)}
@@ -228,13 +252,15 @@ import CollectorCore
             setupNeeded:needsAccessorySetup,audioReceivedAt:lastAudioReceived,diagnostics:diagnostic)}
     }
     func start() {
-        guard session.signedIn else{return}
+        guard session.signedIn || hasPairedPendant else{return}
+        reconnectTask?.cancel();reconnectTask=nil;health.reset()
         control.start();issue="";UserDefaults.standard.set(false,forKey:"collector.manuallyPaused");UserDefaults.standard.set(true,forKey:"collector.enabled");BackgroundUploads.shared.retryNow()
         if needsAccessorySetup {setupAccessory()}else if central?.state == .poweredOn {discover()}
         Task{await sync()}
     }
     func pairPendant() {
         guard session.signedIn else{return}
+        reconnectTask?.cancel();reconnectTask=nil;health.reset()
         let previous=stream
         let device=peripheral
         peripheral?.delegate=nil;resetTransport();peripheral=nil;stream=nil
@@ -257,8 +283,10 @@ import CollectorCore
         }
     }
     func pause() {
+        reconnectTask?.cancel();reconnectTask=nil;health.reset()
         control.pause();UserDefaults.standard.set(true,forKey:"collector.manuallyPaused");UserDefaults.standard.set(false,forKey:"collector.enabled")
-        if downloading {send(.recordOnly);downloading=false}
+        if let device=peripheral,central?.state == .poweredOn {central.cancelPeripheralConnection(device)}
+        resetTransport()
         status="Collection paused by you. Saved recordings continue uploading."
         BackgroundWork.perform{if self.saving==0 {await self.flush()}else{await self.sync()}}
     }
@@ -270,7 +298,7 @@ import CollectorCore
     private func applyBluetoothState(_ central:CBCentralManager) {
         defer{publishConnection()}
         if central.state == .poweredOn {
-            if enabled,session.signedIn {status="Finding Pendant…";discover()}
+            if canCollectLocally {status="Finding Pendant…";discover()}
             else {status="Collection paused by you. Saved recordings continue uploading."}
         }else{
             peripheral?.delegate=nil;resetTransport();peripheral=nil
@@ -287,15 +315,19 @@ import CollectorCore
         guard central === self.central else{return}
         guard let devices=dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral],let device=devices.first else{return}
         peripheral=device;device.delegate=self
-        if device.state == .connected {device.discoverServices([Self.service])}
+        if device.state == .connected {health.enter(.services,at:Date());device.discoverServices([Self.service])}
     }
     private func discover() {
-        guard let central,central.state == .poweredOn,enabled,session.signedIn else{return}
+        guard let central,central.state == .poweredOn,canCollectLocally else{return}
+        if let retry=health.retryAt,retry>Date() {scheduleReconnect(at:retry);return}
         if let device=peripheral {
             switch device.state {
             case .connected:
-                if tx != nil {send(.status)}else{device.discoverServices([Self.service])}
-            case .disconnected:status="Reconnecting…";central.connect(device)
+                if tx != nil,health.stage == .ready {send(.status)}
+                else if health.stage == .idle || health.stage == .connecting {
+                    health.enter(.services,at:Date());device.discoverServices([Self.service])
+                }
+            case .disconnected:status="Reconnecting…";health.enter(.connecting,at:Date());central.connect(device)
             case .connecting:status="Connecting…"
             case .disconnecting:status="Waiting to reconnect…"
             @unknown default:break
@@ -315,58 +347,86 @@ import CollectorCore
         guard peripheral==nil else{return}
         central.stopScan();peripheral=device;device.delegate=self
         UserDefaults.standard.set(device.identifier.uuidString,forKey:"collector.peripheral")
-        status="Connecting…";central.connect(device)
+        status="Connecting…";health.enter(.connecting,at:Date());central.connect(device)
     }
-    func centralManager(_ central:CBCentralManager,didDiscover device:CBPeripheral,advertisementData:[String:Any],rssi:NSNumber){guard central === self.central else{return};attach(device)}
-    func centralManager(_ central:CBCentralManager,didConnect device:CBPeripheral){guard central === self.central,peripheral === device else{return};publishConnection();device.discoverServices([Self.service])}
-    func centralManager(_ central:CBCentralManager,didFailToConnect device:CBPeripheral,error:Error?){guard central === self.central else{return};lostConnection(device)}
+    func centralManager(_ central:CBCentralManager,didDiscover device:CBPeripheral,advertisementData:[String:Any],rssi:NSNumber){guard central === self.central,canCollectLocally else{return};attach(device)}
+    func centralManager(_ central:CBCentralManager,didConnect device:CBPeripheral){
+        guard central === self.central,peripheral === device else{return}
+        reconnectTask?.cancel();reconnectTask=nil
+        health.enter(.services,at:Date());publishConnection();device.discoverServices([Self.service])
+    }
+    func centralManager(_ central:CBCentralManager,didFailToConnect device:CBPeripheral,error:Error?){
+        guard central === self.central,peripheral === device else{return}
+        recoverConnection("The Pendant connection could not be completed.")
+    }
     func centralManager(_ central:CBCentralManager,didDisconnectPeripheral device:CBPeripheral,error:Error?){guard central === self.central else{return};lostConnection(device)}
     private func resetTransport(){
         transportGeneration &+= 1
-        tx=nil;writes=[];counter=0;assembler=Wire.Reassembler();downloading=false
-        tailFlush?.cancel();tailFlush=nil
-        target=nil;completedReadThrough=nil;ackLimit=nil;awaitingAck=false;pendingStorage=nil;downloadDeadline=Date.distantFuture
+        tx=nil;writes.reset();counter=0;assembler=Wire.Reassembler();downloading=false
+        tailFlush?.cancel();tailFlush=nil;counterCheck?.cancel();counterCheck=nil
+        health.resetLink();acknowledgements.resetLink();counters.reset();storageObservations.reset();verifyingCounters=false;storageConfirmedGeneration=nil
+        target=nil;completedReadThrough=nil;pendingStorage=nil;coverageObservedAt=Date.distantPast
     }
     private func lostConnection(_ device:CBPeripheral){
         guard peripheral === device else{return}
         resetTransport()
-        status="Disconnected. Local recordings remain queued."
-        if enabled,session.signedIn,central?.state == .poweredOn {
-            // Let CoreBluetooth retain the reconnect request while iOS suspends us.
-            peripheral=device;central.connect(device)
+        status=manuallyPaused ? "Collection paused by you. Saved recordings continue uploading.":"Disconnected. Local recordings remain queued."
+        disconnectRequestedAt=nil
+        if canCollectLocally,central?.state == .poweredOn {
+            // A pending connection belongs to CoreBluetooth and survives suspension.
+            peripheral=device
+            if let retry=health.retryAt,retry>Date(){scheduleReconnect(at:retry)}
+            else{health.enter(.connecting,at:Date());central.connect(device)}
         }else{peripheral=nil}
         publishConnection();Task{await sync()}
     }
     func peripheral(_ device:CBPeripheral,didDiscoverServices error:Error?) {
         guard peripheral === device,device.state == .connected else{return}
-        guard error==nil,let service=device.services?.first(where:{$0.uuid==Self.service}) else{issue="Pendant service could not be read.";return}
+        guard error==nil,let service=device.services?.first(where:{$0.uuid==Self.service}) else{recoverConnection("Pendant service could not be read.");return}
+        health.enter(.characteristics,at:Date())
         device.discoverCharacteristics([Self.writeID,Self.notifyID],for:service)
     }
     func peripheral(_ device:CBPeripheral,didDiscoverCharacteristicsFor service:CBService,error:Error?) {
         guard peripheral === device,device.state == .connected else{return}
         guard error==nil,let control=service.characteristics?.first(where:{$0.uuid==Self.writeID}),
-            let notify=service.characteristics?.first(where:{$0.uuid==Self.notifyID}) else{issue="Pendant connection is incomplete.";return}
+            let notify=service.characteristics?.first(where:{$0.uuid==Self.notifyID}) else{recoverConnection("Pendant connection is incomplete.");return}
         tx=control
-        if notify.isNotifying {send(.syncClock(UInt64(Date().timeIntervalSince1970*1000)))}
-        else{device.setNotifyValue(true,for:notify)}
+        if notify.isNotifying {health.enter(.ready,at:Date());send(.syncClock(UInt64(Date().timeIntervalSince1970*1000)))}
+        else{health.enter(.notifications,at:Date());device.setNotifyValue(true,for:notify)}
     }
     func peripheral(_ device:CBPeripheral,didUpdateNotificationStateFor characteristic:CBCharacteristic,error:Error?) {
         guard peripheral === device,device.state == .connected else{return}
-        guard error==nil,characteristic.isNotifying else{issue="Could not receive Pendant data.";return}
+        guard characteristic.uuid==Self.notifyID else{return}
+        guard error==nil,characteristic.isNotifying else{recoverConnection("Could not receive Pendant data.");return}
+        health.enter(.ready,at:Date())
         send(.syncClock(UInt64(Date().timeIntervalSince1970*1000)))
     }
     func peripheral(_ device:CBPeripheral,didWriteValueFor characteristic:CBCharacteristic,error:Error?) {
         guard peripheral === device,device.state == .connected else{return}
-        guard !writes.isEmpty else{return}
-        let command=writes.removeFirst()
-        if error != nil {issue="Bluetooth write failed. No unverified recordings will be released.";downloading=false;return}
+        guard characteristic.uuid==Self.writeID,let command=writes.completed() else{return}
+        if error != nil {
+            if case .acknowledge=command {acknowledgements.failed(at:Date())}
+            recoverConnection("A Bluetooth request was interrupted.");return
+        }
         if case .syncClock=command {send(.info)}
         if case .info=command {send(.status)}
-        if case .acknowledge=command {awaitingAck=true;send(.status)}
+        if case .acknowledge=command {
+            acknowledgements.writeSucceeded(at:Date())
+            let generation=transportGeneration
+            if let storage=storageSnapshot,let state=stream {
+                BackgroundWork.perform {
+                    do{try await self.confirmAcknowledgement(storage:storage,state:state,generation:generation);await self.sync()}
+                    catch{self.issue="Device storage confirmation will retry. Saved recordings are retained."}
+                }
+            }
+            send(.status)
+        }
+        pumpWrites()
     }
     func peripheral(_ device:CBPeripheral,didUpdateValueFor characteristic:CBCharacteristic,error:Error?) {
-        guard peripheral === device,device.state == .connected,error==nil,characteristic.uuid==Self.notifyID,let data=characteristic.value,
-            let payload=assembler.accept(data) else{return}
+        guard peripheral === device,device.state == .connected,characteristic.uuid==Self.notifyID else{return}
+        if error != nil {recoverConnection("Bluetooth data could not be read.");return}
+        guard let data=characteristic.value,let payload=assembler.accept(data) else{return}
         if downloading,let index=Wire.storagePageIndex(payload) {persistPage(payload,index:index);return}
         guard let reply=Wire.Reply(payload) else{return}
         observeContact()
@@ -374,18 +434,24 @@ import CollectorCore
         case .firmware:break
         case .battery(let battery):observeBattery(battery)
         case .storage(let storage):
-            BackgroundWork.perform{await self.handleStorage(storage)}
+            health.receivedStatus(at:Date())
+            if recoveryMessage=="Connection interrupted. Retrying automatically." {recoveryMessage=nil}
+            let observation=storageObservations.begin(),generation=transportGeneration
+            storageConfirmedGeneration=nil
+            BackgroundWork.perform{await self.handleStorage(storage,generation:generation,observation:observation)}
         case .page:break
         }
     }
     private func persistPage(_ payload:Data,index:UInt64) {
         guard downloading,let stream else{return}
+        let generation=transportGeneration
         observeBattery(Wire.pageBattery(payload));observeContact()
         if lastPageReceived.map({Date().timeIntervalSince($0)>=1}) ?? true {lastPageReceived=Date()}
-        saving+=1;readCount+=1;downloadDeadline=Date().addingTimeInterval(25)
+        saving+=1;readCount+=1
         if target.map({index >= $0})==true {target=nil;completedReadThrough=index;flushPartial=true}
         Task {
-            do {if try await store.append(payload,index:index,pendant:stream.pendant,stream:stream.id){
+            do {if try await store.append(payload,index:index,pendant:stream.pendant,stream:stream.id),
+                generation==transportGeneration,self.stream?.id==stream.id {
                 pagesSaved+=1
                 control.clearRetry()
                 if issue=="A recording could not be saved. Originals are retained; transfer will retry automatically." {issue=""}
@@ -404,11 +470,20 @@ import CollectorCore
                     case .checkpointBeyondLocalCopy:saveFailure="checkpoint_conflict"
                     }
                 }else{saveFailure="file_error_"+String((error as NSError).code)}
-                control.storageFailure(at:Date());downloading=false;send(.recordOnly)
+                if generation==transportGeneration {
+                    control.storageFailure(at:Date());downloading=false;health.observeRead(lastComplete:nil,savedThrough:nil,at:Date());send(.recordOnly)
+                }
                 issue="A recording could not be saved. Originals are retained; transfer will retry automatically."
                 status="Transfer interrupted. Retrying automatically."
             }
             saving-=1
+            guard generation==transportGeneration,self.stream?.id==stream.id else {
+                if saving==0 {try? await store.recoverBundles();await sync()}
+                return
+            }
+            if Date().timeIntervalSince(coverageObservedAt)>=2 {
+                coverageObservedAt=Date();await updateProgress()
+            }
             if saving==0 {
                 if !downloading || flushPartial {
                     let through=completedReadThrough;completedReadThrough=nil
@@ -426,50 +501,97 @@ import CollectorCore
             }
         }
         if saving>512 {
-            downloading=false;send(.recordOnly);issue="Saving is falling behind. Collection will retry from retained Pendant pages."
+            downloading=false;health.observeRead(lastComplete:nil,savedThrough:nil,at:Date());send(.recordOnly);issue="Saving is falling behind. Collection will retry from retained Pendant pages."
         }
     }
-    private func handleStorage(_ storage:Wire.Storage)async {
-        pendingStorage=storage
+    private func handleStorage(_ storage:Wire.Storage,generation:UInt64,observation:UInt64)async {
+        guard generation==transportGeneration,storageObservations.isCurrent(observation) else{return}
+        pendingStorage=(storage,generation,observation)
         guard !handlingStorage else{return}
         handlingStorage=true;defer{handlingStorage=false}
-        while let next=pendingStorage {pendingStorage=nil;await processStorage(next)}
+        while let next=pendingStorage {
+            pendingStorage=nil
+            await processStorage(next.value,generation:next.generation,observation:next.observation)
+        }
     }
-    private func processStorage(_ storage:Wire.Storage)async {
-        guard let device=peripheral else{return}
-        let generation=transportGeneration
+    private func processStorage(_ storage:Wire.Storage,generation:UInt64,observation:UInt64)async {
+        guard generation==transportGeneration,storageObservations.isCurrent(observation),
+              let device=peripheral,device.state == .connected else{return}
         do {
             let pendant=device.identifier.uuidString.lowercased()
             try await store.observeDevice(storage)
+            guard generation==transportGeneration,storageObservations.isCurrent(observation),peripheral === device else{return}
             storageSnapshot=storage;observeBattery(storage.battery)
             recordingState=storage.recordingState;deviceWifiConnected=storage.wifiConnected
             if storage.newest==nil,stream==nil,!freshStreamOnConnect,!(await store.hasStream(pendant:pendant)) {status="Waiting for recorded audio.";await sync();return}
+            if !freshStreamOnConnect {
+                let evidence=try await store.counterEvidence(pendant:pendant)
+                guard generation==transportGeneration,storageObservations.isCurrent(observation),peripheral === device else{return}
+                switch counters.observe(oldest:storage.oldest,newest:storage.newest,savedBoundary:evidence?.highest,
+                    first:evidence?.first,acknowledged:evidence?.acknowledged,at:Date()) {
+                case .unchanged:verifyingCounters=false
+                case .confirm:
+                    verifyingCounters=true;storageConfirmedGeneration=nil;acknowledgements.resetLink();writes.removePendingAcknowledgements()
+                    if downloading {downloading=false;health.observeRead(lastComplete:nil,savedThrough:nil,at:Date());send(.recordOnly)}
+                    status="Checking recorded audio after a device restart…"
+                    if counterCheck==nil {
+                        counterCheck=Task{@MainActor [weak self] in
+                            try? await Task.sleep(for:.seconds(2))
+                            guard !Task.isCancelled,let self,generation==self.transportGeneration else{return}
+                            self.counterCheck=nil;self.send(.status)
+                        }
+                    }
+                    return
+                case .restarted:
+                    guard saving==0,let newest=storage.newest else{return}
+                    if let previous=stream {while try await store.bundle(pendant:previous.pendant,stream:previous.id) != nil {}}
+                    guard generation==transportGeneration,storageObservations.isCurrent(observation),peripheral === device else{return}
+                    let restarted=try await store.beginResetStream(pendant:pendant,first:storage.oldest,newest:newest)
+                    guard generation==transportGeneration,storageObservations.isCurrent(observation),peripheral === device else{return}
+                    stream=restarted
+                    verifyingCounters=false;acknowledgements.resetLink()
+                    recoveryMessage="Pendant recording history restarted. Earlier saved audio was retained."
+                    // Invalidate every async response and queued command from the old epoch.
+                    recoverConnection("Pendant recording history restarted.")
+                    return
+                }
+            }
+            guard generation==transportGeneration,storageObservations.isCurrent(observation),peripheral === device else{return}
             let recover=try await store.needsGapRecovery(pendant:pendant,deviceOldest:storage.oldest)
-            guard generation==transportGeneration,peripheral === device else{return}
+            guard generation==transportGeneration,storageObservations.isCurrent(observation),peripheral === device else{return}
             if downloading,saving==0,recover {downloading=false;send(.recordOnly)}
             let fresh=freshStreamOnConnect
             let state:CollectorStream
             if fresh {state=try await store.beginStream(pendant:pendant,first:storage.oldest)}
             else{state=try await store.prepare(pendant:pendant,first:storage.oldest,allowGapRecovery:!downloading && saving==0)}
-            guard generation==transportGeneration,peripheral === device else{return}
+            guard generation==transportGeneration,storageObservations.isCurrent(observation),peripheral === device else{return}
             if fresh {freshStreamOnConnect=false;UserDefaults.standard.set(false,forKey:"collector.freshPairing")}
-            stream=state;priorGap=state.precedingGap != nil;lastDeviceContact=Date();publishConnection()
-            if awaitingAck,let limit=ackLimit,storage.oldest>0 {
-                let through=min(limit,storage.oldest-1)
-                if through>=state.first {
-                    try await store.confirmAcknowledgement(pendant:state.pendant,stream:state.id,through:through,verifiedThrough:limit)
-                    try await session.recordAck(pendant:state.pendant,stream:state.id,through:through)
-                }
-                awaitingAck=false;ackLimit=nil
+            guard storageObservations.accept(observation) else{return}
+            stream=state;storageConfirmedGeneration=generation;priorGap=state.precedingGap != nil;lastDeviceContact=Date()
+            if state.resetFrom != nil {
+                recoveryMessage="Pendant recording history restarted. Saved audio is retained; recordings not yet transferred may be missing."
             }
-            guard generation==transportGeneration,peripheral === device else{return}
+            publishConnection()
+            try await confirmAcknowledgement(storage:storage,state:state,generation:generation)
+            guard generation==transportGeneration,storageObservations.isCurrent(observation),peripheral === device else{return}
             await updateProgress()
             if control.mayTransfer(at:Date()),!downloading,storage.newest != nil {
-                downloading=true;downloadDeadline=Date().addingTimeInterval(25);readCount=0;target=progress.lastCompletePage;status="Syncing recordings…";send(.download)
+                downloading=true;readCount=0;target=progress.lastCompletePage;status="Syncing recordings…";send(.download)
+                await updateProgress()
             }
+            if recoveryMessage=="Connection interrupted. Retrying automatically." {recoveryMessage=nil}
             await sync()
             if issue=="Collection state needs attention. Existing recordings were preserved." {issue=""}
         }catch {issue="Collection state needs attention. Existing recordings were preserved."}
+    }
+    private func confirmAcknowledgement(storage:Wire.Storage,state:CollectorStream,generation:UInt64)async throws {
+        guard generation==transportGeneration,self.stream?.id==state.id,
+              storageConfirmedGeneration==generation,storageObservations.validated,!verifyingCounters,
+              let limit=acknowledgements.through,
+              let through=acknowledgements.provedThrough(oldest:storage.oldest),through>=state.first else{return}
+        try await store.confirmAcknowledgement(pendant:state.pendant,stream:state.id,through:through,verifiedThrough:limit)
+        guard generation==transportGeneration,self.stream?.id==state.id else{return}
+        acknowledgements.confirmed()
     }
     private func flush(complete:Bool=true,readThrough:UInt64?=nil)async {
         guard var stream else{return}
@@ -486,7 +608,6 @@ import CollectorCore
         await sync()
     }
     func sync()async {
-        guard session.signedIn else{return}
         if synchronizing {syncAgain=true;return}
         synchronizing=true
         defer{
@@ -497,6 +618,7 @@ import CollectorCore
             let pending=try await store.pending();pendingUploads=pending.count
             let waiting=try await store.pendingAudio();pendingAudioSeconds=waiting.seconds;localAudioWaiting=waiting.hasRecordings;pendingAudioKnown=true
             pagesSaved=try await store.localPageCount()
+            guard session.signedIn else{return}
             if !pending.isEmpty {
                 let token=try await session.accessToken(),base=try session.base()
                 await BackgroundUploads.shared.schedule(pending,base:base,token:token)
@@ -507,34 +629,100 @@ import CollectorCore
                     serverProgress=value;serverContact=Date();try? await store.saveActivityStatus(data)
                 }
             }
-            if enabled,!awaitingAck,ackLimit==nil,let stream {
-                let generation=transportGeneration
+            if canCollectLocally,!verifyingCounters,storageObservations.validated,storageConfirmedGeneration==transportGeneration,
+               health.stage == .ready,acknowledgements.mayBegin(at:Date()),let stream {
+                let context=AcknowledgementContext(transport:transportGeneration,stream:stream.id)
                 let checkpoint=try await session.checkpoint(pendant:stream.pendant,stream:stream.id)
                 if let through=(checkpoint["transcribed_through_page"] as? NSNumber)?.uint64Value,
                     let safe=try await store.maximumAcknowledgement(pendant:stream.pendant,stream:stream.id,transcribed:through) {
-                    guard generation==transportGeneration,peripheral?.state == .connected,tx != nil,
-                          peripheral?.identifier.uuidString.lowercased()==stream.pendant else{return}
-                    ackLimit=safe;send(.acknowledge(safe))
-                    status="Transcript saved. Confirming Pendant storage…"
+                    if context.permits(currentTransport:transportGeneration,currentStream:self.stream?.id,
+                        storageGeneration:storageObservations.validated ? storageConfirmedGeneration:nil,verifyingCounters:verifyingCounters,
+                        newest:storageSnapshot?.newest,through:safe),
+                       peripheral?.state == .connected,tx != nil,
+                       peripheral?.identifier.uuidString.lowercased()==stream.pendant {
+                        acknowledgements.begin(through:safe,at:Date());send(.acknowledge(safe))
+                        status="Transcript saved. Confirming Pendant storage…"
+                    }
                 }
+            }
+            for acknowledgement in try await store.pendingAcknowledgements().prefix(4) {
+                try await session.recordAck(pendant:acknowledgement.pendant,stream:acknowledgement.stream,through:acknowledgement.through)
+                try await store.markAcknowledgementReported(pendant:acknowledgement.pendant,stream:acknowledgement.stream,through:acknowledgement.through)
             }
             if issue=="Server unavailable. Local recordings are retained and will retry." {issue=""}
         }catch {issue="Server unavailable. Local recordings are retained and will retry."}
     }
     private func tick()async {
         publishConnection()
+        session.restoreStoredSession()
         if let retry=control.retryAfter,Date()>=retry,enabled {control.clearRetry()}
         if let manager=central,manager.state == .poweredOn,
            status=="Bluetooth is off. Collection will reconnect when it is on." {applyBluetoothState(manager)}
-        // Quiet audio is not a reason to turn off the persistent flash-page stream.
-        if downloading && Date()>downloadDeadline {downloadDeadline=Date().addingTimeInterval(25);send(.status);if saving==0 {await flush()}}
+        await updateProgress()
+        checkTransportHealth()
+        if canCollectLocally {
+            if peripheral==nil {discover()}
+            else if health.stage == .ready {send(.status)}
+        }
         await sync()
-        guard enabled,session.signedIn else{return}
-        if peripheral==nil {discover()}
-        else if !downloading {send(.status)}
     }
-    private func send(_ command:Wire.Command){
-        guard let device=peripheral,let tx else{return}
-        writes.append(command);device.writeValue(command.packet(counter),for:tx,type:.withResponse);counter+=1
+    private func checkTransportHealth() {
+        guard canCollectLocally else{return}
+        if acknowledgements.expire(at:Date()) {writes.removePendingAcknowledgements();send(.status)}
+        if writes.timedOut(at:Date()) || health.fault(at:Date()) != nil {
+            recoverConnection("The Pendant stopped responding.")
+        }
+    }
+    private func recoverConnection(_ reason:String) {
+        guard canCollectLocally else{return}
+        let retry=health.failed(at:Date())
+        recoveryMessage="Connection interrupted. Retrying automatically."
+        status=reason+" Reconnecting…"
+        resetTransport()
+        if let device=peripheral,central?.state == .poweredOn,
+           device.state == .connected || device.state == .connecting {
+            disconnectRequestedAt=Date();central.cancelPeripheralConnection(device)
+        }
+        scheduleReconnect(at:retry)
+        publishConnection()
+    }
+    private func scheduleReconnect(at date:Date) {
+        guard canCollectLocally,central?.state == .poweredOn else{return}
+        reconnectTask?.cancel()
+        // Register the pending connection while iOS is still giving us runtime.
+        // The system owns its wait for range; a suspended app's timer cannot.
+        let opportunity=health.reconnectOpportunity(requested:date,now:Date(),
+            inBackground:UIApplication.shared.applicationState != .active && peripheral?.state != .disconnecting)
+        if opportunity<=Date(),let device=peripheral,device.state == .disconnected {
+            reconnectTask=nil;health.enter(.connecting,at:Date());central.connect(device);return
+        }
+        reconnectTask=Task{@MainActor [weak self] in
+            try? await Task.sleep(for:.seconds(max(0,opportunity.timeIntervalSinceNow)))
+            guard !Task.isCancelled,let self,self.canCollectLocally,self.central?.state == .poweredOn else{return}
+            self.reconnectTask=nil
+            if let device=self.peripheral {
+                switch device.state {
+                case .disconnected:
+                    self.health.enter(.connecting,at:Date());self.central.connect(device)
+                case .connected:
+                    self.health.enter(.services,at:Date());device.discoverServices([Self.service])
+                case .disconnecting:
+                    if self.disconnectRequestedAt.map({Date().timeIntervalSince($0)>=15})==true {self.reconnect()}
+                    else{self.scheduleReconnect(at:Date().addingTimeInterval(1))}
+                case .connecting:break // Preserve iOS's pending reconnect request.
+                @unknown default:break
+                }
+            }else{self.discover()}
+        }
+    }
+    private func send(_ command:Wire.Command) {
+        guard peripheral?.state == .connected,tx != nil,health.stage == .ready else{return}
+        writes.enqueue(command);pumpWrites()
+    }
+    private func pumpWrites() {
+        guard let device=peripheral,device.state == .connected,let tx,
+              let command=writes.next(at:Date()) else{return}
+        if case .status=command {health.expectStatus(at:Date())}
+        device.writeValue(command.packet(counter),for:tx,type:.withResponse);counter &+= 1
     }
 }

@@ -8,9 +8,12 @@ struct CollectorRoot: View {
     @State private var selection = 0
     var body: some View {
         Group {
-            if session.signedIn {
+            if session.signedIn || model.hasPairedPendant {
                 TabView(selection: $selection) {
-                    ArchiveTimelineScreen(model:model,session:session,selection:$selection)
+                    Group {
+                        if session.signedIn {ArchiveTimelineScreen(model:model,session:session,selection:$selection)}
+                        else{SignInView(session:session)}
+                    }
                         .tabItem { Label("Timeline", systemImage: "rectangle.stack") }.tag(0)
                     PendantDeviceView(model: model, session: session)
                         .tabItem { Label("Pendant", systemImage: "waveform") }.tag(1)
