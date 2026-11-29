@@ -1,3 +1,4 @@
+import { deepLogFrontendHost } from "./frontend-runtime";
 import { parseRefreshTiming } from "./refresh-timing-data";
 
 export type RefreshTiming = {
@@ -36,6 +37,8 @@ export function reportRefreshTiming(
     });
     if (!value) return;
     console.info("[deeplog-refresh-client]", value);
+    const embedded = deepLogFrontendHost().reportRefreshTiming;
+    if (embedded) { embedded(value); return; }
     // Best effort and fire-and-forget: never delay a refresh or retry telemetry.
     void globalThis
       .fetch("/api/diagnostics/refresh-timing", {

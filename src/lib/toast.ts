@@ -38,7 +38,7 @@ type ToastOptions = NonNullable<Parameters<typeof sonnerToast>[1]> & {
   submitAction?: () => boolean | void;
 };
 
-export const toast = (
+export const toast: ((message: string, options?: ToastOptions) => ToastId | undefined) & Pick<typeof sonnerToast, "success" | "error" | "info" | "warning" | "loading" | "dismiss" | "promise"> = (
   message: string,
   options?: ToastOptions
 ) => {

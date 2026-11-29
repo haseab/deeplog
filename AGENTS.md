@@ -82,3 +82,20 @@ plugin, must also be implemented and released in this repository. Audit recent
 embedded changes when syncing; preserve newer application behavior and keep
 BB-specific adapters outside the standalone app. A BB plugin reload alone does
 not deploy the DeepLog website.
+
+## Shared frontend package
+
+The BB DeepLog plugin imports `@deeplog/frontend`, built from the same browser
+modules the website uses. Never fix application controls in a copied plugin tree.
+Add host behavior through `configureDeepLogFrontend`, keeping website defaults.
+Preserve BB API routing, saved credentials/preferences, optimistic edits and drafts.
+The plugin's legacy Pendant entry composes shared controls for its existing
+Limitless backend; the website archive route retains its own authentication.
+
+When shipping DeepLog frontend changes, build and pack the shared frontend from
+the same clean released commit (`npm run frontend:pack`), update the BB plugin via
+its `scripts/update-deeplog-frontend.mjs` command, run the plugin checks/build, and
+reload DeepLog. Pin the portable artifact/checksum and lockfile. Website release
+and plugin reload are separate verification steps. Never bundle private env files,
+backend routes or deployment profiles. Unreleased local artifacts must be labeled
+as such and explicitly installed with `--allow-unreleased`.

@@ -1,5 +1,6 @@
 "use client";
 
+import { deepLogFrontendHost } from "@/lib/frontend-runtime";
 import { TimeTrackerTable } from "@/components/time-tracker-table";
 import { AppSettings } from "@/components/app-settings";
 import { WelcomeForm } from "@/components/welcome-form";
@@ -31,7 +32,13 @@ function HomeContent() {
     setIsTransitioning(true);
 
     // Store the session token in localStorage
-    localStorage.setItem("toggl_session_token", sessionToken);
+    try {
+      const token = await deepLogFrontendHost().saveTogglSession?.(sessionToken) ?? sessionToken;
+      localStorage.setItem("toggl_session_token", token);
+    } catch (error) {
+      setIsTransitioning(false);
+      throw error;
+    }
 
     // Add a smooth transition delay
     await new Promise((resolve) => setTimeout(resolve, 500));

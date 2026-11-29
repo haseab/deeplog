@@ -341,3 +341,10 @@ navigates directly within BB. No message contents are sent to DeepLog's server.
 Set the recording machine and optional database path in BB's DeepLog plugin settings.
 The database is queried read-only on that machine; it defaults to Retrace's configured
 storage location. Browser URL matching uses the configured BB public URL.
+
+## Shared frontend for embedded hosts
+
+`npm run frontend:pack` packages the canonical browser components as
+`@deeplog/frontend`, with compiled modules/types, CSS, icon and source provenance.
+The package is built from the application module graph, not a second source copy.
+See `packages/frontend/README.md` for host callbacks and release requirements.

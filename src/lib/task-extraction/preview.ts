@@ -1,3 +1,4 @@
+import type { PreviewReport } from "../extraction-preview-types";
 import { randomUUID } from "node:crypto";
 import { mkdir, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -24,7 +25,7 @@ export class PreviewError extends Error {
 // No production ledger or Todoist capability is passed into this test runner.
 export async function previewBatch(input: { runId?: string; startDate?: string; endDate?: string },
   sourceKey: string, reader: Pick<Providers, "page" | "extract" | "review">,
-  options: { root?: string; maxPages?: number; maxRecordings?: number; budgetMs?: number; discoveryOnly?: boolean } = {}) {
+  options: { root?: string; maxPages?: number; maxRecordings?: number; budgetMs?: number; discoveryOnly?: boolean } = {}): Promise<PreviewReport> {
   const root = options.root ?? ROOT;
   await mkdir(root, { recursive: true, mode: 0o700 });
   if (input.runId && !UUID.test(input.runId)) throw new PreviewError("Invalid preview run ID");
@@ -101,4 +102,4 @@ export async function previewBatch(input: { runId?: string; startDate?: string; 
     };
   });
 }
-export type PreviewReport = Awaited<ReturnType<typeof previewBatch>>;
+export type { PreviewReport } from "../extraction-preview-types";
