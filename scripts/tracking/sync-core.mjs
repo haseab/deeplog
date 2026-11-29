@@ -1,6 +1,6 @@
 /** Compare source-representable fields without discarding DeepLog's milliseconds. */
 export function remoteBody(job,snapshot=job.desired){
- if(job.kind!=="entry")return {name:snapshot.name,...(job.kind==="project"?{color:snapshot.color??"#6b7280",active:true}:{}),workspace_id:job.workspace};
+ if(job.kind!=="entry")return {...snapshot,...(job.kind==="project"?{color:snapshot.color??"#6b7280",active:snapshot.active??true,is_private:snapshot.is_private??true}:{}),workspace_id:job.workspace};
  const map=(kind,id)=>{if(id==null)return null;const value=job[kind]?.[String(id)];if(value==null)throw Error("unresolved_reference");return value;};
  return {description:snapshot.description??"",start:snapshot.start,stop:snapshot.stop??null,
  duration:snapshot.stop?Math.floor((snapshot.duration_ms??(Date.parse(snapshot.stop)-Date.parse(snapshot.start)))/1000):-Math.floor(Date.parse(snapshot.start)/1000),
