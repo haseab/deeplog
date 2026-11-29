@@ -5,6 +5,8 @@ export default defineConfig({
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
   test: {
     include: [
+      "mobile-tracking-ui.test.tsx",
+      "mobile-current-entry.test.tsx",
       "entry-search-ui.test.ts",
       "bulk-transactions-ui.test.ts",
       "description-worker.test.ts",
