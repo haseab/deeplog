@@ -36,20 +36,28 @@ export function rememberDescriptionHistory(entries: Array<{ id: number; descript
 }
 
 export function descriptionAffinities(completion: DescriptionCompletion): Map<string, number> {
-  const scores = new Map<string, number>();
+  return new Map([...descriptionEvidence(completion)].map(([key, evidence]) => [key, evidence.count]));
+}
+
+export function descriptionEvidence(completion: DescriptionCompletion): Map<string, { specificity: number; count: number }> {
+  const scores = new Map<string, { specificity: number; count: number }>();
   const activity = normalize(completion.activity);
-  const items = new Set(completion.items.map(normalize));
+  const items = new Set(completion.items.map(normalize).filter(Boolean));
   for (const past of readDescriptionHistory()) {
     const sameActivity = !!activity && normalize(past.activity) === activity;
-    const sharedItems = new Set(past.items.map(normalize).filter((item) => items.has(item))).size;
-    const weight = completion.section === "activity" ? 1
-      : completion.section === "item" ? (sameActivity ? 1 : 0)
-        : (sameActivity ? 1 : 0) + sharedItems * (sameActivity ? 3 : 1);
-    if (!weight) continue;
+    if (completion.section === "item" && !sameActivity) continue;
+    const sharedItem = past.items.some((item) => items.has(normalize(item)));
+    const specificity = completion.section === "context"
+      ? sharedItem ? (sameActivity ? 3 : 2) : sameActivity ? 1 : 0
+      : 0;
     const candidates = completion.section === "activity" ? [past.activity]
       : completion.section === "item" ? past.items : [past.context];
     for (const key of new Set(candidates.map(normalize).filter(Boolean))) {
-      scores.set(key, (scores.get(key) ?? 0) + weight);
+      // Count only the strongest relationship for each candidate. Unrelated
+      // activity history must not inflate an item's context frequency.
+      const current = scores.get(key);
+      if (!current || specificity > current.specificity) scores.set(key, { specificity, count: 1 });
+      else if (specificity === current.specificity) current.count++;
     }
   }
   return scores;
