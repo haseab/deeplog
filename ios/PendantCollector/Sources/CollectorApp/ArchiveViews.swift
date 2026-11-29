@@ -249,9 +249,9 @@ struct TranscriptView: View {
                     UIPasteboard.general.string = transcript.text; copied = true
                     Task { try? await Task.sleep(for: .seconds(2)); copied = false }
                 } label: { Image(systemName: copied ? "checkmark" : "doc.on.doc") }
-                    .accessibilityLabel("Copy transcript").disabled(transcript.loading || transcript.text.isEmpty)
+                    .accessibilityLabel("Copy transcript").disabled(transcript.loading || !transcript.complete || transcript.text.isEmpty)
                 ShareLink(item: transcript.text) { Image(systemName: "square.and.arrow.up") }
-                    .disabled(transcript.loading || transcript.text.isEmpty)
+                    .disabled(transcript.loading || !transcript.complete || transcript.text.isEmpty)
             }
         }
         .task(id: conversation.id) { await transcript.load(conversation, session: session) }

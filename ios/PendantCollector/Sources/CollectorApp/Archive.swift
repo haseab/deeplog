@@ -167,6 +167,7 @@ private enum ArchiveCache {
     struct Saved: Codable { let parts: [Part]; let savedAt: Date }
     @Published var parts = [Part]()
     @Published var loading = false
+    @Published var complete = false
     @Published var error = ""
     @Published var cachedAt: Date?
     var text: String { parts.compactMap { part in
@@ -175,7 +176,9 @@ private enum ArchiveCache {
     }.joined(separator: "\n\n") }
     func load(_ conversation: Conversation, session: CollectorSession) async {
         let key = "transcript-" + ArchiveCache.key(conversation.entries.map(\.id).sorted().joined(separator: "|"))
-        if let saved = ArchiveCache.read(Saved.self, key: key) { parts = saved.parts; cachedAt = saved.savedAt }
+        let saved=ArchiveCache.read(Saved.self,key:key)
+        complete=saved != nil
+        if let saved {parts=saved.parts;cachedAt=saved.savedAt}
         loading = true; error = ""
         defer { loading = false }
         do {
@@ -194,15 +197,18 @@ private enum ArchiveCache {
                     let page=try JSONDecoder().decode(Page.self,from:data)
                     if let next=page.nextCursor,!seen.insert(next).inserted {throw NetworkError.invalidResponse}
                     loaded+=page.items.map{Part(recordingID:$0.lifelog_id ?? batch[0],segment:$0)}
-                    parts=loaded
+                    parts=loaded;complete=false
                     cursor=page.nextCursor
                 }while cursor != nil
             }
             try Task.checkCancellation()
-            parts = loaded; cachedAt = Date()
+            parts = loaded; cachedAt = Date();complete=true
             ArchiveCache.write(Saved(parts: loaded, savedAt: Date()), key: key)
         } catch {
-            if !Task.isCancelled { self.error = parts.isEmpty ? "Transcript unavailable. Please retry." : "Offline. Showing the saved transcript." }
+            if !Task.isCancelled {
+                if let saved {parts=saved.parts;cachedAt=saved.savedAt;complete=true;self.error="Offline. Showing the saved transcript."}
+                else{complete=false;self.error=parts.isEmpty ? "Transcript unavailable. Please retry.":"Connection interrupted. Only part of this transcript is loaded. Pull to retry."}
+            }
         }
     }
 }
