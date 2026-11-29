@@ -7,7 +7,17 @@ export function togglRetryAt(sessionToken: string) { return cooldowns.get(sessio
 
 /** Keep rate-limit feedback consistent even when a caller uses a generic error message. */
 export async function apiFetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
+  const method=(init?.method??(input instanceof Request?input.method:"GET")).toUpperCase();
+  if(!["GET","HEAD","OPTIONS"].includes(method)){
+    const headers=new Headers(init?.headers??(input instanceof Request?input.headers:undefined));
+    if(!headers.has("x-deeplog-request-id"))headers.set("x-deeplog-request-id",headers.get("x-deeplog-sync-request-id")??crypto.randomUUID());
+    init={...init,headers};
+  }
   const response = await fetch(input, init);
+  if(response.status===401){
+    const data=await response.clone().json().catch(()=>null);
+    if(data?.code==="DEEPLOG_SIGN_IN_REQUIRED")toast.error("Sign in to DeepLog to access your saved history.",{id:"deeplog-sign-in"});
+  }
   if (response.status !== 429 && response.status !== 402) return response;
   const data = await response.clone().json().catch(() => null);
   // Do not mislabel another provider's rate limit as a Toggl failure.

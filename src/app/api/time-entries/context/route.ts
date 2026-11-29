@@ -1,3 +1,4 @@
+import { trackingRoute } from "@/lib/tracking/runtime";
 import { NextRequest } from "next/server";
 import { togglFetch } from "@/lib/toggl-fetch";
 import { TogglRateLimitError } from "@/lib/toggl-rate-limit";
@@ -8,7 +9,7 @@ import { GET as searchEntries } from "../search/route";
 import type { TimeEntry } from "@/types";
 
 /** Read a small chronological neighborhood, independent of search filters. */
-export async function GET(request: NextRequest) {
+async function handleGET(request: NextRequest) {
   const id = request.nextUrl.searchParams.get("entry");
   const direction = request.nextUrl.searchParams.get("direction") ?? "around";
   if (!id || !/^[1-9]\d{0,15}$/.test(id) || !Number.isSafeInteger(Number(id)) || !["around", "older", "newer"].includes(direction)) return createErrorResponse("Invalid context request", 400);
@@ -66,3 +67,5 @@ export async function GET(request: NextRequest) {
     return createErrorResponse("Could not load entry context", 502);
   }
 }
+
+export const GET = trackingRoute(handleGET);

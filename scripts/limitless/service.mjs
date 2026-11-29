@@ -1,30 +1,34 @@
 #!/usr/bin/env node
 import {spawn} from "node:child_process";
 
-let stopping=false,web=null,worker=null,restart=null,attempt=0;
+let stopping=false;
+const workers=new Set(),timers=new Set();
 function stop(signal="SIGTERM"){
-  if(stopping)return;stopping=true;clearTimeout(restart);
-  web?.kill(signal);worker?.kill(signal);
+ if(stopping)return;stopping=true;
+ for(const timer of timers)clearTimeout(timer);
+ web?.kill(signal);for(const worker of workers)worker.kill(signal);
 }
 for(const signal of ["SIGINT","SIGTERM"])process.once(signal,()=>stop(signal));
-web=spawn(process.execPath,["node_modules/next/dist/bin/next","start","--hostname","0.0.0.0"],{stdio:"inherit"});
+const web=spawn(process.execPath,["node_modules/next/dist/bin/next","start","--hostname","0.0.0.0"],{stdio:"inherit"});
 web.on("error",()=>{stop();process.exitCode=1;});
 web.on("exit",code=>{const expected=stopping;stop();process.exitCode=expected?(code||0):(code||1);});
-const required=["SUPABASE_URL","SUPABASE_SECRET_KEY","SUPABASE_STORAGE_BUCKET","APP_OWNER_ID","OPENAI_API_KEY"];
-const enabled=process.env.PENDANT_WORKER_ENABLED!=="false"&&required.every(key=>Boolean(process.env[key]));
-function startWorker(){
+function supervise(name,script,required,enabled){
+ if(!enabled||!required.every(key=>Boolean(process.env[key]))){console.error(name+"_disabled",JSON.stringify({runtimeConfigured:required.every(key=>Boolean(process.env[key]))}));return;}
+ let attempt=0;
+ function start(){
   if(stopping)return;
-  const started=Date.now();
-  worker=spawn(process.execPath,["scripts/limitless/transcribe.mjs"],{stdio:"inherit"});
+  const started=Date.now(),worker=spawn(process.execPath,[script],{stdio:"inherit"});workers.add(worker);
   let handled=false;
-  const ended=()=>{
-    if(handled)return;handled=true;worker=null;if(stopping)return;
-    attempt=Date.now()-started>60000?0:Math.min(attempt+1,6);
-    const delay=Math.min(60000,1000*2**attempt);
-    console.error("pendant_worker_restarting",JSON.stringify({retryInSeconds:delay/1000}));
-    restart=setTimeout(startWorker,delay);
-  };
+  function ended(){
+   if(handled)return;handled=true;workers.delete(worker);if(stopping)return;
+   attempt=Date.now()-started>60000?0:Math.min(attempt+1,6);
+   const retry=Math.min(60000,1000*2**attempt);
+   console.error(name+"_restarting",JSON.stringify({retryInSeconds:retry/1000}));
+   const timer=setTimeout(()=>{timers.delete(timer);start();},retry);timers.add(timer);
+  }
   worker.on("error",ended);worker.on("exit",ended);
+ }
+ start();
 }
-if(enabled)startWorker();
-else console.error("pendant_worker_disabled",JSON.stringify({runtimeConfigured:required.every(key=>Boolean(process.env[key]))}));
+supervise("pendant_worker","scripts/limitless/transcribe.mjs",["SUPABASE_URL","SUPABASE_SECRET_KEY","SUPABASE_STORAGE_BUCKET","APP_OWNER_ID","OPENAI_API_KEY"],process.env.PENDANT_WORKER_ENABLED!=="false");
+supervise("tracking_worker","scripts/tracking/dist/sync-worker.mjs",["SUPABASE_URL","SUPABASE_SECRET_KEY","APP_OWNER_ID"],process.env.TRACKING_WORKER_ENABLED!=="false");

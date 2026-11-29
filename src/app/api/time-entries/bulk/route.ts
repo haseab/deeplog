@@ -1,3 +1,4 @@
+import { trackingRoute } from "@/lib/tracking/runtime";
 import type { NextRequest } from "next/server";
 import { setupSessionApi, createErrorResponse } from "../session-utils";
 import { togglFetch } from "@/lib/toggl-fetch";
@@ -34,7 +35,7 @@ function same(expected: Wire, current: Wire) {
 }
 
 /** Each entry is checked just before its one write. This is not an atomic upstream transaction. */
-export async function POST(request: NextRequest) {
+async function handlePOST(request: NextRequest) {
   try {
     const body = await request.json();
     if (!body || typeof body !== "object" || Array.isArray(body)) return createErrorResponse("Invalid bulk entry change", 400);
@@ -80,3 +81,5 @@ export async function POST(request: NextRequest) {
     return Response.json({ error: "Could not confirm this change. Check its status before undoing or retrying.", uncertain: true }, { status: 503 });
   }
 }
+
+export const POST = trackingRoute(handlePOST);

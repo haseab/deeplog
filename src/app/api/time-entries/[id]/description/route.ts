@@ -1,3 +1,4 @@
+import { trackingRoute } from "@/lib/tracking/runtime";
 import { TogglRateLimitError } from "@/lib/toggl-rate-limit";
 import { togglFetch } from "@/lib/toggl-fetch";
 import { NextRequest, NextResponse } from "next/server";
@@ -7,7 +8,7 @@ import { makeSyncDiagnostic } from "@/lib/sync-diagnostics";
 
 // This check is deliberately next to the write. Toggl does not document atomic
 // conditional updates, so edits in other Toggl clients can still race this PUT.
-export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+async function handlePOST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const started = Date.now();
   const validId = (value: string | null) => value && /^[0-9a-f-]{36}$/i.test(value) ? value : undefined;
   const requestId = validId(request.headers.get("x-deeplog-sync-request-id")) ?? crypto.randomUUID();
@@ -88,3 +89,5 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     return reply({ error: message }, /session|authenticate/i.test(message) ? 401 : 503, "request-failed");
   }
 }
+
+export const POST = trackingRoute(handlePOST);

@@ -1,3 +1,4 @@
+import { trackingRoute } from "@/lib/tracking/runtime";
 import { timelineSnapshots, timelinePage, togglCredential } from "@/lib/timeline-snapshots";
 import { TogglRateLimitError } from "@/lib/toggl-rate-limit";
 import { togglFetch } from "@/lib/toggl-fetch";
@@ -59,7 +60,7 @@ async function serializeTimerStart<T>(
   }
 }
 
-export async function GET(request: NextRequest) {
+async function handleGET(request: NextRequest) {
   try {
     const { sessionToken, workspaceId, organizationId, userId, profileTimeZone } =
       await setupSessionApi(request);
@@ -444,7 +445,7 @@ export async function GET(request: NextRequest) {
   }
 }
 
-export async function POST(request: NextRequest) {
+async function handlePOST(request: NextRequest) {
   try {
     const { sessionToken, workspaceId, userId } = await setupSessionApi(request);
     const body = await request.json();
@@ -617,3 +618,6 @@ export async function POST(request: NextRequest) {
     return createErrorResponse("Failed to create time entry");
   }
 }
+
+export const GET = trackingRoute(handleGET);
+export const POST = trackingRoute(handlePOST);

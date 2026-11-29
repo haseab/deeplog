@@ -64,3 +64,10 @@ next-env.d.ts
 
 /packages/frontend/dist/
 /deeplog-frontend-*.tgz
+
+# Time-tracking migration tools and private runtime
+!/scripts/tracking/
+!/scripts/tracking/**
+/.tracking-data/
+
+/scripts/tracking/dist/

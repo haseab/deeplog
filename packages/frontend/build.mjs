@@ -27,8 +27,8 @@ if (diagnostics.some(d => d.category === ts.DiagnosticCategory.Error)) {
   process.exit(1);
 }
 const modules = program.getSourceFiles().filter(f => !f.isDeclarationFile && f.fileName.startsWith(sourceRoot + path.sep));
-if (modules.some(f => /[\\/]app[\\/]api[\\/]|[\\/]lib[\\/](?:collection|task-extraction)[\\/]|[\\/]middleware\./.test(f.fileName)))
-  throw Error('Server code entered the browser package: ' + modules.filter(f => /[\\/]app[\\/]api[\\/]|[\\/]lib[\\/](?:collection|task-extraction)[\\/]|[\\/]middleware\./.test(f.fileName)).map(f=>path.relative(root,f.fileName)).join(', '));
+if (modules.some(f => /[\\/]app[\\/]api[\\/]|[\\/]lib[\\/](?:collection|task-extraction|tracking)[\\/]|[\\/]middleware\./.test(f.fileName)))
+  throw Error('Server code entered the browser package: ' + modules.filter(f => /[\\/]app[\\/]api[\\/]|[\\/]lib[\\/](?:collection|task-extraction|tracking)[\\/]|[\\/]middleware\./.test(f.fileName)).map(f=>path.relative(root,f.fileName)).join(', '));
 await rm(dist, { recursive: true, force: true });
 await mkdir(dist, { recursive: true });
 const printer = ts.createPrinter();

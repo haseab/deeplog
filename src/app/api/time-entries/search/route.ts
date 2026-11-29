@@ -1,3 +1,4 @@
+import { trackingRoute } from "@/lib/tracking/runtime";
 import { TogglRateLimitError } from "@/lib/toggl-rate-limit";
 import { togglFetch } from "@/lib/toggl-fetch";
 import { type NextRequest } from "next/server";
@@ -11,7 +12,7 @@ import {
 
 // Use Track Analytics filters before pagination, including list-valued tags.
 // Dates are inclusive calendar dates in the authenticated Toggl profile timezone.
-export async function GET(request: NextRequest) {
+async function handleGET(request: NextRequest) {
   const params = request.nextUrl.searchParams;
   const query = params.get("q")?.trim();
   const projects = params.get("projects")?.split(",") ?? [];
@@ -144,3 +145,5 @@ export async function GET(request: NextRequest) {
     return createErrorResponse("Failed to search time entries in Toggl", 502);
   }
 }
+
+export const GET = trackingRoute(handleGET);
