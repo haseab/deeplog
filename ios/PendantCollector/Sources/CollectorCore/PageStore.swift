@@ -123,15 +123,23 @@ public actor PageStore {
             backgroundRecoveryEnabled:backgroundRecovery,accessorySetupNeeded:setupNeeded),
             to:root.appendingPathComponent("connection-state.json"))
     }
-    public func observeUpload(cellular:Bool?,httpStatus:Int?,stored:Bool) throws {
-        struct Observation:Encodable {
+    public func observeUpload(cellular:Bool?,httpStatus:Int?,stored:Bool,transport:String?=nil,inBackground:Bool?=nil,chunkID:String?=nil) throws {
+        struct Observation:Codable {
             let observedAt:String
             let cellular:Bool?
             let httpStatus:Int?
             let stored:Bool
+            let transport:String?
+            let inBackground:Bool?
+            let chunkID:String?
         }
-        try save(Observation(observedAt:ISO8601DateFormatter().string(from:Date()),cellular:cellular,httpStatus:httpStatus,stored:stored),
-            to:root.appendingPathComponent("last-upload-status.json"))
+        let event=Observation(observedAt:ISO8601DateFormatter().string(from:Date()),cellular:cellular,httpStatus:httpStatus,stored:stored,
+            transport:transport,inBackground:inBackground,chunkID:chunkID)
+        try save(event,to:root.appendingPathComponent("last-upload-status.json"))
+        let file=root.appendingPathComponent("transfer-events.json")
+        var history=(try? JSONDecoder().decode([Observation].self,from:Data(contentsOf:file))) ?? []
+        history.append(event)
+        try save(Array(history.suffix(128)),to:file)
     }
     private func recoverGap(_ old:CollectorStream,missingFrom:UInt64,deviceOldest:UInt64) throws -> CollectorStream {
         let folder=directory(old.pendant,old.id)

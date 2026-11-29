@@ -128,6 +128,8 @@ for diagnosis; the app shows the age of its last device status.
 
 Bluetooth callbacks drive saving and upload handoffs. A foreground timer is only a recovery aid. Quiet audio no longer disables the persistent flash transfer. Complete pages are persisted before bundling; an interrupted handoff is rebuilt from all retained streams after relaunch. Short background execution windows finish local handoffs, and BGProcessing provides an additional system-scheduled retry opportunity.
 
+Bounded immediate file uploads use real Bluetooth wakeups, with two requests in flight and short deadlines. The independently scheduled iOS file-transfer queue remains a durable fallback if execution or connectivity is interrupted. Both paths send the same immutable bundle, and duplicate completion is idempotent. Content-free transfer receipts record the actual transport, cellular metrics, app state and server receipt ID. Larger backlogs use larger bundles to reduce request overhead.
+
 File-backed background URLSession uploads use a stable identifier, launch-event delivery, cellular and metered-network support, and durable exponential retry state. The app waits for delegate result persistence before releasing iOS's background completion handler. Concurrent token refreshes share one request. The user can disable mobile data without discarding the queue.
 
 AccessorySetupKit migrates the existing peripheral before a new CoreBluetooth manager is created. A launch for Bluetooth restoration can service the existing connection immediately; a subsequent foreground launch can complete the one-time migration. No hardware reset, unpair or flash erase is sent.

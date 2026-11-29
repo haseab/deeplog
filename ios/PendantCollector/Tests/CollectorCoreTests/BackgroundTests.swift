@@ -68,6 +68,24 @@ final class BackgroundTests: XCTestCase {
         let encrypted=Wire.bytes(2,Wire.int(5,11)+Wire.bytes(6,Wire.bytes(3,Wire.bytes(2,Wire.bytes(13,Data([1,2]))))))
         XCTAssertNil(Wire.audioDuration(encrypted))
     }
+    func testTwoTransportCompletionsPreserveCustodyAndOneAcknowledgement()async throws {
+        let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer{try? FileManager.default.removeItem(at:dir)}
+        let store=try PageStore(root:dir),state=try await store.prepare(pendant:"example",first:1)
+        _=try await store.append(Data([1]),index:1,pendant:"example",stream:state.id)
+        let upload=try await store.bundle(pendant:"example",stream:state.id)!
+        try await store.markUploaded(id:upload.id)
+        let reopened=try PageStore(root:dir)
+        try await reopened.markUploaded(id:upload.id)
+        let pending=try await reopened.pending()
+        XCTAssertTrue(pending.isEmpty)
+        let count=try await reopened.localPageCount()
+        XCTAssertEqual(count,1)
+        let before=try await reopened.maximumAcknowledgement(pendant:"example",stream:state.id,transcribed:0)
+        XCTAssertNil(before)
+        let safe=try await reopened.maximumAcknowledgement(pendant:"example",stream:state.id,transcribed:1)
+        XCTAssertEqual(safe,1)
+    }
     func testBatteryNotificationsAndInvalidPercent() {
         let good = Wire.bytes(7, Wire.int(1, 1) + Wire.int(5, 58))
         guard case .battery(let battery) = Wire.Reply(good) else { return XCTFail("Battery not decoded") }
