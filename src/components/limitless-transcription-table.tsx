@@ -1,6 +1,7 @@
 "use client";
 
 import { toast } from "@/lib/toast";
+import { historyContent, type HistorySegment } from "@/lib/archive/history-content";
 import { parsePendantJumpTimes } from "@/lib/pendant-jump-time";
 import {
   fetchLimitlessPage,
@@ -28,6 +29,9 @@ type Transcription = LimitlessLifelog;
 
 interface LimitlessTranscriptionTableProps {
   initialQuery?: string;
+  initialFrom?: string;
+  initialTo?: string;
+  source?: "limitless" | "archive";
 }
 
 const scrollToAndHighlightTimestamp = (element: HTMLElement) => {
@@ -54,8 +58,13 @@ const scrollToAndHighlightTimestamp = (element: HTMLElement) => {
 
 export function LimitlessTranscriptionTable({
   initialQuery = "today",
+  initialFrom, initialTo, source = "limitless",
 }: LimitlessTranscriptionTableProps) {
   const router = useRouter();
+  const archive = source === "archive";
+  const listRequest = React.useRef<AbortController | null>(null);
+  const [contentsLoading, setContentsLoading] = React.useState<Set<string>>(new Set());
+  React.useEffect(() => () => listRequest.current?.abort(), []);
   const pathname = usePathname();
   const [nlpQuery, setNlpQuery] = React.useState<string>(initialQuery);
   const [activeQuery, setActiveQuery] = React.useState<string>(initialQuery);
@@ -111,10 +120,13 @@ export function LimitlessTranscriptionTable({
 
   const fetchTranscriptions = React.useCallback(
     async (showLoadingState = true, resetData = true, nextCursor?: string, fetchBeforeRange?: boolean) => {
+      listRequest.current?.abort();
+      const control = new AbortController(); listRequest.current = control;
       if (showLoadingState) setLoading(true);
 
-      const apiKey = localStorage.getItem("limitless_api_key");
-      if (!apiKey) {
+      const apiKey = archive ? undefined : localStorage.getItem("limitless_api_key") || undefined;
+      if (!archive && !apiKey) {
+        if (showLoadingState) setLoading(false);
         toast.error(
           "No API key found. Please reset credentials and try again."
         );
@@ -129,6 +141,9 @@ export function LimitlessTranscriptionTable({
         if (fetchBeforeRange && originalSearchRangeRef.current) {
           endTime = originalSearchRangeRef.current.startTime;
           // Don't set startTime - we'll only use end parameter to fetch before
+        } else if (initialFrom && initialTo) {
+          startTime = new Date(initialFrom); endTime = new Date(initialTo);
+          shouldScrollToRequestedStart = true;
         } else {
           // Parse natural language query for time ranges
           const query = activeQuery.trim().toLowerCase();
@@ -225,11 +240,15 @@ export function LimitlessTranscriptionTable({
           shouldFetchPrecedingLifelog && startTime && endTime
             ? await fetchLimitlessTimeRangeWithPreceding({
                 apiKey,
+                endpoint: archive ? "/api/archive/history" : undefined,
+                signal: control.signal,
                 startTime,
                 endTime,
                 limit: Number(limit),
               })
-            : await fetchLimitlessPage({ apiKey, params });
+            : await fetchLimitlessPage({ apiKey, params, signal: control.signal,
+                endpoint: archive ? "/api/archive/history" : undefined });
+        if (control.signal.aborted) return;
         const transcriptionsArray = page.lifelogs;
         const responseCursor = page.nextCursor;
 
@@ -261,6 +280,7 @@ export function LimitlessTranscriptionTable({
 
         setHasMore(!!responseCursor);
       } catch (error) {
+        if (control.signal.aborted) return;
         console.error("API Error:", error);
         const errorMessage =
           error instanceof Error
@@ -271,11 +291,27 @@ export function LimitlessTranscriptionTable({
         setCursor(null);
         setHasMore(false);
       } finally {
-        if (showLoadingState) setLoading(false);
+        if (!control.signal.aborted && showLoadingState) setLoading(false);
       }
     },
-    [activeQuery] // Don't include originalSearchRange - it's only read when fetchBeforeRange is true
+    [activeQuery, archive, initialFrom, initialTo] // Don't include originalSearchRange - it's only read when fetchBeforeRange is true
   );
+
+  const loadMoreContents = async (recording: Transcription) => {
+    if (recording.nextContentsAfter == null || contentsLoading.has(recording.id)) return;
+    setContentsLoading(previous => new Set(previous).add(recording.id));
+    try {
+      const response = await fetch("/api/archive/lifelogs/" + encodeURIComponent(recording.id) +
+        "/segments?after=" + recording.nextContentsAfter, { cache: "no-store" });
+      if (!response.ok) throw new Error("Could not load the rest of this transcript.");
+      const data = await response.json() as { items: HistorySegment[]; nextAfter: number | null };
+      setTranscriptions(previous => previous.map(row => row.id === recording.id ? {
+        ...row, contents: [...row.contents, ...data.items.map(item => historyContent(item, row.startTime))],
+        nextContentsAfter: data.nextAfter,
+      } : row));
+    } catch (error) { toast.error(error instanceof Error ? error.message : "Transcript unavailable."); }
+    finally { setContentsLoading(previous => { const next = new Set(previous); next.delete(recording.id); return next; }); }
+  };
 
   const loadMoreTranscriptions = React.useCallback(async () => {
     if (!hasMore || loading || !cursor) return;
@@ -713,7 +749,7 @@ export function LimitlessTranscriptionTable({
       </Dialog>
 
       <div className="flex justify-end gap-2 mb-3">
-        <ExtractionPreviewDialog range={originalSearchRangeRef.current} />
+        <ExtractionPreviewDialog range={originalSearchRangeRef.current} source={source} />
         <Button variant="outline" size="sm" onClick={() => setJumpDialogOpen(true)}>
           Go to time
           <kbd className="ml-2 text-xs text-muted-foreground">⌘G / Ctrl+G</kbd>
@@ -811,6 +847,13 @@ export function LimitlessTranscriptionTable({
                 </div>
                 <div className="px-6 py-4">
                   {renderTranscriptionContent(transcription)}
+                  {archive && transcription.nextContentsAfter != null && (
+                    <Button variant="outline" size="sm" className="mt-4"
+                      disabled={contentsLoading.has(transcription.id)}
+                      onClick={() => void loadMoreContents(transcription)}>
+                      {contentsLoading.has(transcription.id) ? "Loading transcript…" : "Load the rest of this transcript"}
+                    </Button>
+                  )}
                 </div>
               </div>
             ))

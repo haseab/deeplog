@@ -6,6 +6,8 @@ export interface LimitlessTranscriptionContent {
   endTime?: string;
   startOffsetMs?: number;
   endOffsetMs?: number;
+  ordinal?: number;
+  nodePath?: string;
 }
 
 export interface LimitlessLifelog {
@@ -16,6 +18,7 @@ export interface LimitlessLifelog {
   contents: LimitlessTranscriptionContent[];
   updatedAt: string;
   markdown?: string;
+  nextContentsAfter?: number | null;
 }
 
 export interface LimitlessPage {
@@ -24,7 +27,7 @@ export interface LimitlessPage {
 }
 
 export interface FetchLimitlessPageOptions {
-  apiKey: string;
+  apiKey?: string;
   params: URLSearchParams;
   signal?: AbortSignal;
   endpoint?: string;
@@ -32,7 +35,7 @@ export interface FetchLimitlessPageOptions {
 }
 
 export interface FetchTimeRangeWithPrecedingOptions {
-  apiKey: string;
+  apiKey?: string;
   startTime: Date;
   endTime: Date;
   limit?: number;
@@ -64,7 +67,7 @@ export const fetchLimitlessPage = async ({
   apiKeyHeader = "x-limitless-api-key",
 }: FetchLimitlessPageOptions): Promise<LimitlessPage> => {
   const response = await fetch(`${endpoint}?${params.toString()}`, {
-    headers: { [apiKeyHeader]: apiKey },
+    headers: apiKey ? { [apiKeyHeader]: apiKey } : undefined,
     signal,
   });
 
