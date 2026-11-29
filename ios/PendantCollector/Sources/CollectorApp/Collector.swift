@@ -1,23 +1,43 @@
 import CoreBluetooth
 import Foundation
 import SwiftUI
+import UIKit
 #if SWIFT_PACKAGE
 import CollectorCore
 #endif
 
-@MainActor final class CollectorModel:NSObject,ObservableObject,CBCentralManagerDelegate,CBPeripheralDelegate {
+@MainActor final class CollectorModel:NSObject,ObservableObject,@preconcurrency CBCentralManagerDelegate,@preconcurrency CBPeripheralDelegate {
     static let shared=CollectorModel()
     let session=CollectorSession()
     let store:PageStore
     @Published var status="Ready to connect."
     @Published var pagesSaved=0
     @Published var pendingUploads=0
+    @Published var pendingAudioSeconds:Double?=0
     @Published var enabled=false
     @Published var issue=""
     @Published var priorGap=false
     @Published var recordingState:UInt64?
     @Published var deviceWifiConnected:Bool?
     @Published var lastDeviceContact:Date?
+    @Published var battery:Wire.Battery?
+    @Published var batteryObservedAt:Date?
+    @Published var isConnected=false
+    @Published var networkName="Checking network"
+    @Published var needsAccessorySetup=false
+    @Published var setupNeedsRelaunch=false
+    @Published var backgroundRecoveryEnabled=false
+    @Published var progress=CollectionProgress(oldest:0,newest:nil,free:nil,total:nil,savedThrough:nil)
+    @Published var lastUpload:Date?
+    @Published var serverProgress:ServerProgress?
+    @Published var serverContact:Date?
+    @Published var downloadEstimate:TimeInterval?
+    private let network=ConnectionMonitor()
+    private var accessorySetup:AnyObject?
+    private var tailFlush:Task<Void,Never>?
+    private var storageSnapshot:Wire.Storage?
+    private var rateSamples=[(Date,UInt64)]()
+    private var receivedUnique:UInt64=0
     private var central:CBCentralManager!
     private var peripheral:CBPeripheral?
     private var tx:CBCharacteristic?
@@ -36,6 +56,7 @@ import CollectorCore
     private var awaitingAck=false
     private var timer:Timer?
     private var synchronizing=false
+    private var syncAgain=false
     private var handlingStorage=false
     private var pendingStorage:Wire.Storage?
     private var transportGeneration:UInt64=0
@@ -50,17 +71,85 @@ import CollectorCore
         do {store=try PageStore(root:folder)}catch{fatalError("Could not open the durable collection queue. Existing files were preserved.")}
         super.init()
         BackgroundUploads.shared.store=store
-        BackgroundUploads.shared.onResult={ [weak self] success in
+        BackgroundUploads.shared.onResult={ [weak self] success,httpStatus in
             guard let self else{return}
-            if !success {self.issue="Upload pending. Local pages are retained for retry."}
-            else if self.issue=="Upload pending. Local pages are retained for retry." {self.issue=""}
-            Task{await self.sync()}
+            if !success {self.issue="Upload pending. Local recordings are retained for retry."}
+            else if self.issue=="Upload pending. Local recordings are retained for retry." {self.issue=""}
+            if success {self.lastUpload=Date()}
+            if httpStatus==401 {try? await self.session.refreshAccessToken()}
+            await self.sync()
         }
         BackgroundUploads.shared.activate()
         enabled=UserDefaults.standard.bool(forKey:"collector.enabled")
         freshStreamOnConnect=UserDefaults.standard.bool(forKey:"collector.freshPairing")
-        makeCentralManager()
+        if let at=UserDefaults.standard.object(forKey:"collector.lastUpload") as? Double {lastUpload=Date(timeIntervalSince1970:at)}
+        BackgroundUploads.shared.onWaiting={ [weak self] in self?.networkName="Waiting for a connection" }
+        network.onChange={ [weak self] name,online in
+            guard let self else{return};self.networkName=name
+            if online {BackgroundWork.perform{await self.backgroundWake()}}
+        }
+        prepareAccessoryAuthorization()
+        Task{try? await store.recoverBundles();await sync()}
         timer=Timer.scheduledTimer(withTimeInterval:15,repeats:true){ [weak self] _ in Task{@MainActor in await self?.tick()} }
+    }
+    private func prepareAccessoryAuthorization() {
+        if #available(iOS 18.0,*) {
+            let setup=PendantAccessorySetup();accessorySetup=setup
+            setup.onReady={ [weak self] identifier in
+                guard let self else{return}
+                if let identifier {UserDefaults.standard.set(identifier.uuidString,forKey:"collector.peripheral")}
+                self.needsAccessorySetup=false;self.backgroundRecoveryEnabled=true
+                if self.central==nil {self.makeCentralManager()}else{self.refreshConnection()}
+            }
+            setup.onNeedsSetup={ [weak self] in
+                guard let self else{return}
+                self.needsAccessorySetup=true
+                if AppLaunch.restoringBluetooth {
+                    if self.central==nil {self.makeCentralManager()}
+                }else{self.status="Enable background recovery to connect your Pendant."}
+                self.publishConnection()
+            }
+            setup.onError={ [weak self] in
+                self?.needsAccessorySetup=true
+                self?.issue="Accessory setup was not completed. Your Pendant recordings are preserved."
+            }
+            setup.activate()
+        }else{makeCentralManager()}
+    }
+    func setupAccessory() {
+        guard #available(iOS 18.0,*),let setup=accessorySetup as? PendantAccessorySetup else{return}
+        // Migration must begin before a central manager is created.
+        guard central==nil else{setupNeedsRelaunch=true;return}
+        issue="";setup.showPicker()
+    }
+    func backgroundWake()async {
+        if enabled,session.signedIn,central?.state == .poweredOn {discover()}
+        if saving==0 {
+            do{try await store.recoverBundles()}catch{issue="Saved recordings need upload recovery. Originals were retained."}
+            if stream != nil {await flush()}else{await sync()}
+        }else{await sync()}
+    }
+    func refresh() {refreshConnection();BackgroundWork.perform{await self.backgroundWake()}}
+    func retryUploads() {
+        BackgroundUploads.shared.retryNow()
+        BackgroundWork.perform{await self.sync()}
+    }
+    func cellularPolicyChanged() {
+        BackgroundWork.perform{await BackgroundUploads.shared.policyChanged();await self.sync()}
+    }
+    private func updateProgress()async {
+        guard let storage=storageSnapshot,let stream else{return}
+        let through=try? await store.savedThrough(pendant:stream.pendant,stream:stream.id)
+        progress=CollectionProgress(oldest:storage.oldest,newest:storage.newest,free:storage.free,total:storage.total,savedThrough:through)
+        let now=Date()
+        rateSamples.removeAll{now.timeIntervalSince($0.0)>30}
+        if let first=rateSamples.first,let last=rateSamples.last,last.0.timeIntervalSince(first.0)>=3,last.1>first.1,
+           let remaining=progress.pagesToDownload,remaining>0 {
+            downloadEstimate=Double(remaining)*last.0.timeIntervalSince(first.0)/Double(last.1-first.1)
+        }else{downloadEstimate=nil}
+    }
+    private func observeBattery(_ value:Wire.Battery?) {
+        guard let value else{return};battery=value;batteryObservedAt=Date()
     }
     private func makeCentralManager() {
         receivedBluetoothState=false
@@ -71,7 +160,7 @@ import CollectorCore
         // Foregrounding is a separate recovery opportunity from delegate events.
         // Preserve a paused collector and never repeatedly recreate at startup.
         if enabled,session.signedIn,receivedBluetoothState,
-           CBCentralManager.authorization == .allowedAlways,
+           (CBCentralManager.authorization == .allowedAlways || backgroundRecoveryEnabled),
            manager.state == .poweredOff || manager.state == .resetting || manager.state == .unknown {
             reconnect();return
         }
@@ -108,13 +197,14 @@ import CollectorCore
         }
         let authorization=String(describing:CBCentralManager.authorization)
         let collecting=enabled,connected=peripheral?.state == .connected,contact=lastDeviceContact
+        isConnected=connected
         Task{try? await store.observeConnection(radio:radio,authorization:authorization,
-            collecting:collecting,connected:connected,lastContact:contact)}
+            collecting:collecting,connected:connected,lastContact:contact,backgroundRecovery:backgroundRecoveryEnabled,setupNeeded:needsAccessorySetup)}
     }
     func start() {
         guard session.signedIn else{return}
         enabled=true;issue="";UserDefaults.standard.set(true,forKey:"collector.enabled")
-        if central?.state == .poweredOn {discover()}
+        if needsAccessorySetup {setupAccessory()}else if central?.state == .poweredOn {discover()}
         Task{await sync()}
     }
     func pairPendant() {
@@ -134,7 +224,7 @@ import CollectorCore
         Task {
             if let previous {
                 do{while let _=try await store.bundle(pendant:previous.pendant,stream:previous.id) {}}
-                catch{issue="Earlier saved pages were retained for recovery."}
+                catch{issue="Earlier saved recordings were retained for recovery."}
             }
             await sync()
         }
@@ -142,7 +232,8 @@ import CollectorCore
     func pause() {
         enabled=false;UserDefaults.standard.set(false,forKey:"collector.enabled")
         if downloading {send(.recordOnly);downloading=false}
-        status="Paused. Saved pages remain queued."
+        status="Paused. The Pendant keeps recording offline."
+        BackgroundWork.perform{if self.saving==0 {await self.flush()}else{await self.sync()}}
     }
     func centralManagerDidUpdateState(_ central:CBCentralManager) {
         guard central === self.central else{return}
@@ -188,6 +279,9 @@ import CollectorCore
         let saved=UserDefaults.standard.string(forKey:"collector.peripheral")
         if let device=devices.first(where:{$0.identifier.uuidString==saved}) ?? (devices.count==1 ? devices.first:nil) {attach(device);return}
         if devices.count>1 {issue="More than one Pendant is connected. Disconnect the extra device before continuing.";return}
+        if let saved,let identifier=UUID(uuidString:saved),let device=central.retrievePeripherals(withIdentifiers:[identifier]).first {
+            attach(device);return
+        }
         status="Finding Pendant…";central.scanForPeripherals(withServices:[Self.service])
     }
     private func attach(_ device:CBPeripheral) {
@@ -203,12 +297,13 @@ import CollectorCore
     private func resetTransport(){
         transportGeneration &+= 1
         tx=nil;writes=[];counter=0;assembler=Wire.Reassembler();downloading=false
+        tailFlush?.cancel();tailFlush=nil;rateSamples=[]
         target=nil;completedReadThrough=nil;ackLimit=nil;awaitingAck=false;pendingStorage=nil;downloadDeadline=Date.distantFuture
     }
     private func lostConnection(_ device:CBPeripheral){
         guard peripheral === device else{return}
         resetTransport()
-        status="Disconnected. Local pages remain queued."
+        status="Disconnected. Local recordings remain queued."
         if enabled,session.signedIn,central?.state == .poweredOn {
             // Let CoreBluetooth retain the reconnect request while iOS suspends us.
             peripheral=device;central.connect(device)
@@ -224,7 +319,9 @@ import CollectorCore
         guard peripheral === device,device.state == .connected else{return}
         guard error==nil,let control=service.characteristics?.first(where:{$0.uuid==Self.writeID}),
             let notify=service.characteristics?.first(where:{$0.uuid==Self.notifyID}) else{issue="Pendant connection is incomplete.";return}
-        tx=control;device.setNotifyValue(true,for:notify)
+        tx=control
+        if notify.isNotifying {send(.syncClock(UInt64(Date().timeIntervalSince1970*1000)))}
+        else{device.setNotifyValue(true,for:notify)}
     }
     func peripheral(_ device:CBPeripheral,didUpdateNotificationStateFor characteristic:CBCharacteristic,error:Error?) {
         guard peripheral === device,device.state == .connected else{return}
@@ -235,7 +332,7 @@ import CollectorCore
         guard peripheral === device,device.state == .connected else{return}
         guard !writes.isEmpty else{return}
         let command=writes.removeFirst()
-        if error != nil {issue="Bluetooth write failed. No unverified pages will be released.";downloading=false;return}
+        if error != nil {issue="Bluetooth write failed. No unverified recordings will be released.";downloading=false;return}
         if case .syncClock=command {send(.info)}
         if case .info=command {send(.status)}
         if case .acknowledge=command {awaitingAck=true;send(.status)}
@@ -245,27 +342,40 @@ import CollectorCore
             let payload=assembler.accept(data) else{return}
         if downloading,let index=Wire.storagePageIndex(payload) {persistPage(payload,index:index);return}
         guard let reply=Wire.Reply(payload) else{return}
+        lastDeviceContact=Date()
         switch reply {
         case .firmware:break
+        case .battery(let battery):observeBattery(battery)
         case .storage(let storage):
-            Task {await handleStorage(storage)}
+            BackgroundWork.perform{await self.handleStorage(storage)}
         case .page:break
         }
     }
     private func persistPage(_ payload:Data,index:UInt64) {
         guard downloading,let stream else{return}
+        observeBattery(Wire.pageBattery(payload));lastDeviceContact=Date()
         saving+=1;readCount+=1;downloadDeadline=Date().addingTimeInterval(25)
         if target.map({index >= $0})==true {target=nil;completedReadThrough=index;flushPartial=true}
         Task {
-            do {if try await store.append(payload,index:index,pendant:stream.pendant,stream:stream.id){pagesSaved+=1}}
-            catch {issue="Could not save a page. Collection paused; no pending pages were released.";pause()}
+            do {if try await store.append(payload,index:index,pendant:stream.pendant,stream:stream.id){
+                pagesSaved+=1;receivedUnique+=1;rateSamples.append((Date(),receivedUnique))
+            }}
+            catch {issue="Could not save a recording. Collection paused; no pending recordings were released.";pause()}
             saving-=1
             if saving==0 {
                 if !downloading || flushPartial {
                     let through=completedReadThrough;completedReadThrough=nil
                     flushPartial=false;readCount=0;await flush(readThrough:through)
                 }
-                else if readCount>=25 {readCount=0;await flush(complete:false)}
+                else if readCount>=8 {readCount=0;await flush(complete:false)}
+                else {
+                    tailFlush?.cancel()
+                    tailFlush=Task { @MainActor [weak self] in
+                        try? await Task.sleep(for:.seconds(5))
+                        guard !Task.isCancelled,let self,self.saving==0 else{return}
+                        BackgroundWork.perform{await self.flush()}
+                    }
+                }
             }
         }
         if saving>512 {
@@ -284,8 +394,9 @@ import CollectorCore
         do {
             let pendant=device.identifier.uuidString.lowercased()
             try await store.observeDevice(storage)
+            storageSnapshot=storage;observeBattery(storage.battery)
             recordingState=storage.recordingState;deviceWifiConnected=storage.wifiConnected
-            if storage.newest==nil,stream==nil,!freshStreamOnConnect,!(await store.hasStream(pendant:pendant)) {status="Waiting for recorded pages.";await sync();return}
+            if storage.newest==nil,stream==nil,!freshStreamOnConnect,!(await store.hasStream(pendant:pendant)) {status="Waiting for recorded audio.";await sync();return}
             let recover=try await store.needsGapRecovery(pendant:pendant,deviceOldest:storage.oldest)
             guard generation==transportGeneration,peripheral === device else{return}
             if downloading,saving==0,recover {downloading=false;send(.recordOnly)}
@@ -304,13 +415,14 @@ import CollectorCore
                 }
                 awaitingAck=false;ackLimit=nil
             }
-            await sync()
             guard generation==transportGeneration,peripheral === device else{return}
-            if enabled,!downloading,let newest=storage.newest {
-                downloading=true;downloadDeadline=Date().addingTimeInterval(25);readCount=0;target=newest;status="Saving Pendant pages…";send(.download)
+            await updateProgress()
+            if enabled,!downloading,storage.newest != nil {
+                downloading=true;downloadDeadline=Date().addingTimeInterval(25);readCount=0;target=progress.lastCompletePage;status="Syncing recordings…";send(.download)
             }
-            if issue=="Collection state needs attention. Existing pages were preserved." {issue=""}
-        }catch {issue="Collection state needs attention. Existing pages were preserved."}
+            await sync()
+            if issue=="Collection state needs attention. Existing recordings were preserved." {issue=""}
+        }catch {issue="Collection state needs attention. Existing recordings were preserved."}
     }
     private func flush(complete:Bool=true,readThrough:UInt64?=nil)async {
         guard var stream else{return}
@@ -320,16 +432,23 @@ import CollectorCore
                 stream=try await store.resolveInitialOrigin(pendant:stream.pendant,stream:stream.id,readThrough:readThrough)
                 if generation==transportGeneration,self.stream?.id==stream.id {self.stream=stream}
             }
-            while let _=try await store.bundle(pendant:stream.pendant,stream:stream.id,minimumPages:complete ? 1:25) {}
+            while let _=try await store.bundle(pendant:stream.pendant,stream:stream.id,minimumPages:complete ? 1:8) {}
         }
-        catch {issue="Could not prepare a durable upload. Local pages were retained.";return}
+        catch {issue="Could not prepare a durable upload. Local recordings were retained.";return}
+        await updateProgress()
         await sync()
     }
     func sync()async {
-        guard session.signedIn,!synchronizing else{return}
-        synchronizing=true;defer{synchronizing=false}
+        guard session.signedIn else{return}
+        if synchronizing {syncAgain=true;return}
+        synchronizing=true
+        defer{
+            synchronizing=false
+            if syncAgain {syncAgain=false;BackgroundWork.perform{await self.sync()}}
+        }
         do {
             let pending=try await store.pending();pendingUploads=pending.count
+            pendingAudioSeconds=pending.allSatisfy{$0.durationSeconds != nil} ? pending.reduce(0){$0+($1.durationSeconds ?? 0)}:nil
             pagesSaved=try await store.localPageCount()
             if !pending.isEmpty {
                 let token=try await session.accessToken(),base=try session.base()
@@ -338,6 +457,10 @@ import CollectorCore
             if enabled,!awaitingAck,ackLimit==nil,let stream {
                 let generation=transportGeneration
                 let checkpoint=try await session.checkpoint(pendant:stream.pendant,stream:stream.id)
+                if serverContact.map({Date().timeIntervalSince($0)>15}) ?? true {
+                    if let data=try? await session.get("api/archive/status"),
+                       let value=try? JSONDecoder().decode(ServerProgress.self,from:data) {serverProgress=value;serverContact=Date()}
+                }
                 if let through=(checkpoint["transcribed_through_page"] as? NSNumber)?.uint64Value,
                     let safe=try await store.maximumAcknowledgement(pendant:stream.pendant,stream:stream.id,transcribed:through) {
                     guard generation==transportGeneration,peripheral?.state == .connected,tx != nil,
@@ -346,14 +469,15 @@ import CollectorCore
                     status="Transcript saved. Confirming Pendant storage…"
                 }
             }
-            if issue=="Server unavailable. Local pages are retained and will retry." {issue=""}
-        }catch {issue="Server unavailable. Local pages are retained and will retry."}
+            if issue=="Server unavailable. Local recordings are retained and will retry." {issue=""}
+        }catch {issue="Server unavailable. Local recordings are retained and will retry."}
     }
     private func tick()async {
         publishConnection()
         if let manager=central,manager.state == .poweredOn,
            status=="Bluetooth is off. Collection will reconnect when it is on." {applyBluetoothState(manager)}
-        if downloading && Date()>downloadDeadline {downloading=false;send(.recordOnly);if saving==0 {await flush()}}
+        // Quiet audio is not a reason to turn off the persistent flash-page stream.
+        if downloading && Date()>downloadDeadline {downloadDeadline=Date().addingTimeInterval(25);send(.status);if saving==0 {await flush()}}
         await sync()
         guard enabled,session.signedIn else{return}
         if peripheral==nil {discover()}
@@ -363,51 +487,4 @@ import CollectorCore
         guard let device=peripheral,let tx else{return}
         writes.append(command);device.writeValue(command.packet(counter),for:tx,type:.withResponse);counter+=1
     }
-}
-
-struct CollectorRoot:View {
-    @ObservedObject var model:CollectorModel
-    @ObservedObject var session:CollectorSession
-    @Environment(\.scenePhase) private var scenePhase
-    var body:some View {
-        NavigationStack {
-            Form {
-                if !session.signedIn {
-                    Section("Connect your archive") {
-                        TextField("Server URL",text:$session.server).textContentType(.URL).autocorrectionDisabled()
-                        TextField("Email",text:$session.email).textContentType(.emailAddress).autocorrectionDisabled()
-                        Button("Email me a sign-in link"){Task{await session.signIn()}}
-                        if !session.message.isEmpty {Text(session.message).font(.callout)}
-                    }
-                }else{
-                    Section {
-                        Text(model.status)
-                        LabeledContent("Pages saved locally",value:String(model.pagesSaved))
-                        LabeledContent("Uploads pending",value:String(model.pendingUploads))
-                        Button(model.enabled ? "Pause collection":"Start collecting"){if model.enabled {model.pause()}else{model.start()}}
-                        if model.enabled {Button("Reconnect"){model.reconnect()}}
-                        Button("Pair Pendant"){model.pairPendant()}
-                        if let contact=model.lastDeviceContact {LabeledContent("Last contact"){Text(contact,style:.relative)}}
-                    }
-                    if model.priorGap {Section {Text("Earlier pages were no longer available. The gap was recorded; new collection continues.").font(.callout)}}
-                    if let state=model.recordingState {Section {
-                        LabeledContent("Pendant",value:state==1 ? "Recording":state==2 ? "Listening":"Not recording")
-                        if let connected=model.deviceWifiConnected {LabeledContent("Pendant Wi-Fi",value:connected ? "Connected":"Disconnected")}
-                    }}
-                    if !model.issue.isEmpty {Section {Text(model.issue).foregroundStyle(.orange)}}
-                    Section {if let url=try? session.base().appendingPathComponent("pendant"){Link("Open transcripts",destination:url)}}
-                }
-            }.navigationTitle("Pendant")
-        }
-        .onOpenURL{url in Task{await session.receive(url);if session.signedIn && model.enabled {model.start()}}}
-        .task{model.refreshConnection()}
-        .onChange(of:scenePhase){_,phase in if phase == .active {model.refreshConnection()}}
-    }
-}
-@main struct PendantCollectorApp:App {
-    #if os(iOS)
-    @UIApplicationDelegateAdaptor(CollectorAppDelegate.self) var appDelegate
-    #endif
-    @StateObject private var model=CollectorModel.shared
-    var body:some Scene {WindowGroup{CollectorRoot(model:model,session:model.session)}}
 }

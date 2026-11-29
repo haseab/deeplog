@@ -37,7 +37,7 @@ Run the worker from the checkout with Node.js 22 or newer:
 
 Use --once to claim at most one job or verify an empty queue. A persistent deployment must supervise the process and restart failed workers. On macOS, node scripts/limitless/install-worker.mjs installs or reuses an owner-scoped LaunchAgent from the checkout. It contains executable paths, not credentials, and restarts failed workers after a delay. Private credentials are loaded from runtime configuration. No provider key belongs in the iPhone app.
 
-The worker publishes a credential-free Processes report, including actual committed chunks, waiting state and errors. Expired leases can be reclaimed. Failed work remains queued with retry backoff. Do not start competing copies merely because an external request is slow.
+The worker publishes a credential-free Processes report, including actual committed recordings, waiting state and errors. Expired leases can be reclaimed. Failed work remains queued with retry backoff. Do not start competing copies merely because an external request is slow.
 
 ## Sign-in
 
@@ -88,12 +88,11 @@ authentication token is included in that status record.
 
 ## Fresh pairing after a hardware reset
 
-After preserving outstanding recordings and resetting the device, use Pair
-Pendant in the collector. This clears the client's stale connection attempt,
-discovers the device, and starts a separate collection stream at the device's
-reported origin. Old stream files and pending uploads are retained and continue
-to upload, even if the new device session reuses the same page numbers. A reset
-does not certify the missing or unprocessed pages of an earlier session.
+A hardware reset requires a new collection stream. The collector preserves old
+stream files and pending uploads when starting that stream, even if the device
+reuses earlier page numbers. A reset does not certify missing or unprocessed
+recordings. Do not reset a working device to enable background recovery; accessory
+authorization keeps its existing bond and recordings.
 
 The factory-reset procedure deletes recordings not yet synced to the phone; see
 the [vendor reset documentation](https://help.limitless.ai/en/articles/10547401-how-do-i-factory-reset-my-pendant).
@@ -124,3 +123,23 @@ stays paused. Reconnect provides the same recovery without changing pairing,
 stream identities or saved queues. Callbacks from retired managers are ignored.
 Content-free connection-state.json records radio authorization and last contact
 for diagnosis; the app shows the age of its last device status.
+
+## Background collection and native timeline
+
+Bluetooth callbacks drive saving and upload handoffs. A foreground timer is only a recovery aid. Quiet audio no longer disables the persistent flash transfer. Complete pages are persisted before bundling; an interrupted handoff is rebuilt from all retained streams after relaunch. Short background execution windows finish local handoffs, and BGProcessing provides an additional system-scheduled retry opportunity.
+
+File-backed background URLSession uploads use a stable identifier, launch-event delivery, cellular and metered-network support, and durable exponential retry state. The app waits for delegate result persistence before releasing iOS's background completion handler. Concurrent token refreshes share one request. The user can disable mobile data without discarding the queue.
+
+AccessorySetupKit migrates the existing peripheral before a new CoreBluetooth manager is created. A launch for Bluetooth restoration can service the existing connection immediately; a subsequent foreground launch can complete the one-time migration. No hardware reset, unpair or flash erase is sent.
+
+Apple controls scheduling. Bluetooth switched off in Settings, first unlock after reboot, exhausted storage and an unavailable server can delay collection. AccessorySetupKit adds recovery eligibility in situations such as force quit on supported iOS versions; it is not a promise of continuous execution. See Apple's [Bluetooth relaunch rules](https://developer.apple.com/documentation/technotes/tn3115-bluetooth-state-restoration-app-relaunch-rules) and [background transfer documentation](https://developer.apple.com/documentation/foundation/downloading-files-in-the-background).
+
+The native app has Timeline and Pendant tabs. It intentionally keeps search in the web/API surface. Timeline reads are cursor-paginated and previews bounded. Conversation transcripts are retrieved in bounded batches with owner RLS, displayed progressively and cached with iOS file protection. Mobile sync status uses actual Opus packet duration for queued uploads and observed transfer throughput for estimates, never a fixed audio-hours-per-page conversion.
+
+## Deployed transcription
+
+The production start command runs scripts/limitless/service.mjs. It supervises the web process and a leased transcription worker in the same service. Railpack installs FFmpeg in the runtime image. Supply the existing private worker settings through deployment secrets and set PENDANT_WORKER_ENABLED=true. Set it to false only when a separate supervised worker is intentionally responsible for processing.
+
+The worker publishes content-free health to collection_workers while waiting and during requests. Owner-only status returns pending recording duration, recent completion and worker freshness. The read-only monitor (node scripts/limitless/monitor.mjs) mirrors these records into a connected host's Processes report. Install its macOS supervisor with node scripts/limitless/install-monitor.mjs. It never starts, stops or duplicates cloud processing.
+
+Recognition normalizes bounded PCM windows, overlaps neighboring windows and performs a second, shorter-window pass after an empty result. Requests contain no expected phrase. Original provider window results and source audio remain retained. Empty audio recognitions are flagged for review, distinguished from diagnostic-only device data and can be requeued from the Pendant tab. A recheck keeps prior result revisions and does not replace existing nonempty text with an empty result. Recognition still needs real-speech quality checks; no ASR engine guarantees every word.
