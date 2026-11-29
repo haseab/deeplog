@@ -15,6 +15,7 @@ export default defineConfig({
       "src/lib/description-context-ranking.test.ts",
       "src/lib/description-sections.test.ts",
       "src/lib/frontend-runtime.test.ts",
+      "src/lib/editor-security.test.ts",
     ],
   },
 });

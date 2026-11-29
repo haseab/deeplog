@@ -249,7 +249,7 @@ it("description: keeps recent timers before the first hyphen and completes items
     await React.act(async () => { editor.commands.setTextSelection(6); });
     expect(document.body.textContent).toContain("Recent Timers");
     expect(document.body.textContent).toContain("Building - Review navigation - alpha-project");
-    await React.act(async () => { editor.commands.setContent("<p>Building - Rev - alpha</p>", true); });
+    await React.act(async () => { editor.commands.setContent("<p>Building - Rev - alpha</p>", { emitUpdate: true }); });
     await React.act(async () => { editor.commands.setTextSelection(editor.getText().indexOf("Rev") + 4); });
     expect(document.body.textContent).toContain("Description items");
     await React.act(async () => { editor.view.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
