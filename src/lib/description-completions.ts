@@ -1,6 +1,6 @@
 import { fuzzyMatch, getRecentTimers, type RecentTimerEntry } from "./recent-timers-cache";
 
-import { readDescriptionItems, descriptionItemStart } from "./description-item-cache";
+import { readDescriptionItems, descriptionItemStart, removedDescriptionItems } from "./description-item-cache";
 import { descriptionAffinities } from "./description-history";
 import { descriptionCompletion, descriptionSuggestions, isDescriptionSuggestion, type DescriptionCompletion } from "./description-sections";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
@@ -22,6 +22,7 @@ export function searchDescriptionSections(completion: DescriptionCompletion, lim
     }
   }
   const affinity = descriptionAffinities(completion);
+  const removed = removedDescriptionItems(completion.section);
   const query = completion.query.trim().toLocaleLowerCase();
   return [...candidates.values()].map((item) => {
     const key = item.description.toLocaleLowerCase();
@@ -34,7 +35,7 @@ export function searchDescriptionSections(completion: DescriptionCompletion, lim
     const boost = Math.min(30, Math.log2(1 + (affinity.get(key) ?? 0)) * 5)
       + Math.min(10, Math.log2(1 + item.usageCount) * 2);
     return { item, key, matches: match.matches, score: tier + match.score + boost };
-  }).filter((result) => result.matches)
+  }).filter((result) => result.matches && !removed.has(result.key))
     .sort((a, b) => b.score - a.score)
     .slice(0, limit)
     .map(({ item }, id) => ({ id, description: item.description, projectId: null, tagIds: [], usageCount: item.usageCount }));

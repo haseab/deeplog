@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { ExpandableDescription } from "./src/components/expandable-description";
 import { DurationEditor } from "./src/components/duration-editor";
+import { RecentTimersPopover } from "./src/components/recent-timers-popover";
 import { createRowEditorState, updateRowEditorState } from "./src/lib/row-editor-state";
 import * as descriptionDrafts from "./src/contexts/description-drafts-context";
 import type { Editor } from "@tiptap/react";
@@ -18,6 +19,48 @@ beforeAll(() => {
 afterAll(() => {
   Reflect.deleteProperty(Range.prototype, "getClientRects");
   Reflect.deleteProperty(Range.prototype, "getBoundingClientRect");
+});
+
+it("suggestions: removes a hovered context without selecting it and closes an empty popover", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const storage = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value),
+  });
+  const { rememberDescriptionItems } = await import("./src/lib/description-item-cache");
+  const { descriptionCompletion } = await import("./src/lib/description-sections");
+  rememberDescriptionItems(["Building - Task - sample"]);
+  const text = "Building - Task - sam";
+  const scroll = HTMLElement.prototype.scrollIntoView;
+  HTMLElement.prototype.scrollIntoView = vi.fn();
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const onSelect = vi.fn();
+  const onOpenChange = vi.fn();
+  const onTimersChange = vi.fn();
+  const props = {
+    open: true, completionContext: descriptionCompletion(text, text.length), searchQuery: "sam",
+    onOpenChange, onSelect, onTimersChange, projects: [], availableTags: [],
+    highlightedIndex: 0, onHighlightedIndexChange: vi.fn(), children: React.createElement("input"),
+  };
+  try {
+    await React.act(async () => root.render(React.createElement(RecentTimersPopover, props)));
+    const remove = document.querySelector<HTMLButtonElement>('[aria-label="Remove suggestion: sample"]')!;
+    expect(remove).not.toBeNull();
+    expect(remove.closest('[role="dialog"]')?.className).toContain("w-[320px]");
+    await React.act(async () => { remove.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onTimersChange).toHaveBeenLastCalledWith([]);
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(document.querySelector('[aria-label="Remove suggestion: sample"]')).toBeNull();
+  } finally {
+    await React.act(async () => root.unmount());
+    host.remove();
+    HTMLElement.prototype.scrollIntoView = scroll;
+    vi.unstubAllGlobals();
+  }
 });
 
 it("description: resumes the caret during its pending toast, then opens at the end after submission", async () => {
