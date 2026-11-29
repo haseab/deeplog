@@ -17,6 +17,7 @@ import CollectorCore
     @Published var priorGap=false
     @Published var recordingState:UInt64?
     @Published var deviceWifiConnected:Bool?
+    @Published var lastDeviceContact:Date?
     private var central:CBCentralManager!
     private var peripheral:CBPeripheral?
     private var tx:CBCharacteristic?
@@ -39,6 +40,7 @@ import CollectorCore
     private var pendingStorage:Wire.Storage?
     private var transportGeneration:UInt64=0
     private var freshStreamOnConnect=false
+    private var receivedBluetoothState=false
     private static let service=CBUUID(string:"632DE001-604C-446B-A80F-7963E950F3FB")
     private static let writeID=CBUUID(string:"632DE002-604C-446B-A80F-7963E950F3FB")
     private static let notifyID=CBUUID(string:"632DE003-604C-446B-A80F-7963E950F3FB")
@@ -57,13 +59,62 @@ import CollectorCore
         BackgroundUploads.shared.activate()
         enabled=UserDefaults.standard.bool(forKey:"collector.enabled")
         freshStreamOnConnect=UserDefaults.standard.bool(forKey:"collector.freshPairing")
-        central=CBCentralManager(delegate:self,queue:nil,options:[CBCentralManagerOptionRestoreIdentifierKey:"PendantCollector.central"])
+        makeCentralManager()
         timer=Timer.scheduledTimer(withTimeInterval:15,repeats:true){ [weak self] _ in Task{@MainActor in await self?.tick()} }
+    }
+    private func makeCentralManager() {
+        receivedBluetoothState=false
+        central=CBCentralManager(delegate:self,queue:nil,options:[CBCentralManagerOptionRestoreIdentifierKey:"PendantCollector.central"])
+    }
+    func refreshConnection() {
+        guard let manager=central else{return}
+        // Foregrounding is a separate recovery opportunity from delegate events.
+        // Preserve a paused collector and never repeatedly recreate at startup.
+        if enabled,session.signedIn,receivedBluetoothState,
+           CBCentralManager.authorization == .allowedAlways,
+           manager.state == .poweredOff || manager.state == .resetting || manager.state == .unknown {
+            reconnect();return
+        }
+        applyBluetoothState(manager)
+        Task{await sync()}
+    }
+    func reconnect() {
+        guard session.signedIn else{return}
+        if central?.state == .poweredOn {
+            central.stopScan()
+            if let device=peripheral {central.cancelPeripheralConnection(device)}
+        }
+        central?.delegate=nil;peripheral?.delegate=nil
+        peripheral=nil;resetTransport();central=nil
+        status="Checking Bluetooth…"
+        publishConnection()
+        // Release the previous manager before recreating its restoration identity.
+        Task{@MainActor [weak self] in
+            await Task.yield()
+            guard let self,self.central==nil else{return}
+            self.makeCentralManager()
+            await self.sync()
+        }
+    }
+    private func publishConnection() {
+        let radio:String
+        switch central?.state {
+        case .poweredOn:radio="poweredOn"
+        case .poweredOff:radio="poweredOff"
+        case .unauthorized:radio="unauthorized"
+        case .unsupported:radio="unsupported"
+        case .resetting:radio="resetting"
+        default:radio="initializing"
+        }
+        let authorization=String(describing:CBCentralManager.authorization)
+        let collecting=enabled,connected=peripheral?.state == .connected,contact=lastDeviceContact
+        Task{try? await store.observeConnection(radio:radio,authorization:authorization,
+            collecting:collecting,connected:connected,lastContact:contact)}
     }
     func start() {
         guard session.signedIn else{return}
         enabled=true;issue="";UserDefaults.standard.set(true,forKey:"collector.enabled")
-        if central.state == .poweredOn {discover()}
+        if central?.state == .poweredOn {discover()}
         Task{await sync()}
     }
     func pairPendant() {
@@ -75,7 +126,7 @@ import CollectorCore
         UserDefaults.standard.set(true,forKey:"collector.freshPairing")
         UserDefaults.standard.set(true,forKey:"collector.enabled")
         UserDefaults.standard.removeObject(forKey:"collector.peripheral")
-        if central.state == .poweredOn {
+        if central?.state == .poweredOn {
             central.stopScan()
             if let device {central.cancelPeripheralConnection(device)}
             status="Finding Pendant for pairing…";discover()
@@ -94,8 +145,15 @@ import CollectorCore
         status="Paused. Saved pages remain queued."
     }
     func centralManagerDidUpdateState(_ central:CBCentralManager) {
+        guard central === self.central else{return}
+        receivedBluetoothState=true
+        applyBluetoothState(central)
+    }
+    private func applyBluetoothState(_ central:CBCentralManager) {
+        defer{publishConnection()}
         if central.state == .poweredOn {
             if enabled,session.signedIn {status="Finding Pendant…";discover()}
+            else {status="Paused. Saved pages remain queued."}
         }else{
             peripheral?.delegate=nil;resetTransport();peripheral=nil
             switch central.state {
@@ -108,12 +166,13 @@ import CollectorCore
         }
     }
     func centralManager(_ central:CBCentralManager,willRestoreState dict:[String:Any]) {
+        guard central === self.central else{return}
         guard let devices=dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral],let device=devices.first else{return}
         peripheral=device;device.delegate=self
         if device.state == .connected {device.discoverServices([Self.service])}
     }
     private func discover() {
-        guard central.state == .poweredOn,enabled,session.signedIn else{return}
+        guard let central,central.state == .poweredOn,enabled,session.signedIn else{return}
         if let device=peripheral {
             switch device.state {
             case .connected:
@@ -137,10 +196,10 @@ import CollectorCore
         UserDefaults.standard.set(device.identifier.uuidString,forKey:"collector.peripheral")
         status="Connecting…";central.connect(device)
     }
-    func centralManager(_ central:CBCentralManager,didDiscover device:CBPeripheral,advertisementData:[String:Any],rssi:NSNumber){attach(device)}
-    func centralManager(_ central:CBCentralManager,didConnect device:CBPeripheral){guard peripheral === device else{return};device.discoverServices([Self.service])}
-    func centralManager(_ central:CBCentralManager,didFailToConnect device:CBPeripheral,error:Error?){lostConnection(device)}
-    func centralManager(_ central:CBCentralManager,didDisconnectPeripheral device:CBPeripheral,error:Error?){lostConnection(device)}
+    func centralManager(_ central:CBCentralManager,didDiscover device:CBPeripheral,advertisementData:[String:Any],rssi:NSNumber){guard central === self.central else{return};attach(device)}
+    func centralManager(_ central:CBCentralManager,didConnect device:CBPeripheral){guard central === self.central,peripheral === device else{return};publishConnection();device.discoverServices([Self.service])}
+    func centralManager(_ central:CBCentralManager,didFailToConnect device:CBPeripheral,error:Error?){guard central === self.central else{return};lostConnection(device)}
+    func centralManager(_ central:CBCentralManager,didDisconnectPeripheral device:CBPeripheral,error:Error?){guard central === self.central else{return};lostConnection(device)}
     private func resetTransport(){
         transportGeneration &+= 1
         tx=nil;writes=[];counter=0;assembler=Wire.Reassembler();downloading=false
@@ -150,11 +209,11 @@ import CollectorCore
         guard peripheral === device else{return}
         resetTransport()
         status="Disconnected. Local pages remain queued."
-        if enabled,session.signedIn,central.state == .poweredOn {
+        if enabled,session.signedIn,central?.state == .poweredOn {
             // Let CoreBluetooth retain the reconnect request while iOS suspends us.
             peripheral=device;central.connect(device)
         }else{peripheral=nil}
-        Task{await sync()}
+        publishConnection();Task{await sync()}
     }
     func peripheral(_ device:CBPeripheral,didDiscoverServices error:Error?) {
         guard peripheral === device,device.state == .connected else{return}
@@ -236,7 +295,7 @@ import CollectorCore
             else{state=try await store.prepare(pendant:pendant,first:storage.oldest,allowGapRecovery:!downloading && saving==0)}
             guard generation==transportGeneration,peripheral === device else{return}
             if fresh {freshStreamOnConnect=false;UserDefaults.standard.set(false,forKey:"collector.freshPairing")}
-            stream=state;priorGap=state.precedingGap != nil
+            stream=state;priorGap=state.precedingGap != nil;lastDeviceContact=Date();publishConnection()
             if awaitingAck,let limit=ackLimit,storage.oldest>0 {
                 let through=min(limit,storage.oldest-1)
                 if through>=state.first {
@@ -291,6 +350,9 @@ import CollectorCore
         }catch {issue="Server unavailable. Local pages are retained and will retry."}
     }
     private func tick()async {
+        publishConnection()
+        if let manager=central,manager.state == .poweredOn,
+           status=="Bluetooth is off. Collection will reconnect when it is on." {applyBluetoothState(manager)}
         if downloading && Date()>downloadDeadline {downloading=false;send(.recordOnly);if saving==0 {await flush()}}
         await sync()
         guard enabled,session.signedIn else{return}
@@ -306,6 +368,7 @@ import CollectorCore
 struct CollectorRoot:View {
     @ObservedObject var model:CollectorModel
     @ObservedObject var session:CollectorSession
+    @Environment(\.scenePhase) private var scenePhase
     var body:some View {
         NavigationStack {
             Form {
@@ -322,7 +385,9 @@ struct CollectorRoot:View {
                         LabeledContent("Pages saved locally",value:String(model.pagesSaved))
                         LabeledContent("Uploads pending",value:String(model.pendingUploads))
                         Button(model.enabled ? "Pause collection":"Start collecting"){if model.enabled {model.pause()}else{model.start()}}
+                        if model.enabled {Button("Reconnect"){model.reconnect()}}
                         Button("Pair Pendant"){model.pairPendant()}
+                        if let contact=model.lastDeviceContact {LabeledContent("Last contact"){Text(contact,style:.relative)}}
                     }
                     if model.priorGap {Section {Text("Earlier pages were no longer available. The gap was recorded; new collection continues.").font(.callout)}}
                     if let state=model.recordingState {Section {
@@ -335,7 +400,8 @@ struct CollectorRoot:View {
             }.navigationTitle("Pendant")
         }
         .onOpenURL{url in Task{await session.receive(url);if session.signedIn && model.enabled {model.start()}}}
-        .task{if session.signedIn && model.enabled {model.start()};await model.sync()}
+        .task{model.refreshConnection()}
+        .onChange(of:scenePhase){_,phase in if phase == .active {model.refreshConnection()}}
     }
 }
 @main struct PendantCollectorApp:App {
