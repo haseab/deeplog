@@ -46,6 +46,7 @@ import CollectorCore
     private var writes=[Wire.Command]()
     private var counter:UInt64=0
     private var downloading=false
+    private var bundleThreshold:Int {(progress.pagesToDownload ?? 0)>96 ? 96:8}
     private var saving=0
     private var readCount=0
     private var flushPartial=false
@@ -83,7 +84,6 @@ import CollectorCore
         enabled=UserDefaults.standard.bool(forKey:"collector.enabled")
         freshStreamOnConnect=UserDefaults.standard.bool(forKey:"collector.freshPairing")
         if let at=UserDefaults.standard.object(forKey:"collector.lastUpload") as? Double {lastUpload=Date(timeIntervalSince1970:at)}
-        BackgroundUploads.shared.onWaiting={ [weak self] in self?.networkName="Waiting for a connection" }
         network.onChange={ [weak self] name,online in
             guard let self else{return};self.networkName=name
             if online {BackgroundWork.perform{await self.backgroundWake()}}
@@ -367,7 +367,7 @@ import CollectorCore
                     let through=completedReadThrough;completedReadThrough=nil
                     flushPartial=false;readCount=0;await flush(readThrough:through)
                 }
-                else if readCount>=8 {readCount=0;await flush(complete:false)}
+                else if readCount>=bundleThreshold {readCount=0;await flush(complete:false)}
                 else {
                     tailFlush?.cancel()
                     tailFlush=Task { @MainActor [weak self] in
@@ -432,7 +432,7 @@ import CollectorCore
                 stream=try await store.resolveInitialOrigin(pendant:stream.pendant,stream:stream.id,readThrough:readThrough)
                 if generation==transportGeneration,self.stream?.id==stream.id {self.stream=stream}
             }
-            while let _=try await store.bundle(pendant:stream.pendant,stream:stream.id,minimumPages:complete ? 1:8) {}
+            while let _=try await store.bundle(pendant:stream.pendant,stream:stream.id,minimumPages:complete ? 1:bundleThreshold) {}
         }
         catch {issue="Could not prepare a durable upload. Local recordings were retained.";return}
         await updateProgress()
@@ -452,7 +452,7 @@ import CollectorCore
             pagesSaved=try await store.localPageCount()
             if !pending.isEmpty {
                 let token=try await session.accessToken(),base=try session.base()
-                for upload in pending {await BackgroundUploads.shared.schedule(upload,base:base,token:token)}
+                await BackgroundUploads.shared.schedule(pending,base:base,token:token)
             }
             if enabled,!awaitingAck,ackLimit==nil,let stream {
                 let generation=transportGeneration
