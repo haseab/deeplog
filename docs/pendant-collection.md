@@ -115,3 +115,12 @@ and boot run. The worker uses that anchor to recover pre-sync page dates, keeps
 source bytes unchanged, and corrects derived recording ranges before committing
 text. Pages without a matching anchor remain queued. Encryption and decoding
 checks still apply independently.
+
+
+Foregrounding refreshes the Bluetooth state and reconnects an enabled collector.
+If an authorized manager remains powered off or resetting after a prior state
+callback, it is recreated with the same restoration identity. Paused collection
+stays paused. Reconnect provides the same recovery without changing pairing,
+stream identities or saved queues. Callbacks from retired managers are ignored.
+Content-free connection-state.json records radio authorization and last contact
+for diagnosis; the app shows the age of its last device status.

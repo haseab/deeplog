@@ -105,6 +105,20 @@ public actor PageStore {
         struct Observation:Encodable {let observedAt:String;let storage:Wire.Storage}
         try save(Observation(observedAt:ISO8601DateFormatter().string(from:Date()),storage:storage),to:root.appendingPathComponent("device-state.json"))
     }
+    public func observeConnection(radio:String,authorization:String,collecting:Bool,connected:Bool,lastContact:Date?) throws {
+        struct Observation:Encodable {
+            let observedAt:String
+            let radio:String
+            let authorization:String
+            let collecting:Bool
+            let connected:Bool
+            let lastDeviceContact:String?
+        }
+        let formatter=ISO8601DateFormatter()
+        try save(Observation(observedAt:formatter.string(from:Date()),radio:radio,authorization:authorization,
+            collecting:collecting,connected:connected,lastDeviceContact:lastContact.map{formatter.string(from:$0)}),
+            to:root.appendingPathComponent("connection-state.json"))
+    }
     private func recoverGap(_ old:CollectorStream,missingFrom:UInt64,deviceOldest:UInt64) throws -> CollectorStream {
         let folder=directory(old.pendant,old.id)
         let files=try FileManager.default.contentsOfDirectory(at:folder,includingPropertiesForKeys:nil)
