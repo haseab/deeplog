@@ -14,7 +14,7 @@ describe("flash custody",()=>{
  it("decodes page identity and creates a bounded Opus recording",()=>{
   const decoded=flashPage(page(0));expect(decoded.index).toBe(0);expect(decoded.frames).toHaveLength(1);
   const result=validateBundle({...base,pages:[page(0).toString("base64"),page(1).toString("base64")]});
-  expect(result.first).toBe(0);expect(result.last).toBe(1);expect(result.sha256).toMatch(/^[a-f0-9]{64}$/);
+  expect(result.audioSeconds).toBeCloseTo(0.04,6);expect(result.first).toBe(0);expect(result.last).toBe(1);expect(result.sha256).toMatch(/^[a-f0-9]{64}$/);
   const audio=ogg(result.frames);expect(audio.subarray(0,4).toString()).toBe("OggS");
   expect(audio.includes(Buffer.from("OpusHead"))).toBe(true);
  });
@@ -23,6 +23,7 @@ describe("flash custody",()=>{
  });
  it("keeps diagnostic pages distinct from unparseable audio",()=>{
   expect(flashPage(page(1,false)).frames).toHaveLength(0);
+  expect(validateBundle({...base,pages:[page(0,false).toString("base64")]}).audioSeconds).toBe(0);
   expect(()=>flashPage(Buffer.from([0x12,0xff]))).toThrow();
  });
  it("rejects oversized, malformed and mixed identity bundles",()=>{
@@ -41,6 +42,7 @@ describe("unknown pages and signed metadata",()=>{
   expect(()=>validateBundle({...base,pages:[raw.toString("base64")]})).toThrow(/encoding/);
   const stored=validateBundle({...base,pages:[raw.toString("base64")]},{decodeAudio:false});
   expect(stored.canonical.pages[0]).toBe(raw.toString("base64"));
+  expect(stored.audioSeconds).toBeNull();
   expect(flashPage(raw,true).undecoded).toBe(true);
  });
  it("accepts the signed -1 chunk offset used by protobuf int32",()=>{
