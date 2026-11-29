@@ -31,23 +31,24 @@
     "@radix-ui/react-tooltip": "^1.2.8",
     "@supabase/ssr": "0.12.7",
     "@supabase/supabase-js": "2.119.2",
-    "@tiptap/extension-link": "^2.14.0",
-    "@tiptap/react": "^2.14.0",
-    "@tiptap/starter-kit": "^2.14.0",
+    "@tiptap/core": "^3.35.1",
+    "@tiptap/extension-link": "^3.35.1",
+    "@tiptap/pm": "^3.35.1",
+    "@tiptap/react": "^3.35.1",
+    "@tiptap/starter-kit": "^3.35.1",
     "chrono-node": "^2.8.3",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "date-fns": "^4.1.0",
     "geist": "^1.4.2",
     "lucide-react": "^0.513.0",
-    "markdown-it": "^14.1.0",
-    "next": "^15.5.9",
+    "markdown-it": "^15.0.3",
+    "next": "^15.5.29",
     "next-themes": "^0.4.6",
     "react": "^19.0.0",
     "react-day-picker": "^9.7.0",
     "react-dom": "^19.0.0",
     "react-markdown": "^10.1.0",
-    "react-scan": "^0.3.4",
     "sonner": "^2.0.7",
     "tailwind-merge": "^3.3.0",
     "tailwindcss-animate": "^1.0.7",
@@ -58,24 +59,33 @@
     "@tailwindcss/postcss": "^4",
     "@tailwindcss/typography": "^0.5.16",
     "@types/markdown-it": "^14.1.2",
-    "@types/node": "^20",
+    "@types/node": "^22.0.0",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "@types/turndown": "^5.0.5",
+    "esbuild": "0.25.5",
     "eslint": "^9",
-    "eslint-config-next": "15.3.3",
+    "eslint-config-next": "15.5.29",
     "fake-indexeddb": "^6.2.8",
     "jsdom": "26.1.0",
+    "postcss": "^8.5.34",
+    "react-scan": "^0.5.7",
     "tailwindcss": "^4",
     "tsx": "^4.19.2",
     "tw-animate-css": "^1.3.4",
     "typescript": "^5",
-    "vite": "6.4.1",
-    "vitest": "3.2.6",
-    "esbuild": "0.25.5",
-    "postcss": "^8.5.6"
+    "vite": "6.4.6",
+    "vitest": "5.1.2"
   },
   "engines": {
     "node": "22.x"
+  },
+  "overrides": {
+    "next": {
+      "postcss": "$postcss"
+    },
+    "@tailwindcss/typography": {
+      "postcss-selector-parser": "^6.1.5"
+    }
   }
 }

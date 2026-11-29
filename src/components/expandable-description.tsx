@@ -263,6 +263,11 @@ export function ExpandableDescription({
         heading: false,
         horizontalRule: false,
         codeBlock: false,
+        // Keep the existing explicit link configuration and v2 document behavior.
+        link: false,
+        listKeymap: false,
+        underline: false,
+        trailingNode: false,
       }),
       Link.configure({
         openOnClick: false,
@@ -575,7 +580,7 @@ export function ExpandableDescription({
     ) {
       // Convert markdown to HTML before setting content
       isApplyingExternalContentRef.current = true;
-      editor.commands.setContent(markdownToHtml(description), false);
+      editor.commands.setContent(markdownToHtml(description), { emitUpdate: false });
       isApplyingExternalContentRef.current = false;
       hasLocalEditsRef.current = false;
       // Update character count after setting content
@@ -609,7 +614,7 @@ export function ExpandableDescription({
       const currentContent = getMarkdownContent();
       if (editor && currentContent !== description) {
         isApplyingExternalContentRef.current = true;
-        editor.commands.setContent(markdownToHtml(description), false);
+        editor.commands.setContent(markdownToHtml(description), { emitUpdate: false });
         isApplyingExternalContentRef.current = false;
       }
       editStartDescriptionRef.current = description;
@@ -684,7 +689,7 @@ export function ExpandableDescription({
     setIsEditing(false);
     setCurrentCharCount(originalDescription.length);
     isApplyingExternalContentRef.current = true;
-    editor?.commands.setContent(markdownToHtml(originalDescription), false);
+    editor?.commands.setContent(markdownToHtml(originalDescription), { emitUpdate: false });
     isApplyingExternalContentRef.current = false;
     // setContent can synchronously run onUpdate while the previous editing
     // state is still visible, so close the recent-timers UI after the reset.
