@@ -4,26 +4,27 @@ struct PendantActivityView:View {
     let model:CollectorModel
     var body:some View {
         DeepCard {
-            VStack(alignment:.leading,spacing:18) {
+            VStack(alignment:.leading,spacing:16) {
                 AudioReceptionStatus(model:model)
+                Rectangle().fill(DeepTheme.line).frame(height:1)
                 if let activity=model.serverProgress?.activity {
                     HStack(alignment:.firstTextBaseline) {
                         VStack(alignment:.leading,spacing:5) {
                             Text(activity.processedSeconds==0 && activity.unmeasuredRecordings>0 ? "Measuring":AudioTime.text(activity.processedSeconds))
-                                .font(.system(size:34,weight:.semibold,design:.rounded)).monospacedDigit()
-                            Text("audio processed · all time").font(.caption).foregroundStyle(.secondary)
+                                .font(.largeTitle.weight(.bold)).monospacedDigit()
+                            Text("Audio processed · all time").font(.caption).foregroundStyle(DeepTheme.muted)
                         }
                         Spacer(minLength:8)
                         ServerProcessingIndicator(model:model)
                     }
                     ActivityHistory(activity:activity)
                     if activity.unmeasuredRecordings>0 {
-                        Text("Earlier audio is still being measured. This total includes confirmed durations.").font(.caption).foregroundStyle(.secondary)
+                        Text("Earlier audio is still being measured. This total includes confirmed durations.").font(.caption).foregroundStyle(DeepTheme.muted)
                     }
                 }else{
                     HStack(spacing:10) {
                         ProgressView().controlSize(.small)
-                        Text("Checking confirmed audio time…").font(.subheadline).foregroundStyle(.secondary)
+                        Text("Checking confirmed audio time…").font(.subheadline).foregroundStyle(DeepTheme.muted)
                     }
                 }
             }
@@ -36,14 +37,14 @@ private struct AudioReceptionStatus:View {
         SwiftUI.TimelineView(.periodic(from:.now,by:2)) { context in
             let receiving=model.enabled && model.isConnected && AudioTime.isReceiving(last:model.lastAudioReceived,now:context.date)
             HStack(spacing:9) {
-                Circle().fill(receiving ? Color.green:Color.secondary.opacity(0.3)).frame(width:8,height:8).accessibilityHidden(true)
+                Circle().fill(receiving ? DeepTheme.success:DeepTheme.muted.opacity(0.4)).frame(width:8,height:8).accessibilityHidden(true)
                 VStack(alignment:.leading,spacing:3) {
                     Text(receiving ? "Receiving audio":model.enabled ? (model.isConnected ? "Ready for audio":"Waiting for Pendant"):"Collection paused")
                         .font(.subheadline.weight(.medium))
                     if let last=model.lastAudioReceived {
                         HStack(spacing:3) {Text("Last audio saved");Text(last,style:.relative);Text("ago")}
-                            .font(.caption).foregroundStyle(.secondary)
-                    }else{Text("Lights up when new audio is saved.").font(.caption).foregroundStyle(.secondary)}
+                            .font(.caption).foregroundStyle(DeepTheme.muted)
+                    }else{Text("Lights up when new audio is saved.").font(.caption).foregroundStyle(DeepTheme.muted)}
                 }
                 Spacer(minLength:0)
             }
@@ -57,11 +58,11 @@ private struct ActivityHistory:View {
     var body:some View {
         VStack(alignment:.leading,spacing:10) {
             HStack {
-                Text("Past hour").font(.subheadline.weight(.medium))
+                Text("Past 60 minutes").font(.caption.weight(.medium)).foregroundStyle(DeepTheme.muted)
                 Spacer()
                 Text(AudioTime.text(activity.processedLastHourSeconds)).font(.subheadline).monospacedDigit()
             }
-            chart.frame(height:76)
+            chart.frame(height:96).padding(.vertical,8)
             Group {
                 if let selected {
                     HStack {
@@ -71,7 +72,7 @@ private struct ActivityHistory:View {
                     }.font(.caption).monospacedDigit()
                 }else{ActivityWindowFooter(sampledAt:ArchiveDate.parse(activity.sampledAt))}
             }.frame(height:18)
-            Text("Each bar shows audio finished in one minute. Retries count once.").font(.caption).foregroundStyle(.secondary)
+            Text("Each bar shows audio finished in one minute. Retries count once.").font(.caption).foregroundStyle(DeepTheme.muted)
         }
     }
     private var chart:some View {
@@ -80,9 +81,9 @@ private struct ActivityHistory:View {
             guard !buckets.isEmpty else{return}
             let peak=max(1,buckets.map(\.processedSeconds).max() ?? 0),step=size.width/Double(buckets.count)
             for (index,bucket) in buckets.enumerated() {
-                let height=bucket.processedSeconds>0 ? max(3,70*bucket.processedSeconds/peak):1
+                let height=bucket.processedSeconds>0 ? max(3,(size.height-8)*bucket.processedSeconds/peak):1
                 let rect=CGRect(x:Double(index)*step,y:size.height-height,width:max(1,step-2),height:height)
-                context.fill(Path(roundedRect:rect,cornerRadius:1.5),with:.color(bucket.id==selectedID ? .green:DeepTheme.ink.opacity(bucket.processedSeconds>0 ? 0.85:0.08)))
+                context.fill(Path(roundedRect:rect,cornerRadius:1.5),with:.color(bucket.id==selectedID ? DeepTheme.text:DeepTheme.accent.opacity(bucket.processedSeconds>0 ? 0.9:0.12)))
             }
         }
         .contentShape(Rectangle())
@@ -108,7 +109,7 @@ private struct ActivityHistory:View {
         }
         .overlay {
             if activity.buckets.allSatisfy({$0.processedSeconds==0}) {
-                Text("No audio finished in this hour").font(.caption).foregroundStyle(.secondary).allowsHitTesting(false)
+                Text("No audio finished in this hour").font(.caption).foregroundStyle(DeepTheme.muted).allowsHitTesting(false)
             }
         }
     }
@@ -128,9 +129,9 @@ private struct ActivityWindowFooter:View {
                 Text(stale ? "Saved hour":"60 min ago")
                 Spacer()
                 if stale,let sampledAt {
-                    Text("As of "+sampledAt.formatted(date:.omitted,time:.shortened)).foregroundStyle(.orange)
+                    Text("As of "+sampledAt.formatted(date:.omitted,time:.shortened)).foregroundStyle(DeepTheme.warning)
                 }else{Text("Now")}
-            }.font(.caption2).foregroundStyle(.secondary)
+            }.font(.caption2).foregroundStyle(DeepTheme.muted)
         }
     }
 }

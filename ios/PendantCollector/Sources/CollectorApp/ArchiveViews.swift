@@ -1,27 +1,6 @@
 import SwiftUI
 import UIKit
 
-enum DeepTheme {
-    static let background = Color(UIColor { $0.userInterfaceStyle == .dark
-        ? UIColor(red: 0.075, green: 0.09, blue: 0.11, alpha: 1)
-        : UIColor(red: 0.982, green: 0.979, blue: 0.967, alpha: 1) })
-    static let card = Color(UIColor { $0.userInterfaceStyle == .dark
-        ? UIColor(red: 0.13, green: 0.15, blue: 0.17, alpha: 1) : .white })
-    static let ink = Color(UIColor { $0.userInterfaceStyle == .dark
-        ? UIColor(red: 0.68, green: 0.82, blue: 0.90, alpha: 1)
-        : UIColor(red: 0.22, green: 0.29, blue: 0.33, alpha: 1) })
-    static let line = Color.primary.opacity(0.08)
-}
-
-struct DeepCard<Content: View>: View {
-    @ViewBuilder var content: Content
-    var body: some View {
-        content.padding(18).frame(maxWidth: .infinity, alignment: .leading)
-            .background(DeepTheme.card, in: RoundedRectangle(cornerRadius: 16))
-            .overlay(RoundedRectangle(cornerRadius: 16).stroke(DeepTheme.line, lineWidth: 1))
-    }
-}
-
 struct CollectorRoot: View {
     let model: CollectorModel
     @ObservedObject var session: CollectorSession
@@ -38,7 +17,11 @@ struct CollectorRoot: View {
                 }
             } else { SignInView(session: session) }
         }
-        .tint(DeepTheme.ink)
+        .tint(DeepTheme.accent)
+        .foregroundStyle(DeepTheme.text)
+        .preferredColorScheme(.dark)
+        .toolbarBackground(DeepTheme.background, for: .tabBar)
+        .toolbarColorScheme(.dark, for: .tabBar)
         .onOpenURL { url in Task { await session.receive(url); if session.signedIn && model.enabled { model.start() } } }
         .task { model.refreshConnection() }
         .onChange(of:model.needsAccessorySetup){_,needed in if needed {selection=1}}
@@ -55,33 +38,52 @@ struct SignInView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 28) {
-                    Image(systemName: "waveform").font(.system(size: 44, weight: .light)).foregroundStyle(DeepTheme.ink)
-                        .padding(.top, 60)
+                VStack(alignment: .leading, spacing: 24) {
+                    Image(systemName: "waveform")
+                        .font(.system(size: 32, weight: .medium))
+                        .foregroundStyle(DeepTheme.accent)
+                        .frame(width: 64, height: 64)
+                        .background(DeepTheme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 16))
+                        .padding(.top, 48)
                     VStack(alignment: .leading, spacing: 8) {
                         Text("DeepLog").font(.largeTitle.bold())
-                        Text("Sign in to your private transcript archive.").foregroundStyle(.secondary)
+                        Text("Your conversations, remembered.")
+                            .font(.title3).foregroundStyle(DeepTheme.muted)
                     }
                     DeepCard {
-                        VStack(alignment: .leading, spacing: 18) {
+                        VStack(alignment: .leading, spacing: 16) {
+                            Text("Sign in").font(.headline)
                             TextField("Email address", text: $session.email)
-                                .keyboardType(.emailAddress).textContentType(.emailAddress).autocorrectionDisabled().textInputAutocapitalization(.never)
-                            Divider()
+                                .keyboardType(.emailAddress).textContentType(.emailAddress)
+                                .autocorrectionDisabled().textInputAutocapitalization(.never)
+                                .padding(12)
+                                .background(DeepTheme.elevated.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+                                .accessibilityLabel("Email address")
                             DisclosureGroup("Server") {
                                 TextField("https://example.com", text: $session.server)
-                                    .keyboardType(.URL).textContentType(.URL).autocorrectionDisabled().textInputAutocapitalization(.never)
-                            }.font(.subheadline).foregroundStyle(.secondary)
+                                    .keyboardType(.URL).textContentType(.URL).autocorrectionDisabled()
+                                    .textInputAutocapitalization(.never).padding(.top, 12)
+                                    .accessibilityLabel("Server address")
+                            }.font(.subheadline).foregroundStyle(DeepTheme.muted)
                             Button {
                                 requesting = true
                                 Task { await session.signIn(); requesting = false }
                             } label: {
-                                HStack { if requesting { ProgressView() }; Text("Email me a sign-in link").frame(maxWidth: .infinity) }
-                            }.buttonStyle(.borderedProminent).disabled(requesting || session.email.isEmpty)
+                                HStack(spacing: 8) {
+                                    if requesting { ProgressView().tint(.white) }
+                                    Text("Email me a sign-in link")
+                                }.frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(DeepButtonStyle())
+                            .disabled(requesting || session.email.isEmpty)
                         }
                     }
-                    if !session.message.isEmpty { Text(session.message).font(.callout).foregroundStyle(.secondary) }
-                }.padding(24)
-            }.background(DeepTheme.background).navigationBarTitleDisplayMode(.inline)
+                    Text(session.message.isEmpty ? "A private archive, accessible only to your account." : session.message)
+                        .font(.footnote).foregroundStyle(DeepTheme.muted)
+                }.padding(24).frame(maxWidth: 520)
+                    .frame(maxWidth: .infinity)
+            }
+            .modifier(DeepNavigationStyle()).navigationBarTitleDisplayMode(.inline)
         }
     }
 }
@@ -90,13 +92,13 @@ struct CaptureIndicator: View {
     let model: CollectorModel
     var label: String {
         if model.needsAccessorySetup { return "Finish background setup" }
-        if !model.enabled { return "Sync paused" }
+        if !model.enabled { return "Collection paused" }
         if !model.isConnected { return "Reconnecting to Pendant" }
         return model.recordingState == 1 ? "Recording" : model.recordingState == 2 ? "Listening" : "Pendant connected"
     }
     var body: some View {
         HStack(spacing: 10) {
-            Circle().fill(model.enabled && model.isConnected ? Color.green : Color.orange).frame(width: 7, height: 7)
+            Circle().fill(model.enabled && model.isConnected ? DeepTheme.success : DeepTheme.warning).frame(width: 7, height: 7)
             Text(label).font(.caption.weight(.medium))
             Spacer()
             if let battery = model.battery {
@@ -104,8 +106,9 @@ struct CaptureIndicator: View {
                 Text("\(battery.percent)%").monospacedDigit()
             }
             Image(systemName: "chevron.right").font(.caption.weight(.semibold))
-        }.foregroundStyle(DeepTheme.ink).padding(.horizontal,13).padding(.vertical,11)
-            .background(DeepTheme.ink.opacity(0.055), in: RoundedRectangle(cornerRadius: 12))
+        }.foregroundStyle(DeepTheme.muted).padding(.horizontal,12).padding(.vertical,12)
+            .background(DeepTheme.accent.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DeepTheme.accent.opacity(0.2), lineWidth: 1))
     }
 }
 
@@ -118,11 +121,20 @@ struct TranscriptView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text(conversation.title).font(.title2.weight(.semibold))
-                    Text(conversation.start.formatted(date: .abbreviated, time: .shortened)).font(.subheadline).foregroundStyle(.secondary)
+                    Text(conversation.title).font(.title.weight(.bold))
+                    Text(conversation.start.formatted(date: .abbreviated, time: .shortened))
+                        .font(.subheadline).foregroundStyle(DeepTheme.muted)
+                    HStack(spacing: 12) {
+                        Label(conversation.isCapture ? "Pendant" : "Archive",
+                            systemImage: conversation.isCapture ? "waveform" : "text.alignleft")
+                        if conversation.end > conversation.start {
+                            Label(AudioTime.text(conversation.end.timeIntervalSince(conversation.start)), systemImage: "clock")
+                        }
+                    }.font(.caption).foregroundStyle(DeepTheme.accent).padding(.top, 4)
+                    Rectangle().fill(DeepTheme.line).frame(height: 1).padding(.top, 12)
                 }
                 if transcript.loading { ProgressView("Loading transcript").font(.caption) }
-                if !transcript.error.isEmpty { Text(transcript.error).font(.callout).foregroundStyle(.orange) }
+                if !transcript.error.isEmpty { Text(transcript.error).font(.callout).foregroundStyle(DeepTheme.warning) }
                 LazyVStack(alignment: .leading, spacing: 20) {
                     ForEach(transcript.parts) { part in
                         if let text = part.segment.content, !text.isEmpty {
@@ -130,7 +142,7 @@ struct TranscriptView: View {
                                 HStack(spacing: 8) {
                                     if let speaker = part.segment.speaker_name { Text(speaker).fontWeight(.medium) }
                                     if let at = ArchiveTime.date(part.segment.start_time) { Text(at, style: .time).monospacedDigit() }
-                                }.font(.caption).foregroundStyle(.secondary)
+                                }.font(.caption).foregroundStyle(DeepTheme.muted)
                                 Text(text).font(part.segment.type.hasPrefix("heading") ? .headline : .body)
                                     .lineSpacing(6).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                             }
@@ -143,7 +155,7 @@ struct TranscriptView: View {
                 }
             }.padding(24)
         }
-        .background(DeepTheme.background).navigationTitle("Transcript").navigationBarTitleDisplayMode(.inline)
+        .modifier(DeepNavigationStyle()).navigationTitle("Transcript").navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button {

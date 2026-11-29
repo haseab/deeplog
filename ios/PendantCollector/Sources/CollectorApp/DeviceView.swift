@@ -12,42 +12,23 @@ struct PendantDeviceView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    DeepCard {
-                        HStack(spacing: 20) {
-                            ZStack {
-                                Circle().stroke(DeepTheme.ink.opacity(0.08), lineWidth: 6)
-                                Circle().trim(from: 0, to: Double(model.battery?.percent ?? 0) / 100)
-                                    .stroke(DeepTheme.ink, style: StrokeStyle(lineWidth: 6, lineCap: .round))
-                                    .rotationEffect(.degrees(-90))
-                                Image(systemName: model.battery?.charging == true ? "bolt.fill" : "waveform")
-                                    .font(.system(size: 26, weight: .light)).foregroundStyle(DeepTheme.ink)
-                            }.frame(width: 72, height: 72)
-                            VStack(alignment: .leading, spacing: 7) {
-                                Text("Your Pendant").font(.title3.weight(.semibold))
-                                Text(model.battery.map { "\($0.percent)% battery" } ?? "Battery not yet reported")
-                                    .font(.subheadline).monospacedDigit()
-                                Text(model.isConnected ? "Connected" : "Waiting to connect")
-                                    .font(.caption).foregroundStyle(model.isConnected ? .green : .secondary)
-                            }
-                            Spacer(minLength: 0)
-                        }
-                    }
+                VStack(alignment: .leading, spacing: 16) {
+                    PendantIdentityView(model: model)
                     PendantActivityView(model:model)
                     if model.needsAccessorySetup {
                         DeepCard {
                             VStack(alignment: .leading, spacing: 14) {
                                 Label("Background recovery", systemImage: "arrow.triangle.2.circlepath").font(.headline)
                                 Text("Authorize your existing Pendant so iOS can restore its connection in more situations. Your pairing and stored recordings are kept.")
-                                    .font(.subheadline).foregroundStyle(.secondary)
-                                Button("Enable background recovery") { model.setupAccessory() }.buttonStyle(.borderedProminent)
+                                    .font(.subheadline).foregroundStyle(DeepTheme.muted)
+                                Button("Enable background recovery") { model.setupAccessory() }.buttonStyle(DeepButtonStyle())
                             }
                         }
                     }
                     DeepCard {
                         VStack(alignment: .leading, spacing: 16) {
-                            Text("Recording & sync").font(.headline)
-                            Text(model.status).font(.subheadline).foregroundStyle(.secondary)
+                            DeepSectionTitle(title: "Recording & sync", icon: "arrow.triangle.2.circlepath")
+                            Text(model.status).font(.subheadline).foregroundStyle(DeepTheme.muted)
                             SwiftUI.TimelineView(.periodic(from:.now,by:3)){context in
                                 let uploads=BackgroundUploads.shared
                                 VStack(alignment:.leading,spacing:14) {
@@ -60,53 +41,54 @@ struct PendantDeviceView: View {
                                     pipeline("3",title:"Audio to process",value:processingLabel,
                                         active:model.isServerWorking(at:context.date))
                                     Text("Times show audio remaining, not a transfer countdown.")
-                                        .font(.caption).foregroundStyle(.secondary)
+                                        .font(.caption).foregroundStyle(DeepTheme.muted)
                                     if !model.enabled {
                                         Text("Collection is paused. Saved audio still uploads and processes.")
-                                            .font(.caption).foregroundStyle(.secondary)
+                                            .font(.caption).foregroundStyle(DeepTheme.muted)
                                     }
                                     if let problem=uploads.lastProblem {
-                                        Text(problem).font(.caption).foregroundStyle(.orange)
+                                        Text(problem).font(.caption).foregroundStyle(DeepTheme.warning)
                                     }else if model.localAudioWaiting && !uploads.isActivelySending(at:context.date) {
                                         Text(model.pendingUploads==0 ? "Preparing audio for upload.":"Uploads queued. Attempting transfer.")
-                                            .font(.caption).foregroundStyle(.secondary)
+                                            .font(.caption).foregroundStyle(DeepTheme.muted)
                                     }
                                     if let retry=uploads.nextRetryAt,retry>context.date {
                                         HStack(spacing:3){Text("Automatic retry in");Text(retry,style:.relative)}
-                                            .font(.caption).foregroundStyle(.secondary)
+                                            .font(.caption).foregroundStyle(DeepTheme.muted)
                                     }
                                     if let retry=model.collectionRetryAt,retry>context.date {
                                         HStack(spacing:3){Text("Pendant transfer retries in");Text(retry,style:.relative)}
-                                            .font(.caption).foregroundStyle(.orange)
+                                            .font(.caption).foregroundStyle(DeepTheme.warning)
                                     }
                                     if model.serverContact.map({context.date.timeIntervalSince($0)>45}) ?? true {
-                                        Text("Checking the latest server status…").font(.caption).foregroundStyle(.secondary)
+                                        Text("Checking the latest server status…").font(.caption).foregroundStyle(DeepTheme.muted)
                                     }
                                 }
                             }
                             if let cloud=model.serverProgress,cloud.pending>0,cloud.workerAvailable==false {
                                 Label("Recordings are saved. The server processor is not responding yet.",systemImage:"exclamationmark.circle")
-                                    .font(.caption).foregroundStyle(.orange)
+                                    .font(.caption).foregroundStyle(DeepTheme.warning)
                             }
                             if model.networkName == "Offline" {
                                 Label("Offline. Saved recordings will upload when a connection returns.", systemImage: "wifi.slash")
-                                    .font(.caption).foregroundStyle(.secondary)
+                                    .font(.caption).foregroundStyle(DeepTheme.muted)
                             }
-                            HStack {
-                                Button(model.enabled ? "Pause collection" : "Resume collection") {
-                                    if model.enabled { model.pause() } else { model.start() }
-                                }.buttonStyle(.borderedProminent)
-                                Button("Sync now") { model.refresh(); model.retryUploads() }.buttonStyle(.bordered)
+                            ViewThatFits(in: .horizontal) {
+                                HStack {
+                                    collectionButton
+                                    syncButton
+                                }.fixedSize(horizontal: true, vertical: false)
+                                VStack(alignment: .leading, spacing: 8) { collectionButton; syncButton }
                             }
                         }
                     }
                     DeepCard {
                         VStack(alignment: .leading, spacing: 14) {
-                            Text("Connection").font(.headline)
+                            DeepSectionTitle(title: "Connection", icon: "antenna.radiowaves.left.and.right")
                             row("Network", value: model.networkName)
                             Toggle("Use mobile data", isOn: $cellular).font(.subheadline)
                             Text(cellular ? "Recordings can upload over Wi-Fi or mobile data." : "Uploads wait for an unmetered Wi-Fi connection.")
-                                .font(.caption).foregroundStyle(.secondary)
+                                .font(.caption).foregroundStyle(DeepTheme.muted)
                             Divider()
                             row("Background recovery", value: model.backgroundRecoveryEnabled ? "Enabled" : "Setup required")
                             row("Background refresh", value: UIApplication.shared.backgroundRefreshStatus == .available ? "Available" : "Restricted by iOS")
@@ -124,7 +106,7 @@ struct PendantDeviceView: View {
                                 if cloud.failed > 0 { Text("\(cloud.failed) processing jobs need recovery. Their source recordings are retained.").font(.subheadline) }
                                 if cloud.needsReview > 0 {
                                     Text("\(cloud.needsReview) recordings returned no recognized speech. You can recheck them without losing their original results.")
-                                        .font(.subheadline).foregroundStyle(.secondary)
+                                        .font(.subheadline).foregroundStyle(DeepTheme.muted)
                                     Button(reviewing ? "Queuing recheck…" : "Recheck missed speech") {
                                         reviewing = true
                                         Task {
@@ -136,36 +118,50 @@ struct PendantDeviceView: View {
                                             } catch { reviewMessage = "Could not queue the recheck. Please try again." }
                                             reviewing = false
                                         }
-                                    }.buttonStyle(.bordered).disabled(reviewing)
+                                    }.buttonStyle(DeepButtonStyle(.secondary)).disabled(reviewing)
                                 }
-                                if !reviewMessage.isEmpty { Text(reviewMessage).font(.caption).foregroundStyle(.secondary) }
+                                if !reviewMessage.isEmpty { Text(reviewMessage).font(.caption).foregroundStyle(DeepTheme.muted) }
                             }
                         }
                     }
                     if !model.issue.isEmpty {
-                        Label(model.issue, systemImage: "exclamationmark.circle").font(.callout).foregroundStyle(.orange)
+                        Label(model.issue, systemImage: "exclamationmark.circle").font(.callout).foregroundStyle(DeepTheme.warning)
                     }
                     if model.priorGap {
                         Text("An earlier gap is recorded in your archive. New recordings continue to sync.")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.caption).foregroundStyle(DeepTheme.muted)
                     }
-                    Text("Original recordings stay on the Pendant until the transcript is saved on the server. The server keeps a recovery copy.")
-                        .font(.caption).foregroundStyle(.secondary).padding(.horizontal,4)
-                    Text("Away from your phone, the Pendant records offline. When it reconnects, syncing resumes automatically. iOS schedules background work; Bluetooth must remain on.")
-                        .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 4)
+                    DeepCard {
+                        DisclosureGroup("How syncing works") {
+                            VStack(alignment: .leading, spacing: 12) {
+                                Text("Original recordings stay on the Pendant until the transcript is saved on the server. The server keeps a recovery copy.")
+                                Text("Away from your phone, the Pendant records offline. When it reconnects, syncing resumes automatically. iOS schedules background work; Bluetooth must remain on.")
+                            }.font(.caption).foregroundStyle(DeepTheme.muted).padding(.top, 12)
+                        }.font(.subheadline.weight(.medium))
+                    }
                     if let url = try? session.base().appendingPathComponent("pendant") {
-                        Link(destination: url) { Label("Open web archive", systemImage: "arrow.up.right.square") }
-                            .font(.subheadline).padding(.vertical, 4)
+                        Link(destination: url) {
+                            Label("Open web archive", systemImage: "arrow.up.right.square").frame(maxWidth: .infinity)
+                        }.buttonStyle(DeepButtonStyle(.secondary))
                     }
-                }.padding(20)
+                }.padding(16)
             }
-            .background(DeepTheme.background).navigationTitle("Pendant")
+            .modifier(DeepNavigationStyle()).navigationTitle("Pendant").navigationBarTitleDisplayMode(.inline)
             .refreshable { model.refresh(); await model.sync() }
             .alert("Finish background recovery",isPresented:$state.setupNeedsRelaunch) {
                 Button("OK",role:.cancel){}
             } message:{Text("Close Pendant from the app switcher, then reopen it and tap Enable background recovery. Your recordings and pairing stay intact.")}
             .onChange(of: cellular) { _, _ in model.cellularPolicyChanged() }
         }
+    }
+    private var collectionButton: some View {
+        Button(model.enabled ? "Pause collection" : "Resume collection") {
+            if model.enabled { model.pause() } else { model.start() }
+        }.buttonStyle(DeepButtonStyle())
+    }
+    private var syncButton: some View {
+        Button("Sync now") { model.refresh(); model.retryUploads() }
+            .buttonStyle(DeepButtonStyle(.secondary))
     }
     private func transferLabel(at now:Date)->String {
         if !model.enabled {return "Paused"}
@@ -191,22 +187,55 @@ struct PendantDeviceView: View {
             Group {
                 if active {ProgressView().controlSize(.mini)}
                 else{Text(number).font(.caption2)}
-            }.frame(width:20,height:20).background(DeepTheme.ink.opacity(0.06),in:Circle())
-            Text(title).foregroundStyle(.secondary)
+            }.frame(width:20,height:20).background(DeepTheme.elevated,in:RoundedRectangle(cornerRadius:5))
+            Text(title).foregroundStyle(DeepTheme.muted)
             Spacer(minLength:8)
             Text(value).monospacedDigit().multilineTextAlignment(.trailing)
         }.font(.subheadline)
     }
     private func row(_ title: String, value: String) -> some View {
         HStack(alignment: .firstTextBaseline) {
-            Text(title).foregroundStyle(.secondary); Spacer(); Text(value).multilineTextAlignment(.trailing).monospacedDigit()
+            Text(title).foregroundStyle(DeepTheme.muted); Spacer(); Text(value).multilineTextAlignment(.trailing).monospacedDigit()
         }.font(.subheadline)
     }
     private func datedRow(_ title: String, at: Date) -> some View {
         HStack {
-            Text(title).foregroundStyle(.secondary)
+            Text(title).foregroundStyle(DeepTheme.muted)
             Spacer()
             Text(at, style: .relative).monospacedDigit().accessibilityLabel(at.formatted())
         }.font(.caption)
+    }
+}
+
+private struct PendantIdentityView: View {
+    let model: CollectorModel
+    var body: some View {
+        DeepCard {
+            HStack(spacing: 16) {
+                Image(systemName: "waveform")
+                    .font(.system(size: 24, weight: .medium))
+                    .foregroundStyle(DeepTheme.accent)
+                    .frame(width: 56, height: 56)
+                    .background(DeepTheme.accent.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Your Pendant").font(.headline)
+                    HStack(spacing: 6) {
+                        Circle().fill(model.isConnected ? DeepTheme.success : DeepTheme.warning)
+                            .frame(width: 6, height: 6).accessibilityHidden(true)
+                        Text(model.isConnected ? "Connected" : "Waiting to connect")
+                            .font(.caption).foregroundStyle(DeepTheme.muted)
+                    }
+                }
+                Spacer(minLength: 4)
+                if let battery = model.battery {
+                    VStack(alignment: .trailing, spacing: 6) {
+                        Text("\(battery.percent)%").font(.title3.weight(.semibold)).monospacedDigit()
+                        Label(battery.charging ? "Charging" : "Battery",
+                            systemImage: battery.charging ? "bolt.fill" : "battery.75percent")
+                            .font(.caption2).foregroundStyle(DeepTheme.muted)
+                    }
+                }
+            }
+        }
     }
 }

@@ -37,13 +37,13 @@ struct ArchiveTimelineScreen:View {
                     }.listRowSeparator(.hidden).listRowBackground(Color.clear).padding(.top,35)
                 }else{
                     ForEach(Array(archive.conversations.enumerated()),id:\.element.id){index,conversation in
-                        NavigationLink(value:conversation.id) {
+                        Button { path.append(conversation.id) } label: {
                             ConversationTimelineRow(conversation:conversation,last:index==archive.conversations.count-1)
-                        }
+                        }.accessibilityAddTraits(.isLink)
                         .buttonStyle(.plain)
                         .listRowSeparator(.hidden)
                         .listRowBackground(Color.clear)
-                        .listRowInsets(EdgeInsets(top:0,leading:20,bottom:0,trailing:16))
+                        .listRowInsets(EdgeInsets(top:0,leading:16,bottom:0,trailing:16))
                     }
                 }
                 if let cursor=archive.nextCursor {
@@ -56,22 +56,22 @@ struct ArchiveTimelineScreen:View {
                         .task(id:cursor){guard refreshKey.active else{return};await archive.load(session,append:true)}
                 }
                 if !archive.error.isEmpty {
-                    Label(archive.error,systemImage:"wifi.slash").font(.caption).foregroundStyle(.secondary)
+                    Label(archive.error,systemImage:"wifi.slash").font(.caption).foregroundStyle(DeepTheme.muted)
                         .listRowSeparator(.hidden).listRowBackground(Color.clear)
                 }
                 if let at=archive.cachedAt,!archive.conversations.isEmpty {
                     Text("Updated "+at.formatted(date:.omitted,time:.shortened))
-                        .font(.caption2).foregroundStyle(.tertiary).frame(maxWidth:.infinity).padding(.vertical,8)
+                        .font(.caption2).foregroundStyle(DeepTheme.subtle).frame(maxWidth:.infinity).padding(.vertical,8)
                         .listRowSeparator(.hidden).listRowBackground(Color.clear)
                 }
             }
             .listStyle(.plain).scrollContentBackground(.hidden)
-            .background(DeepTheme.background)
+            .modifier(DeepNavigationStyle())
             .safeAreaInset(edge:.top,spacing:0) {
                 VStack(spacing:14) {
                     TimelineDayHeader(day:$archive.day,count:archive.conversations.count,loading:archive.loading)
                     Button{selection=1}label:{CaptureIndicator(model:model)}.buttonStyle(.plain)
-                }.padding(.horizontal,20).padding(.top,8).padding(.bottom,18)
+                }.padding(.horizontal,16).padding(.top,8).padding(.bottom,16)
                     .background(DeepTheme.background)
                     .overlay(alignment:.bottom){Rectangle().fill(DeepTheme.line).frame(height:1)}
             }
@@ -104,29 +104,32 @@ private struct TimelineDayHeader:View {
     let loading:Bool
     @State private var showingCalendar=false
     var body:some View {
-        HStack(spacing:16) {
-            Button{move(-1)}label:{Image(systemName:"chevron.left").font(.system(size:14,weight:.semibold)).frame(width:36,height:42)}
-                .accessibilityLabel("Previous day")
+        HStack(spacing:12) {
             Button{showingCalendar=true}label:{
-                VStack(spacing:4) {
-                    HStack(spacing:7) {
+                VStack(alignment:.leading,spacing:6) {
+                    HStack(spacing:8) {
                         Text(Calendar.current.isDateInToday(day) ? "Today":day.formatted(.dateTime.weekday(.wide)))
-                            .font(.system(size:23,weight:.semibold))
-                        Image(systemName:"chevron.down").font(.caption2.weight(.semibold))
-                    }.foregroundStyle(.primary)
+                            .font(.title.weight(.bold))
+                        Image(systemName:"chevron.down").font(.caption.weight(.semibold)).foregroundStyle(DeepTheme.muted)
+                    }.foregroundStyle(DeepTheme.text)
                     Text(day.formatted(.dateTime.month(.abbreviated).day())+" · "+(loading && count==0 ? "Loading":count==1 ? "1 conversation":"\(count) conversations"))
-                        .font(.caption).foregroundStyle(.secondary)
-                }.frame(maxWidth:.infinity)
+                        .font(.caption).foregroundStyle(DeepTheme.muted)
+                }.frame(maxWidth:.infinity,alignment:.leading).frame(minHeight:56)
             }.buttonStyle(.plain).accessibilityLabel("Choose recording date")
-            Button{move(1)}label:{Image(systemName:"chevron.right").font(.system(size:14,weight:.semibold)).frame(width:36,height:42)}
+            Button{move(-1)}label:{Image(systemName:"chevron.left").font(.caption.weight(.semibold))}
+                .buttonStyle(DeepIconButtonStyle()).accessibilityLabel("Previous day")
+            Button{move(1)}label:{Image(systemName:"chevron.right").font(.caption.weight(.semibold))}
+                .buttonStyle(DeepIconButtonStyle())
                 .disabled(Calendar.current.isDateInToday(day)).accessibilityLabel("Next day")
+                .opacity(Calendar.current.isDateInToday(day) ? 0.3:1)
         }
         .sheet(isPresented:$showingCalendar) {
             NavigationStack {
                 DatePicker("Recording date",selection:$day,in:...Date(),displayedComponents:.date)
                     .datePickerStyle(.graphical).padding()
                     .toolbar{ToolbarItem(placement:.confirmationAction){Button("Done"){showingCalendar=false}}}
-            }.presentationDetents([.medium])
+                    .modifier(DeepNavigationStyle())
+            }.presentationDetents([.medium]).presentationBackground(DeepTheme.background)
         }
     }
     private func move(_ value:Int){if let next=Calendar.current.date(byAdding:.day,value:value,to:day){day=next}}
@@ -136,30 +139,45 @@ private struct ConversationTimelineRow:View {
     let last:Bool
     @ScaledMetric(relativeTo:.caption) private var railWidth:CGFloat=59
     var body:some View {
-        HStack(alignment:.top,spacing:15) {
+        HStack(alignment:.top,spacing:10) {
             VStack(alignment:.trailing,spacing:6) {
-                Text(conversation.start,format:.dateTime.hour().minute()).font(.system(.caption,design:.monospaced).weight(.medium))
+                Text(conversation.start,format:.dateTime.hour().minute())
+                    .font(.caption.weight(.medium)).monospacedDigit()
                     .fixedSize(horizontal:true,vertical:false)
                 if conversation.end>conversation.start {
-                    Text(AudioTime.text(conversation.end.timeIntervalSince(conversation.start))).font(.caption2).foregroundStyle(.tertiary)
+                    Text(AudioTime.text(conversation.end.timeIntervalSince(conversation.start)))
+                        .font(.caption2).foregroundStyle(DeepTheme.subtle)
                 }
-            }.foregroundStyle(.secondary).frame(width:railWidth,alignment:.trailing).padding(.top,23)
+            }.foregroundStyle(DeepTheme.muted).frame(width:railWidth,alignment:.trailing).padding(.top,24)
             VStack(spacing:0) {
-                Circle().fill(DeepTheme.ink.opacity(0.5)).frame(width:7,height:7).padding(.top,27)
-                if !last {Rectangle().fill(DeepTheme.ink.opacity(0.12)).frame(width:1).frame(maxHeight:.infinity).padding(.top,7)}
-            }.frame(width:7).accessibilityHidden(true)
-            VStack(alignment:.leading,spacing:9) {
-                Text(conversation.title).font(.headline).foregroundStyle(.primary).lineLimit(2)
-                    .frame(maxWidth:.infinity,alignment:.leading)
-                if !conversation.preview.isEmpty {
-                    Text(conversation.preview).font(.subheadline).lineSpacing(3).foregroundStyle(.secondary).lineLimit(3)
+                Circle().fill(DeepTheme.accent).frame(width:6,height:6).padding(.top,28)
+                if !last {
+                    Rectangle().fill(DeepTheme.line).frame(width:1)
+                        .frame(maxHeight:.infinity).padding(.top,6)
                 }
-                HStack(spacing:7) {
-                    Image(systemName:conversation.isCapture ? "waveform":"text.alignleft").font(.system(size:10))
-                    Text(conversation.isCapture ? "Pendant":"Archive").font(.caption2)
-                    if conversation.isStarred {Image(systemName:"star.fill").foregroundStyle(.orange).font(.caption2)}
-                }.foregroundStyle(.tertiary)
-            }.padding(.vertical,22)
+            }.frame(width:6).accessibilityHidden(true)
+            VStack(alignment:.leading,spacing:10) {
+                HStack(alignment:.firstTextBaseline,spacing:8) {
+                    Text(conversation.title).font(.headline).foregroundStyle(DeepTheme.text).lineLimit(2)
+                        .frame(maxWidth:.infinity,alignment:.leading)
+                    Image(systemName:"chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(DeepTheme.subtle)
+                }
+                if !conversation.preview.isEmpty {
+                    Text(conversation.preview).font(.subheadline).lineSpacing(3)
+                        .foregroundStyle(DeepTheme.muted).lineLimit(3)
+                }
+                HStack(spacing:6) {
+                    Image(systemName:conversation.isCapture ? "waveform":"text.alignleft").font(.caption2)
+                    Text(conversation.isCapture ? "Pendant":"Archive").font(.caption2.weight(.medium))
+                    if conversation.isStarred {
+                        Image(systemName:"star.fill").foregroundStyle(DeepTheme.warning).font(.caption2)
+                    }
+                }.foregroundStyle(DeepTheme.accent)
+            }
+            .padding(14).frame(maxWidth:.infinity,alignment:.leading)
+            .background(DeepTheme.card,in:RoundedRectangle(cornerRadius:DeepTheme.radius,style:.continuous))
+            .overlay(RoundedRectangle(cornerRadius:DeepTheme.radius,style:.continuous).strokeBorder(DeepTheme.line,lineWidth:1))
+            .padding(.vertical,8)
         }
         .accessibilityElement(children:.combine)
     }
