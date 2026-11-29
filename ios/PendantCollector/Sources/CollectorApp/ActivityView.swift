@@ -14,7 +14,7 @@ struct PendantActivityView:View {
                             Text("audio processed · all time").font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer(minLength:8)
-                        if (model.serverProgress?.processing ?? 0)>0 {ProgressView().controlSize(.small).accessibilityLabel("Transcribing")}
+                        ServerProcessingIndicator(model:model)
                     }
                     ActivityHistory(activity:activity)
                     if activity.unmeasuredRecordings>0 {
@@ -38,7 +38,7 @@ private struct AudioReceptionStatus:View {
             HStack(spacing:9) {
                 Circle().fill(receiving ? Color.green:Color.secondary.opacity(0.3)).frame(width:8,height:8).accessibilityHidden(true)
                 VStack(alignment:.leading,spacing:3) {
-                    Text(receiving ? "Receiving audio":model.enabled ? (model.isConnected ? "Ready for audio":"Waiting for Pendant"):"Syncing paused")
+                    Text(receiving ? "Receiving audio":model.enabled ? (model.isConnected ? "Ready for audio":"Waiting for Pendant"):"Collection paused")
                         .font(.subheadline.weight(.medium))
                     if let last=model.lastAudioReceived {
                         HStack(spacing:3) {Text("Last audio saved");Text(last,style:.relative);Text("ago")}
@@ -131,6 +131,15 @@ private struct ActivityWindowFooter:View {
                     Text("As of "+sampledAt.formatted(date:.omitted,time:.shortened)).foregroundStyle(.orange)
                 }else{Text("Now")}
             }.font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct ServerProcessingIndicator:View {
+    let model:CollectorModel
+    var body:some View {
+        SwiftUI.TimelineView(.periodic(from:.now,by:5)){context in
+            if model.isServerWorking(at:context.date){ProgressView().controlSize(.small).accessibilityLabel("Server is transcribing")}
         }
     }
 }

@@ -48,15 +48,41 @@ struct PendantDeviceView: View {
                         VStack(alignment: .leading, spacing: 16) {
                             Text("Recording & sync").font(.headline)
                             Text(model.status).font(.subheadline).foregroundStyle(.secondary)
-                            VStack(spacing:14) {
-                                pipeline("1",title:"From Pendant",value:transferLabel,
-                                    active:model.isConnected && (model.progress.pagesToDownload ?? 0)>0)
-                                Divider()
-                                pipeline("2",title:"Waiting to upload",value:uploadLabel,
-                                    active:model.localAudioWaiting && model.networkName != "Offline")
-                                Divider()
-                                pipeline("3",title:"Waiting to process",value:processingLabel,
-                                    active:(model.serverProgress?.processing ?? 0)>0)
+                            SwiftUI.TimelineView(.periodic(from:.now,by:3)){context in
+                                let uploads=BackgroundUploads.shared
+                                VStack(alignment:.leading,spacing:14) {
+                                    pipeline("1",title:"From Pendant",value:transferLabel(at:context.date),
+                                        active:model.isDeviceTransferActive(at:context.date))
+                                    Divider()
+                                    pipeline("2",title:"Audio to upload",value:uploadLabel,
+                                        active:uploads.isActivelySending(at:context.date))
+                                    Divider()
+                                    pipeline("3",title:"Audio to process",value:processingLabel,
+                                        active:model.isServerWorking(at:context.date))
+                                    Text("Times show audio remaining, not a transfer countdown.")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                    if !model.enabled {
+                                        Text("Collection is paused. Saved audio still uploads and processes.")
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    if let problem=uploads.lastProblem {
+                                        Text(problem).font(.caption).foregroundStyle(.orange)
+                                    }else if model.localAudioWaiting && !uploads.isActivelySending(at:context.date) {
+                                        Text(model.pendingUploads==0 ? "Preparing audio for upload.":"Uploads queued. Attempting transfer.")
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    if let retry=uploads.nextRetryAt,retry>context.date {
+                                        HStack(spacing:3){Text("Automatic retry in");Text(retry,style:.relative)}
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    if let retry=model.collectionRetryAt,retry>context.date {
+                                        HStack(spacing:3){Text("Pendant transfer retries in");Text(retry,style:.relative)}
+                                            .font(.caption).foregroundStyle(.orange)
+                                    }
+                                    if model.serverContact.map({context.date.timeIntervalSince($0)>45}) ?? true {
+                                        Text("Checking the latest server status…").font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
                             }
                             if let cloud=model.serverProgress,cloud.pending>0,cloud.workerAvailable==false {
                                 Label("Recordings are saved. The server processor is not responding yet.",systemImage:"exclamationmark.circle")
@@ -67,7 +93,7 @@ struct PendantDeviceView: View {
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             HStack {
-                                Button(model.enabled ? "Pause syncing" : "Start syncing") {
+                                Button(model.enabled ? "Pause collection" : "Resume collection") {
                                     if model.enabled { model.pause() } else { model.start() }
                                 }.buttonStyle(.borderedProminent)
                                 Button("Sync now") { model.refresh(); model.retryUploads() }.buttonStyle(.bordered)
@@ -141,21 +167,24 @@ struct PendantDeviceView: View {
             .onChange(of: cellular) { _, _ in model.cellularPolicyChanged() }
         }
     }
-    private var transferLabel:String {
+    private func transferLabel(at now:Date)->String {
+        if !model.enabled {return "Paused"}
+        if let retry=model.collectionRetryAt,retry>now{return "Retrying"}
         guard let remaining=model.progress.pagesToDownload else{return "Checking"}
         if remaining==0 {return "Up to date"}
-        return model.isConnected ? "Transferring":"Waiting for connection"
+        if !model.isConnected {return "Waiting for Bluetooth"}
+        return model.isDeviceTransferActive(at:now) ? "Transferring":"Waiting for Pendant"
     }
     private var uploadLabel:String {
         guard model.pendingAudioKnown else{return "Checking"}
         guard model.localAudioWaiting else{return "Up to date"}
         guard let seconds=model.pendingAudioSeconds else{return "Measuring"}
-        return seconds>0 ? AudioTime.text(seconds):"Syncing"
+        return seconds>0 ? AudioTime.text(seconds)+" audio":"Preparing"
     }
     private var processingLabel:String {
         guard let cloud=model.serverProgress else{return "Checking"}
         if cloud.pending==0 {return "Up to date"}
-        return cloud.pendingSeconds.map(AudioTime.text) ?? "Measuring"
+        return cloud.pendingSeconds.map{AudioTime.text($0)+" audio"} ?? "Measuring"
     }
     private func pipeline(_ number:String,title:String,value:String,active:Bool)->some View {
         HStack(spacing:10) {

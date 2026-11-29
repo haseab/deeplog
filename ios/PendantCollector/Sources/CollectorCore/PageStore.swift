@@ -106,7 +106,7 @@ public actor PageStore {
         struct Observation:Encodable {let observedAt:String;let storage:Wire.Storage}
         try save(Observation(observedAt:ISO8601DateFormatter().string(from:Date()),storage:storage),to:root.appendingPathComponent("device-state.json"))
     }
-    public func observeConnection(radio:String,authorization:String,collecting:Bool,connected:Bool,lastContact:Date?,backgroundRecovery:Bool=false,setupNeeded:Bool=false,audioReceivedAt:Date?=nil) throws {
+    public func observeConnection(radio:String,authorization:String,collecting:Bool,connected:Bool,lastContact:Date?,backgroundRecovery:Bool=false,setupNeeded:Bool=false,audioReceivedAt:Date?=nil,diagnostics:CollectionDiagnostics?=nil) throws {
         struct Observation:Encodable {
             let observedAt:String
             let radio:String
@@ -117,11 +117,12 @@ public actor PageStore {
             let lastAudioReceived:String?
             let backgroundRecoveryEnabled:Bool
             let accessorySetupNeeded:Bool
+            let diagnostics:CollectionDiagnostics?
         }
         let formatter=ISO8601DateFormatter()
         try save(Observation(observedAt:formatter.string(from:Date()),radio:radio,authorization:authorization,
             collecting:collecting,connected:connected,lastDeviceContact:lastContact.map{formatter.string(from:$0)},lastAudioReceived:audioReceivedAt.map{formatter.string(from:$0)},
-            backgroundRecoveryEnabled:backgroundRecovery,accessorySetupNeeded:setupNeeded),
+            backgroundRecoveryEnabled:backgroundRecovery,accessorySetupNeeded:setupNeeded,diagnostics:diagnostics),
             to:root.appendingPathComponent("connection-state.json"))
     }
     public func observeUpload(cellular:Bool?,httpStatus:Int?,stored:Bool,transport:String?=nil,inBackground:Bool?=nil,chunkID:String?=nil) throws {
@@ -214,7 +215,13 @@ public actor PageStore {
         guard index>=state.first else {throw CustodyError.conflictingPage}
         let file=directory(pendant,stream).appendingPathComponent(String(index)+".bin")
         if FileManager.default.fileExists(atPath:file.path) {
-            guard try Data(contentsOf:file)==payload else {throw CustodyError.conflictingPage}
+            let previous=try Data(contentsOf:file)
+            guard previous==payload || Wire.sameStoragePage(previous,payload) else {
+                var diagnostic=Wire.pageComparison(previous,payload)
+                diagnostic["pageIndex"]=String(index)
+                try? save(diagnostic,to:root.appendingPathComponent("page-conflict.json"))
+                throw CustodyError.conflictingPage
+            }
             return false
         }
         try durable(payload,to:file)
@@ -281,10 +288,30 @@ public actor PageStore {
         let file=root.appendingPathComponent("activity-status.json")
         return FileManager.default.fileExists(atPath:file.path) ? try Data(contentsOf:file):nil
     }
+    private func hasDurableRecoveryCopy(_ bytes:Data,index:UInt64,source:CollectorStream,destinations:[CollectorStream])->Bool {
+        for destination in destinations where destination.pendant==source.pendant && index>=destination.first {
+            if destination.chunks.contains(where:{$0.first<=index && $0.last>=index && $0.uploaded}) {return true}
+            let raw=directory(destination.pendant,destination.id).appendingPathComponent(String(index)+".bin")
+            if let copy=try? Data(contentsOf:raw),copy==bytes {return true}
+            for chunk in destination.chunks where chunk.first<=index && chunk.last>=index {
+                if let data=try? Data(contentsOf:chunk.file),
+                   let bundle=try? JSONDecoder().decode(UploadBundle.self,from:data) {
+                    let offset=Int(index-chunk.first)
+                    if bundle.pages.indices.contains(offset),let copy=Data(base64Encoded:bundle.pages[offset]),copy==bytes {return true}
+                }
+            }
+        }
+        return false
+    }
     /// Includes newly saved audio before bundle creation, excludes every uploaded range.
     public func pendingAudio() throws -> PendingAudio {
         var total=0.0,known=true,hasRecordings=false
-        for state in try savedStreams() {
+        let states=try savedStreams()
+        var recoveries=[String:[CollectorStream]]()
+        for state in states {
+            if let previous=state.precedingGap?.previousStreamId {recoveries[previous,default:[]].append(state)}
+        }
+        for state in states {
             let ranges=state.chunks.sorted{$0.first<$1.first}
             for chunk in ranges where !chunk.uploaded {
                 hasRecordings=true
@@ -304,8 +331,11 @@ public actor PageStore {
             for index in indices {
                 while cursor<ranges.count && ranges[cursor].last<index {cursor+=1}
                 if cursor<ranges.count && ranges[cursor].first<=index {continue}
-                hasRecordings=true
+                let destinations=recoveries[state.id] ?? []
+                if destinations.contains(where:{$0.pendant==state.pendant && index>=$0.first && $0.chunks.contains(where:{$0.uploaded && $0.first<=index && $0.last>=index})}) {continue}
                 let bytes=try Data(contentsOf:folder.appendingPathComponent(String(index)+".bin"))
+                if hasDurableRecoveryCopy(bytes,index:index,source:state,destinations:destinations) {continue}
+                hasRecordings=true
                 if let seconds=Wire.audioDuration(bytes){total+=seconds}else{known=false}
             }
         }
@@ -319,6 +349,15 @@ public actor PageStore {
     /// Rebuild interrupted handoffs from durable pages in every retained stream.
     public func recoverBundles() throws {
         for state in try savedStreams() {
+            for chunk in state.chunks where !chunk.uploaded && !FileManager.default.fileExists(atPath:chunk.file.path) {
+                var pages=[String]()
+                for index in chunk.first...chunk.last {
+                    let raw=directory(state.pendant,state.id).appendingPathComponent(String(index)+".bin")
+                    guard FileManager.default.fileExists(atPath:raw.path) else {throw CustodyError.missingPage}
+                    pages.append(try Data(contentsOf:raw).base64EncodedString())
+                }
+                try save(UploadBundle(pendantId:state.pendant,streamId:state.id,firstPage:state.first,pages:pages,precedingGap:state.precedingGap),to:chunk.file)
+            }
             while try bundle(pendant:state.pendant,stream:state.id) != nil {}
         }
     }

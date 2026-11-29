@@ -163,3 +163,11 @@ Collector state uses per-property Observation so Bluetooth receipts do not inval
 Archive timestamps are parsed at decoding. Conversation bounds, titles, bounded previews and stable identities are prepared once, outside rendering. JSON decoding and file cache operations run on the archive cache actor. The timeline uses reusable rows and pauses polling while hidden or reading a transcript. Pagination and live refresh preserve conversation identity when entries overlap.
 
 Keep date parsing, conversation grouping and file I/O outside SwiftUI view bodies. Validate rendering-related changes with synthetic grouping tests and physical-device scrolling; model timings are not frame-rate measurements.
+
+## Collection intent, recovery and honest queue states
+
+Only an explicit user pause persists as a collection stop. Bluetooth interruptions and retryable storage failures retain the intent to collect. Legacy unlabelled pause state migrates to automatic collection; recoverable transfers retry after backoff. Saved uploads and cloud transcription continue independently of a manual collection pause.
+
+Upload activity is driven by body progress and recent task activity, with explicit network and retry state. Server activity requires fresh status. Queued duration is labeled as audio remaining, not an ETA. The foreground reconciliation timer also runs during scroll tracking.
+
+Gap recovery keeps old source files. Pending audio excludes a retained source copy only when its linked recovery stream has a matching durable copy or a verified uploaded range. Missing destination copies continue to count as pending. Missing upload packages are rebuilt from retained bytes without changing their identity; changed flash content remains a conflict, while identical flash bytes with new transport headers are duplicate receipts. Diagnostics contain status, numeric ranges and comparison results, never raw recordings or transcript text.

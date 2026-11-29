@@ -182,6 +182,24 @@ public enum Wire {
         return index
     }
 
+    /// Request envelope metadata may change on retransmission; flash bytes may not.
+    public static func sameStoragePage(_ a:Data,_ b:Data)->Bool {
+        guard let first=fields(a),let second=fields(b),
+              let left=blob(2,first),let right=blob(2,second),
+              storagePageIndex(a) != nil,storagePageIndex(a)==storagePageIndex(b) else{return false}
+        return left==right
+    }
+
+    public static func pageComparison(_ a:Data,_ b:Data)->[String:String] {
+        guard let ea=fields(a),let eb=fields(b),let sa=blob(2,ea).flatMap(fields),let sb=blob(2,eb).flatMap(fields),
+              let ba=blob(6,sa),let bb=blob(6,sb),let fa=fields(ba),let fb=fields(bb) else{return ["structured":"false"]}
+        let ra=fa.compactMap{field->Data? in if case .bytes(3,let data)=field{return data};return nil}
+        let rb=fb.compactMap{field->Data? in if case .bytes(3,let data)=field{return data};return nil}
+        return ["structured":"true","sameBody":String(ba==bb),"sameRecords":String(ra==rb),"records":String(ra.count),
+            "sameRun":String(value(3,sa)==value(3,sb)),"sameSession":String(value(2,sa)==value(2,sb)),
+            "sameUptime":String(value(2,fa)==value(2,fb)),"previousBodyBytes":String(ba.count),"incomingBodyBytes":String(bb.count)]
+    }
+
     public enum Reply {
         case firmware(String)
         case battery(Battery)
