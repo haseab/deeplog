@@ -1,6 +1,7 @@
 import type { LimitlessTranscriptionContent } from "@/lib/limitless";
 
 export type HistorySegment = {
+  extra_json?: { provisional?: boolean; needsReview?: boolean; gapBefore?: boolean; timingPrecision?: string };
   ordinal: number; node_path: string; type: string; content: string | null; speaker_name?: string | null;
   start_time?: string | null; end_time?: string | null; start_offset_ms?: number | string | null; end_offset_ms?: number | string | null;
 };
@@ -16,5 +17,9 @@ export function historyContent(row: HistorySegment, recordingStart: string): Lim
     startOffsetMs: offset(row.start_offset_ms, row.start_time),
     endOffsetMs: offset(row.end_offset_ms, row.end_time),
     ordinal: row.ordinal, nodePath: row.node_path,
+    provisional: row.extra_json?.provisional === true,
+    needsReview: row.extra_json?.needsReview === true,
+    gapBefore: row.extra_json?.gapBefore === true,
+    timingPrecision: row.extra_json?.timingPrecision === "window" ? "window" : undefined,
   };
 }

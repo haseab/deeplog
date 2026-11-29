@@ -10,7 +10,7 @@ export function normalisePCM(pcm) {
   return {pcm:result,gain};
 }
 
-export function audioWindows(pcm,{seconds=20,overlap=3}={}) {
+export function audioWindows(pcm,{seconds=90,overlap=10}={}) {
   if(!pcm.length || pcm.length%2 || seconds<=overlap || overlap<0)throw new Error("audio_conversion_failed");
   const size=Math.round(seconds*32000),stride=Math.round((seconds-overlap)*32000),windows=[];
   for(let from=0;from<pcm.length;from+=stride){
@@ -33,7 +33,7 @@ export function joinTranscripts(previous,next) {
   return left+"\n"+right;
 }
 
-export async function transcribeAudio(wave,{request,onWindow=()=>{}}) {
+export async function transcribeAudio(wave,{request,onWindow=()=>{},cache=null,prompt=""}) {
   if(wave.subarray(0,4).toString()!=="RIFF" || wave.subarray(36,40).toString()!=="data" || wave.length<8046)
     throw new Error("audio_conversion_failed");
   // waveFromOpus adds a quarter-second provider tail; it is not captured audio.
@@ -48,15 +48,21 @@ export async function transcribeAudio(wave,{request,onWindow=()=>{}}) {
       const audio=pcmWave(normalised.pcm.length<minimum
         ?Buffer.concat([normalised.pcm,Buffer.alloc(minimum-normalised.pcm.length)]):normalised.pcm);
       onWindow({method,index:windows.length});
-      const result=await request(audio);
+      const cacheKey=method+":"+item.from+":"+item.to;
+      let result=cache?await cache.get(cacheKey):null;
+      if(!result){
+        result=await request(audio,{prompt});
+        if(typeof result?.text!=="string")throw new Error("provider_response_invalid");
+        if(cache)await cache.put(cacheKey,result);
+      }
       if(typeof result?.text!=="string")throw new Error("provider_response_invalid");
       windows.push({method,startSecond:item.from,endSecond:item.to,gain:normalised.gain,result});
       text=joinTranscripts(text,result.text);
     }
     return text;
   }
-  let text=await pass(20,3,"normalised-overlap");
+  let text=await pass(90,10,"normalised-overlap");
   if(!text.trim())text=await pass(10,2,"empty-result-recovery");
   return {text,windows,diagnosticOnly:false,needsReview:!text.trim(),
-    transcriptionMethod:"normalised-overlap-v1",audioSeconds:pcm.length/32000};
+    transcriptionMethod:"normalised-overlap-v2",audioSeconds:pcm.length/32000};
 }

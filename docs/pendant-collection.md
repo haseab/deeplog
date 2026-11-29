@@ -171,3 +171,40 @@ Only an explicit user pause persists as a collection stop. Bluetooth interruptio
 Upload activity is driven by body progress and recent task activity, with explicit network and retry state. Server activity requires fresh status. Queued duration is labeled as audio remaining, not an ETA. The foreground reconciliation timer also runs during scroll tracking.
 
 Gap recovery keeps old source files. Pending audio excludes a retained source copy only when its linked recovery stream has a matching durable copy or a verified uploaded range. Missing destination copies continue to count as pending. Missing upload packages are rebuilt from retained bytes without changing their identity; changed flash content remains a conflict, while identical flash bytes with new transport headers are duplicate receipts. Diagnostics contain status, numeric ranges and comparison results, never raw recordings or transcript text.
+
+## Continuous transcription
+
+Audio uploads remain small, immutable custody units. By default the worker
+assembles verified consecutive pages into 90-second recognition windows with
+10 seconds of shared audio: 0–90, 80–170, 160–250 seconds. Source sample ranges
+are saved with every result. Page gaps, recording-session changes, device runs,
+and timestamp discontinuities end assembly; the worker never compresses a missing
+range into apparently continuous audio.
+
+Short fresh audio waits for more context. After 30 seconds without another
+available upload, a shorter final window flushes the tail. An observed missing
+page range gets a 30-second arrival allowance. Late earlier sources are handled
+separately without moving the live cursor backward. These are initial latency
+settings, not claims of optimal speech recognition. There is no VAD gate that
+discards quiet audio.
+
+Recognitions are saved independently of the final transcript transaction. A
+failed commit or later recovery request reuses successful provider responses.
+Empty results retain the existing shorter-window recovery pass. A database
+owner lease, renewed during processing, prevents competing workers; the legacy
+claimant also respects that lease during rolling upgrades.
+
+The transcript list shows new windows as flat rows in reverse recording order,
+without conversation titles or empty recording cards. The newest window is
+provisional until its shared tail is reconciled or the source stops. The current
+model supplies plain text, so the displayed time is an audio-window range, not
+an invented word or utterance timestamp. Matching substantial suffix/prefix
+text is removed only where source audio overlaps. Disagreements and ambiguous
+repetition remain retained and marked for review. This can leave visible
+repetition in a disputed boundary rather than silently deleting speech.
+
+Apply the continuous-transcription migration before updating the worker. The
+historical archive is not automatically retranscribed. Original objects and
+provider responses remain available for recovery; chunk acknowledgement still
+requires committed coverage of that complete source. `PENDANT_TRANSCRIPTION_MODE=chunks`
+selects the legacy per-upload path for a controlled rollback.

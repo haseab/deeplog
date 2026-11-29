@@ -596,7 +596,10 @@ export function LimitlessTranscriptionTable({
     }
 
     // Reverse the content order so newest timestamps appear first
-    const reversedContents = [...textContents].reverse();
+    const reversedContents = [...textContents].reverse().sort((a, b) => {
+      const at = (row: typeof a) => row.startOffsetMs ?? (row.startTime ? Date.parse(row.startTime) : 0);
+      return at(b) - at(a) || (b.ordinal ?? 0) - (a.ordinal ?? 0);
+    });
 
     // Remove debug logging - feature is working now
 
@@ -670,15 +673,25 @@ export function LimitlessTranscriptionTable({
                   : undefined}
               >
                 {content.startOffsetMs !== undefined && (
-                  <span className="text-xs text-muted-foreground font-mono min-w-[60px] mt-0.5">
+                  <span className="text-xs text-muted-foreground font-mono min-w-[60px] mt-0.5"
+                    title={content.timingPrecision === "window" ? "Recording window. Exact word times are unavailable." : undefined}>
+                    {content.timingPrecision === "window" && <span className="block text-[10px]">{format(new Date(content.startTime || transcription.startTime), "MMM d, yyyy")}</span>}
                     {formatActualTime(
                       transcription.startTime,
                       content.startOffsetMs
                     )}
+                    {content.timingPrecision === "window" && content.endOffsetMs !== undefined && <>
+                      <span aria-hidden="true"> – </span>{formatActualTime(transcription.startTime, content.endOffsetMs)}
+                    </>}
                   </span>
                 )}
                 <p className="text-xs leading-relaxed text-foreground flex-1">
+                  {content.gapBefore && <span className="mb-1 block text-muted-foreground">Recording gap before this audio</span>}
                   {content.content}
+                  {(content.provisional || content.needsReview) && <span className="mt-1 flex gap-2 text-[11px] text-muted-foreground">
+                    {content.provisional && <span>Provisional</span>}
+                    {content.needsReview && <span title="The shared audio did not produce a reliable text match. Both readings are retained.">Needs review</span>}
+                  </span>}
                 </p>
               </div>
             </React.Fragment>
@@ -824,9 +837,9 @@ export function LimitlessTranscriptionTable({
               <div
                 key={transcription.id}
                 data-transcription-time={transcription.startTime}
-                className="rounded-lg border border-border/60 overflow-hidden shadow-sm bg-card hover:shadow-md transition-all duration-200"
+                className={transcription.id.startsWith("window:") ? "border-b border-border/40 py-3" : "rounded-lg border border-border/60 overflow-hidden shadow-sm bg-card hover:shadow-md transition-all duration-200"}
               >
-                <div className="px-6 py-4 border-b border-border/40 bg-muted/20">
+                {!transcription.id.startsWith("window:") && <div className="px-6 py-4 border-b border-border/40 bg-muted/20">
                   <div className="flex items-center justify-between">
                     <h3 className="font-medium text-foreground text-sm">
                       {transcription.title || "Untitled Transcription"}
@@ -844,8 +857,8 @@ export function LimitlessTranscriptionTable({
                       </span>
                     </div>
                   </div>
-                </div>
-                <div className="px-6 py-4">
+                </div>}
+                <div className={transcription.id.startsWith("window:") ? "px-1" : "px-6 py-4"}>
                   {renderTranscriptionContent(transcription)}
                   {archive && transcription.nextContentsAfter != null && (
                     <Button variant="outline" size="sm" className="mt-4"
@@ -862,7 +875,7 @@ export function LimitlessTranscriptionTable({
       )}
 
       <div className="flex flex-col items-center space-y-4">
-        {hasMore && transcriptions.length > 0 && (
+        {hasMore && (
           <Button
             onClick={loadMoreTranscriptions}
             variant="outline"
