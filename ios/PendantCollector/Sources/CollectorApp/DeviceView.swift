@@ -2,8 +2,10 @@ import SwiftUI
 import UIKit
 
 struct PendantDeviceView: View {
-    @ObservedObject var model: CollectorModel
+    let model: CollectorModel
     @ObservedObject var session: CollectorSession
+    @Bindable private var state:CollectorModel
+    init(model:CollectorModel,session:CollectorSession){self.model=model;self.session=session;self.state=model}
     @AppStorage("collector.cellular") private var cellular = true
     @State private var reviewing = false
     @State private var reviewMessage = ""
@@ -133,7 +135,7 @@ struct PendantDeviceView: View {
             }
             .background(DeepTheme.background).navigationTitle("Pendant")
             .refreshable { model.refresh(); await model.sync() }
-            .alert("Finish background recovery",isPresented:$model.setupNeedsRelaunch) {
+            .alert("Finish background recovery",isPresented:$state.setupNeedsRelaunch) {
                 Button("OK",role:.cancel){}
             } message:{Text("Close Pendant from the app switcher, then reopen it and tap Enable background recovery. Your recordings and pairing stay intact.")}
             .onChange(of: cellular) { _, _ in model.cellularPolicyChanged() }

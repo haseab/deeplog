@@ -23,7 +23,7 @@ struct DeepCard<Content: View>: View {
 }
 
 struct CollectorRoot: View {
-    @ObservedObject var model: CollectorModel
+    let model: CollectorModel
     @ObservedObject var session: CollectorSession
     @Environment(\.scenePhase) private var scenePhase
     @State private var selection = 0
@@ -31,7 +31,7 @@ struct CollectorRoot: View {
         Group {
             if session.signedIn {
                 TabView(selection: $selection) {
-                    TimelineView(model: model, session: session, selection: $selection)
+                    ArchiveTimelineScreen(model:model,session:session,selection:$selection)
                         .tabItem { Label("Timeline", systemImage: "rectangle.stack") }.tag(0)
                     PendantDeviceView(model: model, session: session)
                         .tabItem { Label("Pendant", systemImage: "waveform") }.tag(1)
@@ -87,7 +87,7 @@ struct SignInView: View {
 }
 
 struct CaptureIndicator: View {
-    @ObservedObject var model: CollectorModel
+    let model: CollectorModel
     var label: String {
         if model.needsAccessorySetup { return "Finish background setup" }
         if !model.enabled { return "Sync paused" }
@@ -97,114 +97,15 @@ struct CaptureIndicator: View {
     var body: some View {
         HStack(spacing: 10) {
             Circle().fill(model.enabled && model.isConnected ? Color.green : Color.orange).frame(width: 7, height: 7)
-            Text(label).font(.subheadline.weight(.medium))
+            Text(label).font(.caption.weight(.medium))
             Spacer()
             if let battery = model.battery {
                 Image(systemName: battery.charging ? "battery.100percent.bolt" : "battery.75percent")
                 Text("\(battery.percent)%").monospacedDigit()
             }
             Image(systemName: "chevron.right").font(.caption.weight(.semibold))
-        }.foregroundStyle(DeepTheme.ink).padding(14)
+        }.foregroundStyle(DeepTheme.ink).padding(.horizontal,13).padding(.vertical,11)
             .background(DeepTheme.ink.opacity(0.055), in: RoundedRectangle(cornerRadius: 12))
-    }
-}
-
-struct DayPicker: View {
-    @Binding var day: Date
-    @State private var calendar = false
-    var body: some View {
-        HStack {
-            Button { day = Calendar.current.date(byAdding: .day, value: -1, to: day)! } label: {
-                Image(systemName: "chevron.left").frame(width: 32, height: 36)
-            }.accessibilityLabel("Previous day")
-            Spacer()
-            Button { calendar = true } label: {
-                HStack(spacing: 8) {
-                    Text(Calendar.current.isDateInToday(day) ? "Today" : day.formatted(.dateTime.month(.abbreviated).day().year()))
-                        .font(.headline)
-                    Image(systemName: "calendar").font(.subheadline)
-                }
-            }
-            Spacer()
-            Button { day = Calendar.current.date(byAdding: .day, value: 1, to: day)! } label: {
-                Image(systemName: "chevron.right").frame(width: 32, height: 36)
-            }.disabled(Calendar.current.isDateInToday(day)).accessibilityLabel("Next day")
-        }
-        .sheet(isPresented: $calendar) {
-            NavigationStack {
-                DatePicker("Recording date", selection: $day, in: ...Date(), displayedComponents: .date)
-                    .datePickerStyle(.graphical).padding()
-                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { calendar = false } } }
-            }.presentationDetents([.medium])
-        }
-    }
-}
-
-struct TimelineView: View {
-    @ObservedObject var model: CollectorModel
-    @ObservedObject var session: CollectorSession
-    @Binding var selection: Int
-    @StateObject private var archive = ArchiveModel()
-    @Environment(\.scenePhase) private var scenePhase
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 16) {
-                    Button { selection = 1 } label: { CaptureIndicator(model: model) }.buttonStyle(.plain)
-                    DayPicker(day: $archive.day)
-                    if !archive.error.isEmpty { Text(archive.error).font(.caption).foregroundStyle(.secondary) }
-                    if archive.loading && archive.entries.isEmpty { ProgressView().frame(maxWidth: .infinity).padding(40) }
-                    if archive.entries.isEmpty && !archive.loading {
-                        ContentUnavailableView("No transcripts for this day", systemImage: "text.bubble",
-                            description: Text("Conversations appear here after your recordings are transcribed."))
-                    }
-                    ForEach(archive.conversations) { conversation in
-                        NavigationLink {
-                            TranscriptView(conversation: conversation, session: session)
-                        } label: {
-                            DeepCard {
-                                VStack(alignment: .leading, spacing: 10) {
-                                    HStack {
-                                        Text(conversation.start, style: .time).font(.caption.weight(.medium)).monospacedDigit()
-                                        if conversation.end.timeIntervalSince(conversation.start) >= 60 {
-                                            Text("· " + duration(conversation.end.timeIntervalSince(conversation.start))).font(.caption)
-                                        }
-                                        Spacer()
-                                        if conversation.entries.contains(where: { $0.is_starred == true }) {
-                                            Image(systemName: "star.fill").font(.caption).foregroundStyle(.orange)
-                                        }
-                                        Image(systemName: "chevron.right").font(.caption2)
-                                    }.foregroundStyle(.secondary)
-                                    Text(conversation.title).font(.headline).foregroundStyle(.primary).lineLimit(2)
-                                }
-                            }
-                        }.buttonStyle(.plain)
-                    }
-                    if archive.nextCursor != nil {
-                        Button("Load earlier conversations") { Task { await archive.load(session, append: true) } }
-                            .frame(maxWidth: .infinity).padding().disabled(archive.loading)
-                    }
-                    if let at = archive.cachedAt {
-                        Text("Updated " + at.formatted(date: .omitted, time: .shortened))
-                            .font(.caption2).foregroundStyle(.tertiary).frame(maxWidth: .infinity).padding(.vertical, 8)
-                    }
-                }.padding(.horizontal, 20).padding(.bottom, 24)
-            }
-            .background(DeepTheme.background).navigationTitle("Your archive")
-            .refreshable { await archive.load(session) }
-            .task(id: Calendar.current.startOfDay(for: archive.day)) { await archive.load(session) }
-            .task(id: scenePhase) {
-                guard scenePhase == .active else { return }
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(20))
-                    if !Task.isCancelled { await archive.load(session, refresh: true) }
-                }
-            }
-        }
-    }
-    private func duration(_ seconds: TimeInterval) -> String {
-        let minutes = Int(seconds / 60)
-        return minutes >= 60 ? "\(minutes / 60)h \(minutes % 60)m" : "\(minutes)m"
     }
 }
 
@@ -261,6 +162,6 @@ struct TranscriptView: View {
 
 @main struct PendantCollectorApp: App {
     @UIApplicationDelegateAdaptor(CollectorAppDelegate.self) var appDelegate
-    @StateObject private var model = CollectorModel.shared
+    @State private var model = CollectorModel.shared
     var body: some Scene { WindowGroup { CollectorRoot(model: model, session: model.session) } }
 }

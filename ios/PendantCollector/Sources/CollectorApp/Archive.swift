@@ -21,10 +21,7 @@ struct ServerProgress: Codable {
 
 enum ArchiveTime {
     static func date(_ value: String?) -> Date? {
-        guard let value else { return nil }
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return fractional.date(from: value) ?? ISO8601DateFormatter().date(from: value)
+        ArchiveDate.parse(value)
     }
     static func iso(_ value: Date) -> String { ISO8601DateFormatter().string(from: value) }
     static func bounds(_ day: Date) -> [URLQueryItem] {
@@ -37,64 +34,17 @@ enum ArchiveTime {
     }
 }
 
-struct ArchiveEntry: Codable, Identifiable, Hashable {
-    let id: String
-    let title: String?
-    let start_time: String
-    let end_time: String?
-    let source: String?
-    let is_starred: Bool?
-    let preview: String?
-    var start: Date { ArchiveTime.date(start_time) ?? .distantPast }
-    var end: Date { ArchiveTime.date(end_time) ?? start }
-    var isCapture: Bool { source == "pendant" || id.hasPrefix("capture:") }
-}
-struct ArchiveSegment: Codable, Identifiable {
-    let lifelog_id:String?
-    let node_path: String
-    let ordinal: Int
-    let type: String
-    let content: String?
-    let speaker_name: String?
-    let start_time: String?
-    var id: String { node_path }
-}
-struct Conversation: Identifiable {
-    var entries: [ArchiveEntry]
-    var id: String { entries[0].id }
-    var start: Date { entries.map(\.start).min()! }
-    var end: Date { entries.map(\.end).max()! }
-    var title: String {
-        if !entries[0].isCapture { return entries[0].title ?? "Recording" }
-        return entries[0].title ?? "Pendant recording"
-    }
-    var preview: String {
-        entries.reversed().compactMap(\.preview).filter { !$0.isEmpty }.joined(separator: " ")
-            .replacingOccurrences(of: "#", with: "").replacingOccurrences(of: "> ", with: "")
-    }
-    static func group(_ entries: [ArchiveEntry]) -> [Conversation] {
-        var groups = [Conversation]()
-        for entry in entries.sorted(by: { $0.start > $1.start }) {
-            if let last = groups.last, entry.isCapture, last.entries[0].isCapture,
-               Calendar.current.isDate(entry.start, inSameDayAs: last.start),
-               last.start.timeIntervalSince(entry.end) <= 180 {
-                groups[groups.count - 1].entries.append(entry)
-            } else { groups.append(Conversation(entries: [entry])) }
-        }
-        return groups
-    }
-}
-
-private enum ArchiveCache {
-    static var folder: URL {
+private actor ArchiveCache {
+    static let shared=ArchiveCache()
+    private var folder: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("ArchiveCache", isDirectory: true)
     }
-    static func read<T: Decodable>(_ type: T.Type, key: String) -> T? {
+    func read<T: Decodable & Sendable>(_ type: T.Type, key: String) -> T? {
         guard let bytes = try? Data(contentsOf: folder.appendingPathComponent(key + ".json")) else { return nil }
         return try? JSONDecoder().decode(type, from: bytes)
     }
-    static func write<T: Encodable>(_ value: T, key: String) {
+    func write<T: Encodable & Sendable>(_ value: T, key: String) {
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let data = try JSONEncoder().encode(value)
@@ -108,6 +58,12 @@ private enum ArchiveCache {
             }).dropFirst(24) { try? FileManager.default.removeItem(at: file) }
         } catch { /* Cache failure never affects recording custody. */ }
     }
+    func decode<T:Decodable & Sendable>(_ type:T.Type,data:Data)throws->T {
+        try JSONDecoder().decode(type,from:data)
+    }
+    func prepare(_ entries:[ArchiveEntry],previous:[Conversation])->[Conversation] {
+        Conversation.group(entries,previous:previous)
+    }
     static func key(_ value: String) -> String {
         SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
     }
@@ -115,24 +71,32 @@ private enum ArchiveCache {
 
 @MainActor final class ArchiveModel: ObservableObject {
     @Published var day = Date()
-    @Published var entries = [ArchiveEntry]()
+    @Published private(set) var loadedDay:Date?
+    private(set) var entries = [ArchiveEntry]()
+    @Published private(set) var conversations = [Conversation]()
     @Published var loading = false
     @Published var error = ""
     @Published var cachedAt: Date?
     @Published var nextCursor: String?
     private var generation = UUID()
-    struct SavedPage: Codable { let day: String; let entries: [ArchiveEntry]; let savedAt: Date }
-    var conversations: [Conversation] { Conversation.group(entries) }
+    struct SavedPage: Codable, Sendable { let day: String; let entries: [ArchiveEntry]; let savedAt: Date }
     func load(_ session: CollectorSession, append: Bool = false, refresh: Bool = false) async {
         guard session.signedIn else { return }
+        if loading && (append || refresh) {return}
         let current = UUID(); generation = current
+        let selectedDay=Calendar.current.startOfDay(for:day)
+        if loadedDay != selectedDay {entries=[];conversations=[];nextCursor=nil;cachedAt=nil}
+        loadedDay=selectedDay
         let dayKey = ArchiveTime.iso(Calendar.current.startOfDay(for: day))
         let key = "day-" + ArchiveCache.key(dayKey)
         if !append && !refresh {
             nextCursor = nil
-            if let saved = ArchiveCache.read(SavedPage.self, key: key) {
-                entries = saved.entries; cachedAt = saved.savedAt
-            } else { entries = []; cachedAt = nil }
+            if let saved = await ArchiveCache.shared.read(SavedPage.self, key: key) {
+                guard generation==current else{return}
+                let prepared=await ArchiveCache.shared.prepare(saved.entries,previous:[])
+                guard generation==current else{return}
+                entries=saved.entries;conversations=prepared;cachedAt=saved.savedAt
+            } else {guard generation==current else{return};entries=[];conversations=[];cachedAt=nil}
         }
         loading = true; error = ""
         defer { if generation == current { loading = false } }
@@ -142,17 +106,28 @@ private enum ArchiveCache {
             let data = try await session.get("api/archive/timeline", params: params)
             try Task.checkCancellation()
             guard generation == current else { return }
-            struct Page: Decodable { let items: [ArchiveEntry]; let nextCursor: String? }
-            let page = try JSONDecoder().decode(Page.self, from: data)
+            struct Page: Decodable, Sendable { let items: [ArchiveEntry]; let nextCursor: String? }
+            let page = try await ArchiveCache.shared.decode(Page.self,data:data)
+            guard generation==current else{return}
+            var nextEntries=[ArchiveEntry]()
             if refresh {
                 let keepCursor = entries.count > 50
                 var merged = Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { _, b in b })
                 for entry in page.items { merged[entry.id] = entry }
-                entries = merged.values.sorted { $0.start == $1.start ? $0.id > $1.id : $0.start > $1.start }
+                nextEntries = merged.values.sorted { $0.start == $1.start ? $0.id > $1.id : $0.start > $1.start }
                 if !keepCursor { nextCursor = page.nextCursor }
-            } else { entries = append ? entries + page.items : page.items; nextCursor = page.nextCursor }
+            } else {
+                let values=append ? entries+page.items:page.items
+                nextEntries=Dictionary(values.map{($0.id,$0)},uniquingKeysWith:{_,b in b}).values.sorted{$0.start==$1.start ? $0.id>$1.id:$0.start>$1.start}
+                nextCursor=page.nextCursor
+            }
+            if nextEntries != entries {
+                let prepared=await ArchiveCache.shared.prepare(nextEntries,previous:conversations)
+                guard generation==current else{return}
+                entries=nextEntries;conversations=prepared
+            }
             cachedAt = Date()
-            ArchiveCache.write(SavedPage(day: dayKey, entries: entries, savedAt: Date()), key: key)
+            await ArchiveCache.shared.write(SavedPage(day:dayKey,entries:entries,savedAt:Date()),key:key)
         } catch {
             guard generation == current, !Task.isCancelled else { return }
             self.error = !entries.isEmpty ? "Offline. Showing saved transcripts." : "Could not load transcripts. Pull to retry."
@@ -161,12 +136,12 @@ private enum ArchiveCache {
 }
 
 @MainActor final class TranscriptModel: ObservableObject {
-    struct Part: Codable, Identifiable {
+    struct Part: Codable, Identifiable, Sendable {
         let recordingID: String
         let segment: ArchiveSegment
         var id: String { recordingID + ":" + segment.node_path }
     }
-    struct Saved: Codable { let parts: [Part]; let savedAt: Date }
+    struct Saved: Codable, Sendable { let parts: [Part]; let savedAt: Date }
     @Published var parts = [Part]()
     @Published var loading = false
     @Published var complete = false
@@ -178,7 +153,7 @@ private enum ArchiveCache {
     }.joined(separator: "\n\n") }
     func load(_ conversation: Conversation, session: CollectorSession) async {
         let key = "transcript-" + ArchiveCache.key(conversation.entries.map(\.id).sorted().joined(separator: "|"))
-        let saved=ArchiveCache.read(Saved.self,key:key)
+        let saved=await ArchiveCache.shared.read(Saved.self,key:key)
         complete=saved != nil
         if let saved {parts=saved.parts;cachedAt=saved.savedAt}
         loading = true; error = ""
@@ -205,7 +180,7 @@ private enum ArchiveCache {
             }
             try Task.checkCancellation()
             parts = loaded; cachedAt = Date();complete=true
-            ArchiveCache.write(Saved(parts: loaded, savedAt: Date()), key: key)
+            await ArchiveCache.shared.write(Saved(parts: loaded, savedAt: Date()), key: key)
         } catch {
             if !Task.isCancelled {
                 if let saved {parts=saved.parts;cachedAt=saved.savedAt;complete=true;self.error="Offline. Showing the saved transcript."}
