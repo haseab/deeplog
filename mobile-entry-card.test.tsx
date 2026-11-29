@@ -80,6 +80,7 @@ it("keeps list read-only and cancels description changes without saving", async 
   await React.act(async () => root.render(<MobileEntryCard {...p} />));
   expect(host.querySelector("textarea, input, [contenteditable] ")).toBeNull();
   await click("Edit description");
+  expect(document.querySelector('[role="dialog"]')?.getAttribute("aria-modal")).toBe("true");
   expect(document.activeElement?.textContent).toBe("Edit description");
   await change("Activity description", "Changed");
   await click("Cancel");

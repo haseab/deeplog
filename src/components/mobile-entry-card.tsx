@@ -366,6 +366,7 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
           }}
         >
           <DialogContent
+            aria-modal="true"
             data-mobile-entry-drawer
             style={viewport}
             onOpenAutoFocus={(e) => {
