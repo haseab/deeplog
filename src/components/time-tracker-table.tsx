@@ -1,4 +1,5 @@
 "use client";
+import { MobileEntryCard } from "./mobile-entry-card";
 import { MobileTimeTracker } from "./mobile-time-tracker";
 import { useMobileCurrentEntry } from "@/hooks/use-mobile-current-entry";
 import { deepLogFrontendHost } from "@/lib/frontend-runtime";
@@ -55,8 +56,6 @@ import {
   Maximize2,
   Minimize2,
   Plus,
-  Play,
-  Square,
   RotateCcw,
 } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -1528,7 +1527,7 @@ const MemoizedTableRow = React.memo(
     mobileStartsLocked?: boolean;
   }) {
     const stableEntryKey = entry.tempId ?? entry.id;
-    const mobileProjectSelectorRef = React.useRef<ProjectSelectorHandle>(null);
+    const mobileProjectSelectorRef = React.useRef<{ open: () => void }>(null);
     const desktopProjectSelectorRef = React.useRef<ProjectSelectorHandle>(null);
 
     React.useEffect(
@@ -1550,7 +1549,8 @@ const MemoizedTableRow = React.memo(
       selectedRows.size > 0 || hoveredRowIndex === rowIndex;
 
     const reviewPending = (event: React.SyntheticEvent) => {
-      if (!entry.bulkLocked || (event.target as HTMLElement).closest('input[type="checkbox"], [data-bulk-status], td:nth-child(2)')) return;
+      if ((event.target as HTMLElement).closest("[data-mobile-entry-drawer]")) return;
+      if (!entry.bulkLocked || (event.target as HTMLElement).closest('input[type="checkbox"], [data-bulk-status], [data-entry-selection], td:nth-child(2)')) return;
       event.preventDefault(); event.stopPropagation(); onRetrySync(entry.id);
     };
     return (
@@ -1573,219 +1573,32 @@ const MemoizedTableRow = React.memo(
           onMouseEnter={() => onRowMouseEnter(rowIndex)}
           onMouseLeave={onRowMouseLeave}
         >
-          <TableCell colSpan={8} className="p-4 max-w-0">
-            <div className="flex items-start gap-2">
-              <span data-bulk-status><DescriptionDraftIcon entryId={entry.id} rowStatus={syncStatus} onRetry={onRetrySync} /></span>
-              <label
-                className={cn(
-                  "flex h-11 w-11 flex-shrink-0 items-center justify-center cursor-pointer",
-                  selectedCell?.rowIndex === rowIndex &&
-                    selectedCell?.cellIndex === -1 &&
-                    "ring-1 ring-gray-300 dark:ring-gray-500 bg-gray-50 dark:bg-gray-700/50 rounded-md"
-                )}
-              >
-                {(
-                  <input
-                    type="checkbox"
-                    className="h-4 w-4 cursor-pointer"
-                    checked={isInSelectedRange}
-                    onChange={() => {
-                      // onChange doesn't have shiftKey, so we'll handle it via onClick
-                    }}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onCheckboxToggle(rowIndex, e.shiftKey);
-                    }}
-                    aria-label={`Select row ${rowIndex + 1}`}
-                  />
-                )}
-              </label>
-              <div className="space-y-0 max-w-full overflow-hidden flex-1">
-                {/* Description */}
-                <div className="max-w-full overflow-hidden">
-                  <MemoizedExpandableDescription
-          entryId={entry.id}
-                    description={entry.description || ""}
-                    onSave={(newDescription, notify, undoDescription) =>
-                      onDescriptionSave(entry.id)(newDescription, notify, undoDescription)
-                    }
-                    onEditingChange={(editing, instanceId) =>
-                      setIsEditingCell(entry.id, editing, "description", instanceId)
-                    }
-                    onNavigateNext={() =>
-                      navigateFromDescription(entry.id, rowIndex)
-                    }
-                    onNavigateVertical={navigateToAdjacentRow}
-                    projects={projects}
-                    availableTags={availableTags}
-                    onRecentTimerSelect={(selected) => {
-                      const tagNames = availableTags
-                        .filter((tag) => selected.tagIds.includes(tag.id))
-                        .map((tag) => tag.name);
-
-                      const project = projects.find(
-                        (p) => p.id === selected.projectId
-                      );
-
-                      onBulkEntryUpdateByRowIndex(entry.id)(
-                        {
-                          description: selected.description,
-                          projectName: project?.name,
-                          tags: tagNames,
-                        },
-                        () =>
-                          incrementTimerUsage(
-                            selected.description,
-                            selected.projectId,
-                            selected.tagIds
-                          )
-                      );
-                    }}
-                    data-testid="expandable-description"
-                  />
-                </div>
-
-                {/* Project + Time row */}
-                <div className="flex flex-col items-start gap-1">
-                  <div className="min-w-0 w-full [&>button]:min-h-11 [&>div]:min-h-11 [&_button]:max-w-full">
-                    <MemoizedProjectSelector
-                      ref={mobileProjectSelectorRef}
-                      currentProject={entry.project_name || ""}
-                      currentProjectColor={entry.project_color}
-                      onProjectChange={(newProject) =>
-                        onProjectChange(entry.id)(newProject)
-                      }
-                      projects={projects}
-                      onOpenChange={(open, instanceId) =>
-                        setIsProjectSelectorOpen(entry.id, open, instanceId)
-                      }
-                      onNavigateNext={navigateToNextCell}
-                      onNavigatePrev={navigateToPrevCell}
-                      onNavigateVertical={navigateToAdjacentRow}
-                      onProjectCreated={onProjectCreated}
-                      data-testid="project-selector"
-                    />
-                  </div>
-                  <div className="min-w-0 max-w-full [&>button]:min-h-11 [&>div]:min-h-11">
-                    <MemoizedTimeEditor
-                      startTime={entry.start}
-                      endTime={entry.stop}
-                      onSave={(startTime, endTime) =>
-                        onTimeChange(entry.id)(startTime, endTime)
-                      }
-                      onSaveWithForcePush={(startTime, endTime, direction) =>
-                        onTimeChangeWithForcePush(entry.id)(
-                          startTime,
-                          endTime,
-                          direction
-                        )
-                      }
-                      onEditingChange={(open, instanceId) =>
-                        setIsTimeEditorOpen(entry.id, open, instanceId)
-                      }
-                      onNavigateNext={navigateToNextCell}
-                      onNavigatePrev={navigateToPrevCell}
-                      onNavigateVertical={navigateToAdjacentRow}
-                      prevEntryEnd={prevEntryEnd}
-                      nextEntryStart={nextEntryStart}
-                      timeZone={timeZone}
-                      data-testid="time-editor"
-                    />
-                  </div>
-                </div>
-
-                {/* Tags + Duration + Actions row */}
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="min-w-0 max-w-full [&>button]:min-h-11 [&>div]:min-h-11">
-                    <MemoizedTagSelector
-                      currentTags={entry.tags || []}
-                      onTagsChange={(newTags) =>
-                        onTagsChange(entry.id)(newTags)
-                      }
-                      availableTags={availableTags}
-                      onOpenChange={(open, instanceId) =>
-                        setIsTagSelectorOpen(entry.id, open, instanceId)
-                      }
-                      onNavigateNext={navigateToNextCell}
-                      onNavigatePrev={navigateToPrevCell}
-                      onNavigateVertical={navigateToAdjacentRow}
-                      onTagCreated={onTagCreated}
-                      data-testid="tag-selector"
-                    />
-                  </div>
-                  <div className="ml-auto flex items-center shrink-0 [&_button]:min-h-11 [&>div]:min-h-11">
-                    <MemoizedDurationEditor
-                      duration={entry.duration}
-                      startTime={entry.start}
-                      endTime={entry.stop}
-                      onSave={(newDuration) =>
-                        onDurationChange(entry.id)(newDuration)
-                      }
-                      onSaveWithStartTimeAdjustment={(newDuration) =>
-                        onDurationChangeWithStartTimeAdjustment(entry.id)(
-                          newDuration
-                        )
-                      }
-                      onSaveWithForcePush={(newDuration) =>
-                        onDurationChangeWithForcePush(entry.id)(newDuration)
-                      }
-                      onSaveWithStartTimeAdjustmentAndForcePush={(newDuration) =>
-                        onDurationChangeWithStartTimeAdjustmentAndForcePush(entry.id)(newDuration)
-                      }
-                      onEditingChange={(editing, instanceId) =>
-                        setIsEditingCell(entry.id, editing, "duration", instanceId)
-                      }
-                      onNavigateVertical={navigateToAdjacentRow}
-                      prevEntryEnd={prevEntryEnd}
-                      nextEntryStart={nextEntryStart}
-                      data-testid="duration-editor"
-                    />
-                    <Button variant="outline" size="icon" className="mx-1 h-11 w-11 rounded-xl" aria-label={isRunningTimeEntry(entry) ? "Stop this timer" : "Continue this activity"} disabled={!!entry.bulkLocked || (mobileStartsLocked && !isRunningTimeEntry(entry))} onClick={() => isRunningTimeEntry(entry) ? onStopTimer(entry) : onStartEntry(entry)}>{isRunningTimeEntry(entry) ? <Square className="h-4 w-4 fill-current"/> : <Play className="h-4 w-4"/>}</Button>
-                    <MemoizedActionsMenu
-                      entryId={entry.id}
-                      onPin={() => onPin(entry)}
-                      onUnpin={() => onUnpin(entry.id.toString())}
-                      isPinned={isPinned}
-                      onSplit={() => onSplit(entry)}
-                      onCombine={() => onCombine(entry)}
-                      onCombineReverse={() => onCombineReverse(entry)}
-                      onStartEntry={() => onStartEntry(entry)}
-                      onStopTimer={() => onStopTimer(entry)}
-                      onDelete={() => onDelete(entry)}
-                      onOpenChange={setIsActionsMenuOpen}
-                      onNavigateNext={navigateToNextCell}
-                      isSelected={false}
-                      isRunning={isRunningTimeEntry(entry)}
-                      data-testid="actions-menu"
-                    />
-                  </div>
-                </div>
-
-                {/* Sync status indicator */}
-                {aiSummaryStatus && (
-                  <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                    {aiSummaryStatus === "processing" && (
-                      <>
-                        <Loader2 className="w-3 h-3 animate-spin text-violet-500" />
-                        <span>Generating summary...</span>
-                      </>
-                    )}
-                    {aiSummaryStatus === "updated" && (
-                      <>
-                        <Check className="w-3 h-3 text-violet-500" />
-                        <span>Summary updated</span>
-                      </>
-                    )}
-                    {aiSummaryStatus === "error" && (
-                      <>
-                        <AlertCircle className="w-3 h-3 text-red-500" />
-                        <span className="text-red-500">Summary failed</span>
-                      </>
-                    )}
-                  </div>
-                )}
-              </div>
-            </div>
+          <TableCell colSpan={8} className="px-2 py-0 max-w-0">
+            <MobileEntryCard
+              ref={mobileProjectSelectorRef}
+              entry={entry} projects={projects} tags={availableTags} timeZone={timeZone}
+              selected={isInSelectedRange} selectionMode={selectedRows.size > 0}
+              descriptionLocked={mobileStartsLocked}
+              onSelect={() => onCheckboxToggle(rowIndex, false)}
+              onDescription={onDescriptionSave(entry.id)}
+              onTime={onTimeChange(entry.id)} onDuration={onDurationChange(entry.id)}
+              onProject={onProjectChange(entry.id)} onTags={onTagsChange(entry.id)}
+              onStart={() => onStartEntry(entry)} onStop={() => onStopTimer(entry)}
+              onEditing={(field, open, instance) => {
+                if (field === "time") setIsTimeEditorOpen(entry.id, open, instance);
+                else if (field === "project") setIsProjectSelectorOpen(entry.id, open, instance);
+                else if (field === "tags") setIsTagSelectorOpen(entry.id, open, instance);
+                else setIsEditingCell(entry.id, open, field, instance);
+              }}
+              status={<span data-bulk-status><DescriptionDraftIcon entryId={entry.id} rowStatus={syncStatus} onRetry={onRetrySync}/></span>}
+              actions={<MemoizedActionsMenu
+                entryId={entry.id} onPin={() => onPin(entry)} onUnpin={() => onUnpin(entry.id.toString())} isPinned={isPinned}
+                onSplit={() => onSplit(entry)} onCombine={() => onCombine(entry)} onCombineReverse={() => onCombineReverse(entry)}
+                onStartEntry={() => onStartEntry(entry)} onStopTimer={() => onStopTimer(entry)} onDelete={() => onDelete(entry)}
+                onOpenChange={setIsActionsMenuOpen} onNavigateNext={navigateToNextCell} isSelected={false} isRunning={isRunningTimeEntry(entry)} data-testid="actions-menu"
+              />}
+            />
+            {aiSummaryStatus && <p className="px-9 pb-2 text-xs text-muted-foreground">{aiSummaryStatus === "processing" ? "Generating summary…" : aiSummaryStatus === "updated" ? "Summary updated" : "Summary failed"}</p>}
           </TableCell>
         </TableRow>
 
@@ -8950,8 +8763,8 @@ export function TimeTrackerTable({
           "overflow-auto overscroll-y-contain",
           specialMode ? "space-y-4" : "space-y-6",
           isFullscreen
-            ? "fixed inset-0 z-50 bg-background p-4 pb-32 md:pb-4 fullscreen-mode"
-            : "h-[calc(100dvh-6rem)] rounded-xl border-0 px-0 pb-32 pt-0 md:h-[calc(100vh-8rem)] md:border md:p-6 md:pt-0"
+            ? "fixed inset-0 z-50 bg-background p-4 pb-48 md:pb-4 fullscreen-mode"
+            : "h-[calc(100dvh-6rem)] rounded-xl border-0 px-0 pb-48 pt-0 md:h-[calc(100vh-8rem)] md:border md:p-6 md:pt-0"
         )}
         ref={tableRef}
         onWheel={() => { if (contextId) setContextScrollEnabled(true); }}

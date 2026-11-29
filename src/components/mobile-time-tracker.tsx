@@ -37,14 +37,14 @@ function elapsed(start: string, now: number) {
     .map((value) => String(value).padStart(2, "0"))
     .join(":");
 }
-function RunningClock({ start }: { start: string }) {
+function RunningClock({ start, compact = false }: { start: string; compact?: boolean }) {
   const [now, setNow] = React.useState(Date.now);
   React.useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
   return (
-    <span className="font-mono text-4xl font-medium tracking-tight tabular-nums">
+    <span className={compact ? "font-mono text-xl font-medium tabular-nums" : "font-mono text-4xl font-medium tracking-tight tabular-nums"}>
       {elapsed(start, now)}
     </span>
   );
@@ -206,7 +206,7 @@ export function MobileTimeTracker({
   };
   return (
     <section className="md:hidden" aria-label="Mobile time tracking">
-      <div className="rounded-2xl border border-border/70 bg-gradient-to-br from-primary/[0.07] via-card to-card p-5 shadow-sm">
+      <div className={current ? "hidden" : "rounded-2xl border border-border/70 bg-gradient-to-br from-primary/[0.07] via-card to-card p-5 shadow-sm"}>
         <div className="mb-3 flex items-center justify-between">
           <span className="flex items-center gap-2 text-xs font-medium uppercase tracking-widest text-muted-foreground">
             {current ? (
@@ -282,7 +282,7 @@ export function MobileTimeTracker({
                     minutes: null,
                   })
                 }
-                className="flex min-h-16 w-full items-center gap-3 rounded-xl border border-border/60 bg-card px-4 py-3 text-left transition-colors active:bg-accent disabled:opacity-50"
+                className="flex min-h-16 w-full items-center gap-3 rounded-2xl border border-border/40 bg-muted/40 px-4 py-4 text-left transition-colors active:bg-accent disabled:opacity-50"
               >
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-sm font-medium">{entry.description}</span>
@@ -304,9 +304,13 @@ export function MobileTimeTracker({
       {typeof document !== "undefined" &&
         createPortal(
           <div
-            className="fixed inset-x-0 bottom-0 z-30 border-t border-border/70 bg-background/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-6px_24px_rgba(0,0,0,0.06)] backdrop-blur-xl"
+            className="fixed inset-x-0 bottom-0 z-30 rounded-t-3xl border-t border-border/70 bg-background/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-6px_24px_rgba(0,0,0,0.06)] backdrop-blur-xl"
             data-testid="mobile-timer-dock"
           >
+            {current && <div className="mx-auto mb-3 flex max-w-2xl items-center gap-3 px-1">
+              <div className="min-w-0 flex-1"><p className="truncate text-base font-semibold" style={{color: current.project_color}}>{current.project_name || "No Project"}</p><p className="truncate text-sm">{current.description || "Untitled activity"}</p></div>
+              <div className="shrink-0 text-right"><span className="block text-[10px] uppercase tracking-widest text-muted-foreground">Tracking now</span><RunningClock start={current.start} compact/></div>
+            </div>}
             <div className="mx-auto flex max-w-2xl gap-3">
               {current ? (
                 <>
