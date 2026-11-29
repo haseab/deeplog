@@ -138,7 +138,7 @@ The native app has Timeline and Pendant tabs. It intentionally keeps search in t
 
 ## Deployed transcription
 
-The production start command runs scripts/limitless/service.mjs. It supervises the web process and a leased transcription worker in the same service. Railpack installs FFmpeg in the runtime image. Supply the existing private worker settings through deployment secrets and set PENDANT_WORKER_ENABLED=true. Set it to false only when a separate supervised worker is intentionally responsible for processing.
+The production start command runs scripts/limitless/service.mjs. It supervises the web process and a leased transcription worker in the same service. The Railpack and Nixpacks configurations install FFmpeg in the runtime image. Supply the existing private worker settings through deployment secrets and set PENDANT_WORKER_ENABLED=true. Set it to false only when a separate supervised worker is intentionally responsible for processing.
 
 The worker publishes content-free health to collection_workers while waiting and during requests. Owner-only status returns pending recording duration, recent completion and worker freshness. The read-only monitor (node scripts/limitless/monitor.mjs) mirrors these records into a connected host's Processes report. Install its macOS supervisor with node scripts/limitless/install-monitor.mjs. It never starts, stops or duplicates cloud processing.
 
