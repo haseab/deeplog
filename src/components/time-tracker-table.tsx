@@ -1,4 +1,6 @@
 "use client";
+import { MobileTimeTracker } from "./mobile-time-tracker";
+import { useMobileCurrentEntry } from "@/hooks/use-mobile-current-entry";
 import { deepLogFrontendHost } from "@/lib/frontend-runtime";
 import { openBbAnalytics } from "@/lib/bb-analytics";
 
@@ -53,6 +55,8 @@ import {
   Maximize2,
   Minimize2,
   Plus,
+  Play,
+  Square,
   RotateCcw,
 } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -1131,7 +1135,7 @@ const MemoizedMobileDatePickerRow = React.memo(
               id="date-mobile"
               variant={"outline"}
               className={cn(
-                "w-full h-auto min-h-9 py-2 justify-start text-left font-normal border-border/60 hover:border-border transition-all duration-200",
+                "w-full h-auto min-h-11 rounded-xl py-3 justify-start text-left font-normal border-border/60 hover:border-border transition-all duration-200",
                 !date && "text-muted-foreground"
               )}
             >
@@ -1204,85 +1208,21 @@ const MemoizedMobileButtonsRow = React.memo(
     encryption,
     handleLockEncryption,
     handleUnlockEncryption,
-    isFullscreen,
-    isTransitioning,
-    handleFullscreenToggle,
-    handleNewEntryClick,
     handleSearchClick,
     searchOpen,
     searchControls,
   }: MemoizedMobileButtonsRowProps) {
     return (
-      <div className="relative flex min-h-9 items-center justify-between gap-2">
-        <div aria-hidden={searchOpen || undefined} inert={searchOpen || undefined} className={cn("flex items-center gap-2 transition-opacity duration-200", searchOpen && "pointer-events-none opacity-0")}>
-          <SyncStatusBadge
-            status={syncStatus || "synced"}
-            lastSyncTime={lastSyncTime}
-            onReauthenticate={handleReauthenticate}
-            onRetry={() => fetchData()}
-            onCancelSync={handleCancelSync}
-          />
-          <EncryptionStatus
-            isE2EEEnabled={encryption.isE2EEEnabled}
-            isUnlocked={encryption.isUnlocked}
-            onLock={handleLockEncryption}
-            onUnlock={handleUnlockEncryption}
-          />
-        </div>
-        <div className="flex items-center gap-2">
-          <div className={searchOpen ? "absolute right-0 z-10" : undefined}><TimelineSearchButton active={searchOpen} onClick={handleSearchClick} /></div>
-          <div aria-hidden={searchOpen || undefined} inert={searchOpen || undefined} className={cn("flex items-center gap-2 transition-opacity duration-200", searchOpen && "pointer-events-none opacity-0")}>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                onClick={() =>
-                  window.open("https://track.toggl.com/reports/", "_blank")
-                }
-                size="icon"
-                variant="outline"
-                className="rounded-full h-9 w-9 border-border/40 shadow-sm"
-              >
-                <BarChart3 className="w-4 h-4" />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>View Analytics</TooltipContent>
-          </Tooltip>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                onClick={handleFullscreenToggle}
-                size="icon"
-                variant="outline"
-                className="rounded-full h-9 w-9 border-border/40 shadow-sm"
-                disabled={isTransitioning}
-              >
-                {isFullscreen ? (
-                  <Minimize2 className="w-4 h-4" />
-                ) : (
-                  <Maximize2 className="w-4 h-4" />
-                )}
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>
-              {isFullscreen ? "Exit Fullscreen (F)" : "Fullscreen (F)"}
-            </TooltipContent>
-          </Tooltip>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                onClick={handleNewEntryClick}
-                size="icon"
-                variant="outline"
-                className="rounded-full h-9 w-9 border-border/40 shadow-sm"
-              >
-                <Plus className="w-4 h-4" />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>New (N)</TooltipContent>
-          </Tooltip>
+      <div className="space-y-3">
+        <div className="flex min-h-11 items-center gap-2">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+            <SyncStatusBadge status={syncStatus || "synced"} lastSyncTime={lastSyncTime} onReauthenticate={handleReauthenticate} onRetry={() => fetchData()} onCancelSync={handleCancelSync}/>
+            <EncryptionStatus isE2EEEnabled={encryption.isE2EEEnabled} isUnlocked={encryption.isUnlocked} onLock={handleLockEncryption} onUnlock={handleUnlockEncryption}/>
           </div>
+          <Button variant="outline" size="icon" className="h-11 w-11 shrink-0 rounded-xl" aria-label="Refresh time entries" onClick={() => fetchData()}><RotateCcw className="h-4 w-4"/></Button>
+          <div className="[&_button]:h-11 [&_button]:w-11 [&_button]:rounded-xl"><TimelineSearchButton active={searchOpen} onClick={handleSearchClick}/></div>
         </div>
-        {searchOpen && <div className="absolute inset-y-0 left-0 right-12 flex items-center animate-in fade-in duration-200">{searchControls}</div>}
+        {searchOpen && <div className="min-w-0">{searchControls}</div>}
       </div>
     );
   },
@@ -1498,6 +1438,7 @@ const MemoizedTableRow = React.memo(
     onRetrySync,
     isFullscreen,
     timeZone,
+    mobileStartsLocked = false,
   }: {
     entry: TimeEntry;
     rowIndex: number;
@@ -1584,6 +1525,7 @@ const MemoizedTableRow = React.memo(
     onRetrySync: (entryId: number) => void;
     isFullscreen: boolean;
     timeZone: string;
+    mobileStartsLocked?: boolean;
   }) {
     const stableEntryKey = entry.tempId ?? entry.id;
     const mobileProjectSelectorRef = React.useRef<ProjectSelectorHandle>(null);
@@ -1631,19 +1573,18 @@ const MemoizedTableRow = React.memo(
           onMouseEnter={() => onRowMouseEnter(rowIndex)}
           onMouseLeave={onRowMouseLeave}
         >
-          <TableCell colSpan={8} className="p-3 max-w-0">
+          <TableCell colSpan={8} className="p-4 max-w-0">
             <div className="flex items-start gap-2">
               <span data-bulk-status><DescriptionDraftIcon entryId={entry.id} rowStatus={syncStatus} onRetry={onRetrySync} /></span>
-              <div
+              <label
                 className={cn(
-                  "h-4 w-4 mt-1 flex-shrink-0 cursor-pointer",
+                  "flex h-11 w-11 flex-shrink-0 items-center justify-center cursor-pointer",
                   selectedCell?.rowIndex === rowIndex &&
                     selectedCell?.cellIndex === -1 &&
                     "ring-1 ring-gray-300 dark:ring-gray-500 bg-gray-50 dark:bg-gray-700/50 rounded-md"
                 )}
-                onClick={() => onSelectCell(rowIndex, -1)}
               >
-                {shouldShowCheckbox ? (
+                {(
                   <input
                     type="checkbox"
                     className="h-4 w-4 cursor-pointer"
@@ -1657,8 +1598,8 @@ const MemoizedTableRow = React.memo(
                     }}
                     aria-label={`Select row ${rowIndex + 1}`}
                   />
-                ) : null}
-              </div>
+                )}
+              </label>
               <div className="space-y-0 max-w-full overflow-hidden flex-1">
                 {/* Description */}
                 <div className="max-w-full overflow-hidden">
@@ -1705,8 +1646,8 @@ const MemoizedTableRow = React.memo(
                 </div>
 
                 {/* Project + Time row */}
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <div className="shrink-0 max-w-[52%]">
+                <div className="flex flex-col items-start gap-1">
+                  <div className="min-w-0 w-full [&>button]:min-h-11 [&>div]:min-h-11 [&_button]:max-w-full">
                     <MemoizedProjectSelector
                       ref={mobileProjectSelectorRef}
                       currentProject={entry.project_name || ""}
@@ -1725,7 +1666,7 @@ const MemoizedTableRow = React.memo(
                       data-testid="project-selector"
                     />
                   </div>
-                  <div className="shrink-0 max-w-[48%]">
+                  <div className="min-w-0 max-w-full [&>button]:min-h-11 [&>div]:min-h-11">
                     <MemoizedTimeEditor
                       startTime={entry.start}
                       endTime={entry.stop}
@@ -1754,8 +1695,8 @@ const MemoizedTableRow = React.memo(
                 </div>
 
                 {/* Tags + Duration + Actions row */}
-                <div className="flex items-center justify-between gap-2">
-                  <div className="shrink-0">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0 max-w-full [&>button]:min-h-11 [&>div]:min-h-11">
                     <MemoizedTagSelector
                       currentTags={entry.tags || []}
                       onTagsChange={(newTags) =>
@@ -1772,7 +1713,7 @@ const MemoizedTableRow = React.memo(
                       data-testid="tag-selector"
                     />
                   </div>
-                  <div className="flex items-center shrink-0">
+                  <div className="ml-auto flex items-center shrink-0 [&_button]:min-h-11 [&>div]:min-h-11">
                     <MemoizedDurationEditor
                       duration={entry.duration}
                       startTime={entry.start}
@@ -1799,6 +1740,7 @@ const MemoizedTableRow = React.memo(
                       nextEntryStart={nextEntryStart}
                       data-testid="duration-editor"
                     />
+                    <Button variant="outline" size="icon" className="mx-1 h-11 w-11 rounded-xl" aria-label={isRunningTimeEntry(entry) ? "Stop this timer" : "Continue this activity"} disabled={!!entry.bulkLocked || (mobileStartsLocked && !isRunningTimeEntry(entry))} onClick={() => isRunningTimeEntry(entry) ? onStopTimer(entry) : onStartEntry(entry)}>{isRunningTimeEntry(entry) ? <Square className="h-4 w-4 fill-current"/> : <Play className="h-4 w-4"/>}</Button>
                     <MemoizedActionsMenu
                       entryId={entry.id}
                       onPin={() => onPin(entry)}
@@ -2222,7 +2164,7 @@ const MemoizedTableRow = React.memo(
       onRetrySyncEqual &&
       isFullscreenEqual &&
       timeZoneEqual &&
-      onCheckboxToggleEqual;
+      onCheckboxToggleEqual && prevProps.mobileStartsLocked === nextProps.mobileStartsLocked;
 
     // Debug logging (only for rows 1-3)
     if (
@@ -5607,7 +5549,10 @@ export function TimeTrackerTable({
       projectName: string = "No Project",
       projectColor: string = "#6b7280",
       tags: string[] = [],
-      stopTime?: string
+      stopTime?: string,
+      focusDescription: boolean = true,
+      startOverride?: string,
+      onSaved?: () => void
     ) => {
       console.log("========== START NEW TIME ENTRY ==========");
       // A response from a sync that started before this mutation must never
@@ -5627,7 +5572,7 @@ export function TimeTrackerTable({
       console.log(`[New Entry] Creating entry with temp ID: ${tempId}`);
 
       // Create timestamp once at the start
-      const now = new Date().toISOString();
+      const now = startOverride ?? stopTime ?? new Date().toISOString();
       const isRunning = stopTime === undefined;
 
       // Get project_id from projectName
@@ -5659,7 +5604,7 @@ export function TimeTrackerTable({
           project_color: projectColor,
           start: now,
           stop: isRunning ? "" : stopTime || now,
-          duration: isRunning ? -1 : 0,
+          duration: isRunning ? -1 : Math.max(0, Math.floor((Date.parse(stopTime ?? now) - Date.parse(now)) / 1000)),
           tags,
           tag_ids,
         };
@@ -5696,7 +5641,7 @@ export function TimeTrackerTable({
       // Select the new entry for immediate editing (description cell)
       // In fullscreen: cellIndex 2 (Date, Project, Description)
       // In normal mode: cellIndex 1 (Date, Description)
-      setTimeout(() => {
+      if (focusDescription) setTimeout(() => {
         setSelectedCell({ rowIndex: 0, cellIndex: isFullscreen ? 2 : 1 });
       }, 50);
 
@@ -5938,10 +5883,13 @@ export function TimeTrackerTable({
         }
       };
 
+      if(onSaved){
+        const callbacks=pendingCreateCommitCallbacksRef.current.get(tempId)??new Set<() => void>();
+        callbacks.add(onSaved);
+        pendingCreateCommitCallbacksRef.current.set(tempId,callbacks);
+      }
       queueEntryMutation(
-        runningEntry
-          ? "Stopped previous timer and started new one"
-          : "New time entry started",
+        isRunning ? (runningEntry ? "Stopped previous timer and started new one" : "New time entry started") : "Time entry added",
         tempId,
         undoAction,
         apiCall,
@@ -5997,6 +5945,7 @@ export function TimeTrackerTable({
   );
 
   const handleStopTimer = React.useCallback(async (entry: TimeEntry) => {
+    beginClientMutation();
     entry = getCurrentEntries().find(current => current.id === entry.id || current.tempId === entry.id) ?? entry;
     const now = new Date();
     const start = new Date(entry.start);
@@ -6021,7 +5970,7 @@ export function TimeTrackerTable({
         })
     );
 
-    if (wasQueued) return;
+    if (wasQueued) return true;
 
     try {
       const sessionToken = localStorage.getItem("toggl_session_token");
@@ -6046,11 +5995,13 @@ export function TimeTrackerTable({
             : e
         )
       );
+      return true;
     } catch (error) {
       console.error("Error stopping timer:", error);
       if (!(error instanceof TogglRateLimitError)) toast.error("Failed to stop timer");
+      return false;
     }
-  }, [handleUpdateWithQueue, getCurrentEntries, setTimeEntries]);
+  }, [handleUpdateWithQueue, getCurrentEntries, setTimeEntries, beginClientMutation]);
 
   // Add a ref to track last fetch time for global debouncing
   const lastFetchTimeRef = React.useRef(0);
@@ -8975,6 +8926,20 @@ export function TimeTrackerTable({
     [encryption]
   );
 
+  const mobileTimer = useMobileCurrentEntry(decryptedEntries, projects, availableTags, clientMutationGenerationRef, bulkAccount);
+  let mobileCurrent = mobileTimer.current;
+  if (mobileCurrent && encryption.isE2EEEnabled && !decryptedEntries.some(entry => entry.id === mobileCurrent?.id) && mobileCurrent.description.split(":").length === 3) {
+    const key = encryption.getSessionKey();
+    try { mobileCurrent = {...mobileCurrent, description: key ? decryptDescription(mobileCurrent.description, key, mobileCurrent.id) : "Encrypted entry"}; }
+    catch { if(encryption.isEntryEncrypted(mobileCurrent.id)) mobileCurrent = {...mobileCurrent, description:"Encrypted entry"}; }
+  }
+  if(mobileCurrent && encryption.isE2EEEnabled && !encryption.isUnlocked) mobileCurrent = {...mobileCurrent,description:"Encrypted activity"};
+  const mobileToday = () => {
+    if (searchOpen) handleSearchToggle();
+    const day = parse(formatDateInTimeZone(new Date(), timeZone), "yyyy-MM-dd", new Date());
+    handleDateChange({from: day, to: day});
+  };
+
   // No need to show unlock dialog - it auto-unlocks from localStorage
 
   return (
@@ -8982,17 +8947,30 @@ export function TimeTrackerTable({
     <TooltipProvider delayDuration={0}>
       <div
         className={cn(
-          "overflow-auto overscroll-none",
+          "overflow-auto overscroll-y-contain",
           specialMode ? "space-y-4" : "space-y-6",
           isFullscreen
-            ? "fixed inset-0 z-50 bg-background p-4 fullscreen-mode"
-            : "h-[calc(100vh-8rem)] rounded-xl border p-6 pt-0"
+            ? "fixed inset-0 z-50 bg-background p-4 pb-32 md:pb-4 fullscreen-mode"
+            : "h-[calc(100dvh-6rem)] rounded-xl border-0 px-0 pb-32 pt-0 md:h-[calc(100vh-8rem)] md:border md:p-6 md:pt-0"
         )}
         ref={tableRef}
         onWheel={() => { if (contextId) setContextScrollEnabled(true); }}
         onTouchMove={() => { if (contextId) setContextScrollEnabled(true); }}
         onKeyDown={event => { if (contextId && ["PageUp", "PageDown", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) setContextScrollEnabled(true); }}
       >
+        {mobileTimer.isMobile && <MobileTimeTracker current={mobileCurrent} entries={decryptedEntries} projects={projects} tags={availableTags} account={bulkAccount} persistDraft={!encryption.isE2EEEnabled} locked={encryption.isE2EEEnabled && !encryption.isUnlocked} unavailable={mobileTimer.unavailable} onToday={mobileToday}
+          onStart={(input,onSaved) => {
+            if (bulk.store.hasUnsettled() || (searchOpen && (pendingEntryMutationsRef.current.size || pendingCreateEntryIdsRef.current.size || [...(descriptionDrafts?.drafts.values() ?? [])].some(draft => draft.status !== "synced")))) {
+              toast.info("Finish or undo pending edits before starting a timer from search."); return false;
+            }
+            const project = projects.find(project => project.id === input.projectId);
+            if(input.projectId !== null && !project){toast.info("Choose an active project before continuing this activity.");return false;}
+            const stop = input.minutes === null ? undefined : new Date().toISOString();
+            const start = stop ? new Date(Date.parse(stop) - input.minutes! * 60000).toISOString() : undefined;
+            mobileToday();
+            startNewTimeEntry(input.description, project?.name ?? "No Project", project?.color ?? "#6b7280", availableTags.filter(tag => input.tagIds.includes(tag.id)).map(tag => tag.name), stop, false, start, onSaved);
+            return true;
+          }} onStop={async entry => { if(bulk.store.isLocked(entry.id)){setBulkHistoryOpen(true);return false;} mobileTimer.clear(); const stopped = await handleStopTimer(entry); if(!stopped) mobileTimer.restore(entry); return stopped; }} />}
         {(!!contextId || bulk.batches.length > 0) && <div className="flex flex-wrap items-center justify-end gap-3 pt-4 text-sm">
           {!!contextId && (searchOpen ? <div className="mr-auto min-w-0 flex-1">{searchControls}</div> : <span className="mr-auto text-xs text-muted-foreground">Entry context</span>)}
           {bulk.batches.length > 0 && <Button variant="ghost" size="sm" className="ml-auto h-8 text-xs font-normal text-muted-foreground" onClick={() => setBulkHistoryOpen(true)}>Bulk history{bulk.store.hasUnsettled() ? " · pending" : ""}</Button>}
@@ -9106,7 +9084,7 @@ export function TimeTrackerTable({
                   exactRangeTitle={exactRangeTitle}
                   date={toolbarDate}
                   setDate={handleToolbarDateChange}
-                onResetDate={searchOpen ? () => setSearchDate(getDefaultDateRange(timeZone)) : undefined}
+                onResetDate={searchOpen ? () => setSearchDate(getDefaultDateRange(timeZone)) : () => handleDateChange(getDefaultDateRange(timeZone))}
                 />
                 <MemoizedMobileButtonsRow
                   syncStatus={syncStatus}
@@ -9217,6 +9195,7 @@ export function TimeTrackerTable({
                       onCombineReverse={handleCombineReverse}
                       onStartEntry={handleCopyAndStartEntry}
                       onStopTimer={handleStopTimer}
+                      mobileStartsLocked={encryption.isE2EEEnabled && !encryption.isUnlocked}
                       isPinned={isPinned(entry.id.toString())}
                       projects={projects}
                       availableTags={availableTags}

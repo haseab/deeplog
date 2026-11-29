@@ -449,144 +449,150 @@ async function handlePOST(request: NextRequest) {
   try {
     const { sessionToken, workspaceId, userId } = await setupSessionApi(request);
     const body = await request.json();
-    const { description, start, project_name, tag_ids } = body;
-    if (body.project_id !== undefined && body.project_id !== null && (!Number.isSafeInteger(body.project_id) || body.project_id <= 0)) return createErrorResponse("Invalid project ID", 400);
+    const { description, start, stop, project_name, tag_ids } = body;
+    const hasStop = stop !== undefined && stop !== null;
+    if (typeof start !== "string" || !Number.isFinite(Date.parse(start)))
+      return createErrorResponse("A valid start time is required", 400);
+    if (
+      hasStop &&
+      (typeof stop !== "string" ||
+        !Number.isFinite(Date.parse(stop)) ||
+        Date.parse(stop) < Date.parse(start))
+    )
+      return createErrorResponse("End must be at or after start", 400);
+    if (
+      body.project_id !== undefined &&
+      body.project_id !== null &&
+      (!Number.isSafeInteger(body.project_id) || body.project_id <= 0)
+    )
+      return createErrorResponse("Invalid project ID", 400);
 
     return await serializeTimerStart(userId, async () => {
       let stoppedEntry: Record<string, unknown> | null = null;
 
-      // First, get the current running time entry
-      const currentEntryResponse = await togglFetch(
-      "https://track.toggl.com/api/v9/me/time_entries/current",
-      {
-        headers: {
-          Accept: "application/json",
-          Authorization: `Bearer ${sessionToken}`,
-        },
-      }
-    );
-
-    if (!currentEntryResponse.ok) {
-      if (currentEntryResponse.status === 401) {
-        return createErrorResponse(
-          "Session expired - please reauthenticate",
-          401
-        );
-      }
-      const errorText = await currentEntryResponse.text();
-      console.error(
-        "Get current entry error:",
-        currentEntryResponse.status,
-        errorText
-      );
-      throw new Error("Failed to fetch current time entry from Toggl");
-    }
-
-      const currentEntry = await currentEntryResponse.json();
-
-    // If there's a current entry, stop it using the dedicated stop endpoint
-      if (currentEntry?.id) {
-      const stopResponse = await togglFetch(
-        `https://track.toggl.com/api/v9/workspaces/${workspaceId}/time_entries/${currentEntry.id}/stop`,
-        {
-          method: "PATCH",
-          headers: {
-            Accept: "application/json",
-            Authorization: `Bearer ${sessionToken}`,
+      if (!hasStop) {
+        // First, get the current running time entry
+        const currentEntryResponse = await togglFetch(
+          "https://track.toggl.com/api/v9/me/time_entries/current",
+          {
+            headers: {
+              Accept: "application/json",
+              Authorization: `Bearer ${sessionToken}`,
+            },
           },
-        }
-      );
+        );
 
-        if (!stopResponse.ok) {
-        if (stopResponse.status === 401) {
-          return createErrorResponse(
-            "Session expired - please reauthenticate",
-            401
+        if (!currentEntryResponse.ok) {
+          if (currentEntryResponse.status === 401) {
+            return createErrorResponse("Session expired - please reauthenticate", 401);
+          }
+          const errorText = await currentEntryResponse.text();
+          console.error("Get current entry error:", currentEntryResponse.status, errorText);
+          throw new Error("Failed to fetch current time entry from Toggl");
+        }
+
+        const currentEntry = await currentEntryResponse.json();
+
+        // If there's a current entry, stop it using the dedicated stop endpoint
+        if (currentEntry?.id) {
+          const stopResponse = await togglFetch(
+            `https://track.toggl.com/api/v9/workspaces/${workspaceId}/time_entries/${currentEntry.id}/stop`,
+            {
+              method: "PATCH",
+              headers: {
+                Accept: "application/json",
+                Authorization: `Bearer ${sessionToken}`,
+              },
+            },
           );
+
+          if (!stopResponse.ok) {
+            if (stopResponse.status === 401) {
+              return createErrorResponse("Session expired - please reauthenticate", 401);
+            }
+            const errorText = await stopResponse.text();
+            console.error("Stop entry error:", stopResponse.status, errorText);
+            throw new Error("Failed to stop current time entry");
+          }
+          stoppedEntry = await stopResponse.json().catch(() => null);
         }
-        const errorText = await stopResponse.text();
-        console.error("Stop entry error:", stopResponse.status, errorText);
-        throw new Error("Failed to stop current time entry");
-        }
-        stoppedEntry = await stopResponse.json().catch(() => null);
       }
 
-    // If project_name is provided, find the project_id
-    let project_id: number | null | undefined = body.project_id;
-    if (project_id === undefined && project_name && project_name !== "No Project") {
-      const projectsResponse = await togglFetch(
-        `https://track.toggl.com/api/v9/workspaces/${workspaceId}/projects?page=1&per_page=200&active=true&only_me=true&sort_field=client_name&pinned=false`,
+      // If project_name is provided, find the project_id
+      let project_id: number | null | undefined = body.project_id;
+      if (project_id === undefined && project_name && project_name !== "No Project") {
+        const projectsResponse = await togglFetch(
+          `https://track.toggl.com/api/v9/workspaces/${workspaceId}/projects?page=1&per_page=200&active=true&only_me=true&sort_field=client_name&pinned=false`,
+          {
+            headers: {
+              Accept: "application/json",
+              Authorization: `Bearer ${sessionToken}`,
+            },
+          },
+        );
+
+        if (projectsResponse.ok) {
+          const projects: Project[] = await projectsResponse.json();
+          const matchedProject = projects.find((p) => p.name === project_name);
+          if (matchedProject) {
+            project_id = matchedProject.id;
+          }
+        }
+      }
+
+      // Create new time entry data for Toggl API
+      const timeEntryData: {
+        description: string;
+        start: string;
+        wid: string | number;
+        duration: number;
+        stop?: string;
+        created_with: string;
+        project_id?: number;
+        tag_ids?: number[];
+      } = {
+        description: description || "",
+        start: start,
+        wid: workspaceId, // Use 'wid' instead of 'workspace_id'
+        duration: hasStop ? Math.floor((Date.parse(stop) - Date.parse(start)) / 1000) : -1,
+        ...(hasStop ? { stop } : {}),
+        created_with: "deeplog",
+      };
+
+      // Add project_id if found
+      if (project_id) {
+        timeEntryData.project_id = project_id;
+      }
+
+      // Add tag_ids if provided
+      if (tag_ids && Array.isArray(tag_ids) && tag_ids.length > 0) {
+        timeEntryData.tag_ids = tag_ids;
+      }
+
+      // Create the new time entry using Toggl API
+      const createResponse = await togglFetch(
+        `https://track.toggl.com/api/v9/workspaces/${workspaceId}/time_entries`,
         {
+          method: "POST",
           headers: {
+            "Content-Type": "application/json",
             Accept: "application/json",
             Authorization: `Bearer ${sessionToken}`,
           },
-        }
+          body: JSON.stringify(timeEntryData),
+        },
       );
 
-      if (projectsResponse.ok) {
-        const projects: Project[] = await projectsResponse.json();
-        const matchedProject = projects.find((p) => p.name === project_name);
-        if (matchedProject) {
-          project_id = matchedProject.id;
+      if (!createResponse.ok) {
+        if (createResponse.status === 401) {
+          return createErrorResponse("Session expired - please reauthenticate", 401);
         }
+        const errorText = await createResponse.text();
+        console.error("Create API error:", createResponse.status, errorText);
+        throw new Error("Failed to create time entry in Toggl");
       }
-    }
 
-    // Create new time entry data for Toggl API
-    const timeEntryData: {
-      description: string;
-      start: string;
-      wid: string | number;
-      duration: number;
-      created_with: string;
-      project_id?: number;
-      tag_ids?: number[];
-    } = {
-      description: description || "",
-      start: start,
-      wid: workspaceId, // Use 'wid' instead of 'workspace_id'
-      duration: -1, // Negative duration indicates running timer
-      created_with: "deeplog",
-    };
-
-    // Add project_id if found
-    if (project_id) {
-      timeEntryData.project_id = project_id;
-    }
-
-    // Add tag_ids if provided
-    if (tag_ids && Array.isArray(tag_ids) && tag_ids.length > 0) {
-      timeEntryData.tag_ids = tag_ids;
-    }
-
-    // Create the new time entry using Toggl API
-    const createResponse = await togglFetch(
-      `https://track.toggl.com/api/v9/workspaces/${workspaceId}/time_entries`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-          Authorization: `Bearer ${sessionToken}`,
-        },
-        body: JSON.stringify(timeEntryData),
-      }
-    );
-
-    if (!createResponse.ok) {
-      if (createResponse.status === 401) {
-        return createErrorResponse(
-          "Session expired - please reauthenticate",
-          401
-        );
-      }
-      const errorText = await createResponse.text();
-      console.error("Create API error:", createResponse.status, errorText);
-      throw new Error("Failed to create time entry in Toggl");
-    }
-
-    const createdEntry = await createResponse.json();
+      const createdEntry = await createResponse.json();
 
       return new Response(JSON.stringify({ createdEntry, stoppedEntry }), {
         status: 201,
@@ -601,10 +607,7 @@ async function handlePOST(request: NextRequest) {
       if (error.message === "Toggl session token is required") {
         return createErrorResponse(error.message, 400);
       }
-      if (
-        error.message.includes("session expired") ||
-        error.message.includes("reauthenticate")
-      ) {
+      if (error.message.includes("session expired") || error.message.includes("reauthenticate")) {
         return createErrorResponse(error.message, 401);
       }
       if (error.message === "No workspaces found") {
