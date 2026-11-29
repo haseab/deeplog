@@ -1,0 +1,29 @@
+import Foundation
+
+/// A temporary transfer fault must never become an intentional user pause.
+public struct CollectionControl:Equatable,Sendable {
+    public private(set) var pausedByUser:Bool
+    public private(set) var retryAfter:Date?
+    public init(pausedByUser:Bool=false){self.pausedByUser=pausedByUser}
+    public var wantsCollection:Bool {!pausedByUser}
+    public func mayTransfer(at now:Date,bluetoothOn:Bool=true)->Bool {
+        bluetoothOn && wantsCollection && (retryAfter.map{now >= $0} ?? true)
+    }
+    public mutating func start(){pausedByUser=false;retryAfter=nil}
+    public mutating func pause(){pausedByUser=true;retryAfter=nil}
+    public mutating func storageFailure(at now:Date){retryAfter=now.addingTimeInterval(30)}
+    public mutating func clearRetry(){retryAfter=nil}
+}
+public struct CollectionDiagnostics:Codable,Sendable {
+    public let manuallyPaused:Bool
+    public let transferActive:Bool
+    public let pendingUploads:Int
+    public let pendingAudioSeconds:Double?
+    public let activeUploads:Int
+    public let scheduledUploads:Int
+    public let nextUploadRetryAt:String?
+    public let collectionRetryAt:String?
+    public let uploadProblem:String?
+    public let issue:String
+    public let saveFailure:String?
+}

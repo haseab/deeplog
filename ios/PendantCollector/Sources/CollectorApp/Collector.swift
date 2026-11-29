@@ -1,68 +1,74 @@
 import CoreBluetooth
 import Foundation
 import SwiftUI
+import Observation
 import UIKit
 #if SWIFT_PACKAGE
 import CollectorCore
 #endif
 
-@MainActor final class CollectorModel:NSObject,ObservableObject,@preconcurrency CBCentralManagerDelegate,@preconcurrency CBPeripheralDelegate {
+@MainActor @Observable final class CollectorModel:NSObject,@preconcurrency CBCentralManagerDelegate,@preconcurrency CBPeripheralDelegate {
     static let shared=CollectorModel()
     let session=CollectorSession()
     let store:PageStore
-    @Published var status="Ready to connect."
-    @Published var pagesSaved=0
-    @Published var pendingUploads=0
-    @Published var pendingAudioSeconds:Double?=0
-    @Published var enabled=false
-    @Published var issue=""
-    @Published var priorGap=false
-    @Published var recordingState:UInt64?
-    @Published var deviceWifiConnected:Bool?
-    @Published var lastAudioReceived:Date?
-    @Published var localAudioWaiting=false
-    @Published var pendingAudioKnown=false
-    @Published var lastDeviceContact:Date?
-    @Published var battery:Wire.Battery?
-    @Published var batteryObservedAt:Date?
-    @Published var isConnected=false
-    @Published var networkName="Checking network"
-    @Published var needsAccessorySetup=false
-    @Published var setupNeedsRelaunch=false
-    @Published var backgroundRecoveryEnabled=false
-    @Published var progress=CollectionProgress(oldest:0,newest:nil,free:nil,total:nil,savedThrough:nil)
-    @Published var lastUpload:Date?
-    @Published var serverProgress:ServerProgress?
-    @Published var serverContact:Date?
+    var status="Ready to connect."
+    var pagesSaved=0
+    var pendingUploads=0
+    var pendingAudioSeconds:Double?=0
+    private var control=CollectionControl()
+    var enabled:Bool {control.wantsCollection}
+    var collectionRetryAt:Date? {control.retryAfter}
+    var manuallyPaused:Bool {control.pausedByUser}
+    var issue=""
+    private(set) var saveFailure:String?
+    var priorGap=false
+    var recordingState:UInt64?
+    var deviceWifiConnected:Bool?
+    var lastAudioReceived:Date?
+    private(set) var lastPageReceived:Date?
+    var localAudioWaiting=false
+    var pendingAudioKnown=false
+    var lastDeviceContact:Date?
+    var battery:Wire.Battery?
+    var batteryObservedAt:Date?
+    var isConnected=false
+    var networkName="Checking network"
+    var needsAccessorySetup=false
+    var setupNeedsRelaunch=false
+    var backgroundRecoveryEnabled=false
+    var progress=CollectionProgress(oldest:0,newest:nil,free:nil,total:nil,savedThrough:nil)
+    var lastUpload:Date?
+    var serverProgress:ServerProgress?
+    var serverContact:Date?
     private let network=ConnectionMonitor()
-    private var accessorySetup:AnyObject?
-    private var tailFlush:Task<Void,Never>?
-    private var storageSnapshot:Wire.Storage?
-    private var central:CBCentralManager!
-    private var peripheral:CBPeripheral?
-    private var tx:CBCharacteristic?
-    private var stream:CollectorStream?
-    private var assembler=Wire.Reassembler()
-    private var writes=[Wire.Command]()
-    private var counter:UInt64=0
-    private var downloading=false
+    @ObservationIgnored private var accessorySetup:AnyObject?
+    @ObservationIgnored private var tailFlush:Task<Void,Never>?
+    @ObservationIgnored private var storageSnapshot:Wire.Storage?
+    @ObservationIgnored private var central:CBCentralManager!
+    @ObservationIgnored private var peripheral:CBPeripheral?
+    @ObservationIgnored private var tx:CBCharacteristic?
+    @ObservationIgnored private var stream:CollectorStream?
+    @ObservationIgnored private var assembler=Wire.Reassembler()
+    @ObservationIgnored private var writes=[Wire.Command]()
+    @ObservationIgnored private var counter:UInt64=0
+    private(set) var downloading=false
     private var bundleThreshold:Int {(progress.pagesToDownload ?? 0)>96 ? 96:8}
-    private var saving=0
-    private var readCount=0
-    private var flushPartial=false
-    private var downloadDeadline=Date.distantFuture
-    private var target:UInt64?
-    private var completedReadThrough:UInt64?
-    private var ackLimit:UInt64?
-    private var awaitingAck=false
-    private var timer:Timer?
-    private var synchronizing=false
-    private var syncAgain=false
-    private var handlingStorage=false
-    private var pendingStorage:Wire.Storage?
-    private var transportGeneration:UInt64=0
-    private var freshStreamOnConnect=false
-    private var receivedBluetoothState=false
+    @ObservationIgnored private var saving=0
+    @ObservationIgnored private var readCount=0
+    @ObservationIgnored private var flushPartial=false
+    @ObservationIgnored private var downloadDeadline=Date.distantFuture
+    @ObservationIgnored private var target:UInt64?
+    @ObservationIgnored private var completedReadThrough:UInt64?
+    @ObservationIgnored private var ackLimit:UInt64?
+    @ObservationIgnored private var awaitingAck=false
+    @ObservationIgnored private var timer:Timer?
+    @ObservationIgnored private var synchronizing=false
+    @ObservationIgnored private var syncAgain=false
+    @ObservationIgnored private var handlingStorage=false
+    @ObservationIgnored private var pendingStorage:Wire.Storage?
+    @ObservationIgnored private var transportGeneration:UInt64=0
+    @ObservationIgnored private var freshStreamOnConnect=false
+    @ObservationIgnored private var receivedBluetoothState=false
     private static let service=CBUUID(string:"632DE001-604C-446B-A80F-7963E950F3FB")
     private static let writeID=CBUUID(string:"632DE002-604C-446B-A80F-7963E950F3FB")
     private static let notifyID=CBUUID(string:"632DE003-604C-446B-A80F-7963E950F3FB")
@@ -82,7 +88,8 @@ import CollectorCore
             await self.sync()
         }
         BackgroundUploads.shared.activate()
-        enabled=UserDefaults.standard.bool(forKey:"collector.enabled")
+        control=CollectionControl(pausedByUser:UserDefaults.standard.bool(forKey:"collector.manuallyPaused"))
+        UserDefaults.standard.set(enabled,forKey:"collector.enabled")
         freshStreamOnConnect=UserDefaults.standard.bool(forKey:"collector.freshPairing")
         if let at=UserDefaults.standard.object(forKey:"collector.lastUpload") as? Double {lastUpload=Date(timeIntervalSince1970:at)}
         network.onChange={ [weak self] name,online in
@@ -94,7 +101,8 @@ import CollectorCore
             if let data=try? await store.activityStatus(),let saved=try? JSONDecoder().decode(ServerProgress.self,from:data){serverProgress=saved}
             try? await store.recoverBundles();await sync()
         }
-        timer=Timer.scheduledTimer(withTimeInterval:15,repeats:true){ [weak self] _ in Task{@MainActor in await self?.tick()} }
+        let ticker=Timer(timeInterval:15,repeats:true){[weak self] _ in Task{@MainActor in await self?.tick()}}
+        timer=ticker;RunLoop.main.add(ticker,forMode:.common)
     }
     private func prepareAccessoryAuthorization() {
         if #available(iOS 18.0,*) {
@@ -134,6 +142,14 @@ import CollectorCore
         }else{await sync()}
     }
     func refresh() {serverContact=nil;refreshConnection();BackgroundWork.perform{await self.backgroundWake()}}
+    func isDeviceTransferActive(at now:Date)->Bool {
+        enabled && downloading && isConnected && (lastPageReceived.map{now.timeIntervalSince($0)<10} ?? false)
+    }
+    func isServerWorking(at now:Date)->Bool {
+        guard let contacted=serverContact,now.timeIntervalSince(contacted)<45,
+              let server=serverProgress,server.processing>0,server.workerAvailable==true else{return false}
+        return true
+    }
     func retryUploads() {
         BackgroundUploads.shared.retryNow()
         BackgroundWork.perform{await self.sync()}
@@ -146,8 +162,14 @@ import CollectorCore
         let through=try? await store.savedThrough(pendant:stream.pendant,stream:stream.id)
         progress=CollectionProgress(oldest:storage.oldest,newest:storage.newest,free:storage.free,total:storage.total,savedThrough:through)
     }
+    private func observeContact() {
+        let now=Date()
+        if lastDeviceContact.map({now.timeIntervalSince($0)>=1}) ?? true {lastDeviceContact=now}
+    }
     private func observeBattery(_ value:Wire.Battery?) {
-        guard let value else{return};battery=value;batteryObservedAt=Date()
+        guard let value else{return}
+        if battery?.percent != value.percent || battery?.state != value.state {battery=value}
+        batteryObservedAt=Date()
     }
     private func makeCentralManager() {
         receivedBluetoothState=false
@@ -195,13 +217,19 @@ import CollectorCore
         }
         let authorization=String(describing:CBCentralManager.authorization)
         let collecting=enabled,connected=peripheral?.state == .connected,contact=lastDeviceContact
-        isConnected=connected
+        if isConnected != connected {isConnected=connected}
+        let uploads=BackgroundUploads.shared,formatter=ISO8601DateFormatter()
+        let diagnostic=CollectionDiagnostics(manuallyPaused:manuallyPaused,transferActive:downloading && enabled,
+            pendingUploads:pendingUploads,pendingAudioSeconds:pendingAudioSeconds,activeUploads:uploads.activeTransfers,
+            scheduledUploads:uploads.scheduledTransfers,nextUploadRetryAt:uploads.nextRetryAt.map{formatter.string(from:$0)},
+            collectionRetryAt:collectionRetryAt.map{formatter.string(from:$0)},uploadProblem:uploads.lastProblem,issue:issue,saveFailure:saveFailure)
         Task{try? await store.observeConnection(radio:radio,authorization:authorization,
-            collecting:collecting,connected:connected,lastContact:contact,backgroundRecovery:backgroundRecoveryEnabled,setupNeeded:needsAccessorySetup,audioReceivedAt:lastAudioReceived)}
+            collecting:collecting,connected:connected,lastContact:contact,backgroundRecovery:backgroundRecoveryEnabled,
+            setupNeeded:needsAccessorySetup,audioReceivedAt:lastAudioReceived,diagnostics:diagnostic)}
     }
     func start() {
         guard session.signedIn else{return}
-        enabled=true;issue="";UserDefaults.standard.set(true,forKey:"collector.enabled")
+        control.start();issue="";UserDefaults.standard.set(false,forKey:"collector.manuallyPaused");UserDefaults.standard.set(true,forKey:"collector.enabled");BackgroundUploads.shared.retryNow()
         if needsAccessorySetup {setupAccessory()}else if central?.state == .poweredOn {discover()}
         Task{await sync()}
     }
@@ -210,8 +238,9 @@ import CollectorCore
         let previous=stream
         let device=peripheral
         peripheral?.delegate=nil;resetTransport();peripheral=nil;stream=nil
-        freshStreamOnConnect=true;enabled=true;issue=""
+        freshStreamOnConnect=true;control.start();issue=""
         UserDefaults.standard.set(true,forKey:"collector.freshPairing")
+        UserDefaults.standard.set(false,forKey:"collector.manuallyPaused")
         UserDefaults.standard.set(true,forKey:"collector.enabled")
         UserDefaults.standard.removeObject(forKey:"collector.peripheral")
         if central?.state == .poweredOn {
@@ -228,9 +257,9 @@ import CollectorCore
         }
     }
     func pause() {
-        enabled=false;UserDefaults.standard.set(false,forKey:"collector.enabled")
+        control.pause();UserDefaults.standard.set(true,forKey:"collector.manuallyPaused");UserDefaults.standard.set(false,forKey:"collector.enabled")
         if downloading {send(.recordOnly);downloading=false}
-        status="Paused. The Pendant keeps recording offline."
+        status="Collection paused by you. Saved recordings continue uploading."
         BackgroundWork.perform{if self.saving==0 {await self.flush()}else{await self.sync()}}
     }
     func centralManagerDidUpdateState(_ central:CBCentralManager) {
@@ -242,7 +271,7 @@ import CollectorCore
         defer{publishConnection()}
         if central.state == .poweredOn {
             if enabled,session.signedIn {status="Finding Pendant…";discover()}
-            else {status="Paused. Saved pages remain queued."}
+            else {status="Collection paused by you. Saved recordings continue uploading."}
         }else{
             peripheral?.delegate=nil;resetTransport();peripheral=nil
             switch central.state {
@@ -340,7 +369,7 @@ import CollectorCore
             let payload=assembler.accept(data) else{return}
         if downloading,let index=Wire.storagePageIndex(payload) {persistPage(payload,index:index);return}
         guard let reply=Wire.Reply(payload) else{return}
-        lastDeviceContact=Date()
+        observeContact()
         switch reply {
         case .firmware:break
         case .battery(let battery):observeBattery(battery)
@@ -351,18 +380,34 @@ import CollectorCore
     }
     private func persistPage(_ payload:Data,index:UInt64) {
         guard downloading,let stream else{return}
-        observeBattery(Wire.pageBattery(payload));lastDeviceContact=Date()
+        observeBattery(Wire.pageBattery(payload));observeContact()
+        if lastPageReceived.map({Date().timeIntervalSince($0)>=1}) ?? true {lastPageReceived=Date()}
         saving+=1;readCount+=1;downloadDeadline=Date().addingTimeInterval(25)
         if target.map({index >= $0})==true {target=nil;completedReadThrough=index;flushPartial=true}
         Task {
             do {if try await store.append(payload,index:index,pendant:stream.pendant,stream:stream.id){
                 pagesSaved+=1
-                if let seconds=Wire.audioDuration(payload),seconds>0 {
+                control.clearRetry()
+                if issue=="A recording could not be saved. Originals are retained; transfer will retry automatically." {issue=""}
+                if let seconds=Wire.audioDuration(payload),seconds>0,
+                   lastAudioReceived.map({Date().timeIntervalSince($0)>=1}) ?? true {
                     lastAudioReceived=Date()
                     UserDefaults.standard.set(lastAudioReceived!.timeIntervalSince1970,forKey:"collector.lastAudioReceived")
                 }
             }}
-            catch {issue="Could not save a recording. Collection paused; no pending recordings were released.";pause()}
+            catch {
+                if let custody=error as? CustodyError {
+                    switch custody {
+                    case .conflictingPage:saveFailure="source_conflict"
+                    case .missingPage:saveFailure="source_missing"
+                    case .unknownStream:saveFailure="stream_unavailable"
+                    case .checkpointBeyondLocalCopy:saveFailure="checkpoint_conflict"
+                    }
+                }else{saveFailure="file_error_"+String((error as NSError).code)}
+                control.storageFailure(at:Date());downloading=false;send(.recordOnly)
+                issue="A recording could not be saved. Originals are retained; transfer will retry automatically."
+                status="Transfer interrupted. Retrying automatically."
+            }
             saving-=1
             if saving==0 {
                 if !downloading || flushPartial {
@@ -419,7 +464,7 @@ import CollectorCore
             }
             guard generation==transportGeneration,peripheral === device else{return}
             await updateProgress()
-            if enabled,!downloading,storage.newest != nil {
+            if control.mayTransfer(at:Date()),!downloading,storage.newest != nil {
                 downloading=true;downloadDeadline=Date().addingTimeInterval(25);readCount=0;target=progress.lastCompletePage;status="Syncing recordings…";send(.download)
             }
             await sync()
@@ -478,6 +523,7 @@ import CollectorCore
     }
     private func tick()async {
         publishConnection()
+        if let retry=control.retryAfter,Date()>=retry,enabled {control.clearRetry()}
         if let manager=central,manager.state == .poweredOn,
            status=="Bluetooth is off. Collection will reconnect when it is on." {applyBluetoothState(manager)}
         // Quiet audio is not a reason to turn off the persistent flash-page stream.

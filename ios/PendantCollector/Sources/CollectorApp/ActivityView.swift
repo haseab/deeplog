@@ -1,131 +1,145 @@
 import SwiftUI
 
-struct PendantActivityView: View {
-    @ObservedObject var model: CollectorModel
-    @State private var selectedID: String?
-    var body: some View {
+struct PendantActivityView:View {
+    let model:CollectorModel
+    var body:some View {
         DeepCard {
-            SwiftUI.TimelineView(.periodic(from:.now,by:1)) { context in
-                VStack(alignment:.leading,spacing:18) {
-                    reception(now:context.date)
-                    if let activity=model.serverProgress?.activity {
-                        HStack(alignment:.firstTextBaseline) {
-                            VStack(alignment:.leading,spacing:5) {
-                                Text(total(activity)).font(.system(size:34,weight:.semibold,design:.rounded)).monospacedDigit()
-                                Text("audio processed · all time").font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer(minLength:8)
-                            if (model.serverProgress?.processing ?? 0)>0 {
-                                ProgressView().controlSize(.small).accessibilityLabel("Transcribing")
-                            }
-                        }
-                        VStack(alignment:.leading,spacing:10) {
-                            HStack {
-                                Text("Past hour").font(.subheadline.weight(.medium))
-                                Spacer()
-                                Text(AudioTime.text(activity.processedLastHourSeconds)).font(.subheadline).monospacedDigit()
-                            }
-                            chart(activity)
-                            if let selected=activity.buckets.first(where:{$0.id==selectedID}) {
-                                HStack {
-                                    Text(ArchiveTime.date(selected.at) ?? .distantPast,format:.dateTime.hour().minute())
-                                    Spacer()
-                                    Text("\(AudioTime.text(selected.processedSeconds)) processed")
-                                }.font(.caption).monospacedDigit()
-                            }else{
-                                HStack {
-                                    Text("60 min ago")
-                                    Spacer()
-                                    Text("Now")
-                                }.font(.caption2).foregroundStyle(.secondary)
-                            }
-                        }
+            VStack(alignment:.leading,spacing:18) {
+                AudioReceptionStatus(model:model)
+                if let activity=model.serverProgress?.activity {
+                    HStack(alignment:.firstTextBaseline) {
                         VStack(alignment:.leading,spacing:5) {
-                            if activity.unmeasuredRecordings>0 {
-                                Text("Earlier audio is still being measured. This total includes confirmed durations.")
-                            }else{
-                                Text("Each bar shows audio finished in one minute. Retries count once.")
-                            }
-                            if let sampled=ArchiveTime.date(activity.sampledAt),context.date.timeIntervalSince(sampled)>45 {
-                                HStack(spacing:4) {
-                                    Image(systemName:"clock")
-                                    Text("Last confirmed")
-                                    Text(sampled,style:.relative)
-                                    Text("ago")
-                                }.foregroundStyle(.orange)
-                            }
-                        }.font(.caption).foregroundStyle(.secondary)
-                    }else{
-                        HStack(spacing:10) {
-                            ProgressView().controlSize(.small)
-                            Text("Checking confirmed audio time…").font(.subheadline).foregroundStyle(.secondary)
+                            Text(activity.processedSeconds==0 && activity.unmeasuredRecordings>0 ? "Measuring":AudioTime.text(activity.processedSeconds))
+                                .font(.system(size:34,weight:.semibold,design:.rounded)).monospacedDigit()
+                            Text("audio processed · all time").font(.caption).foregroundStyle(.secondary)
                         }
+                        Spacer(minLength:8)
+                        ServerProcessingIndicator(model:model)
+                    }
+                    ActivityHistory(activity:activity)
+                    if activity.unmeasuredRecordings>0 {
+                        Text("Earlier audio is still being measured. This total includes confirmed durations.").font(.caption).foregroundStyle(.secondary)
+                    }
+                }else{
+                    HStack(spacing:10) {
+                        ProgressView().controlSize(.small)
+                        Text("Checking confirmed audio time…").font(.subheadline).foregroundStyle(.secondary)
                     }
                 }
             }
         }
     }
-    private func total(_ activity:ConfirmedActivity)->String {
-        if activity.processedSeconds==0 && activity.unmeasuredRecordings>0 {return "Measuring"}
-        return AudioTime.text(activity.processedSeconds)
-    }
-    @ViewBuilder private func reception(now:Date)->some View {
-        let receiving=model.enabled && model.isConnected && AudioTime.isReceiving(last:model.lastAudioReceived,now:now)
-        HStack(spacing:9) {
-            Image(systemName:receiving ? "arrow.down.circle.fill":"circle")
-                .foregroundStyle(receiving ? Color.green:Color.secondary)
-                .symbolEffect(.bounce,value:model.lastAudioReceived)
-                .accessibilityHidden(true)
-            VStack(alignment:.leading,spacing:3) {
-                Text(receiving ? "Receiving audio":model.enabled ? (model.isConnected ? "Ready for audio":"Waiting for Pendant"):"Syncing paused")
-                    .font(.subheadline.weight(.medium))
-                if let last=model.lastAudioReceived {
-                    HStack(spacing:3) {
-                        Text("Last audio saved")
-                        Text(last,style:.relative)
-                        Text("ago")
-                    }.font(.caption).foregroundStyle(.secondary)
-                }else{
-                    Text("Lights up when new audio is saved on your phone.").font(.caption).foregroundStyle(.secondary)
+}
+private struct AudioReceptionStatus:View {
+    let model:CollectorModel
+    var body:some View {
+        SwiftUI.TimelineView(.periodic(from:.now,by:2)) { context in
+            let receiving=model.enabled && model.isConnected && AudioTime.isReceiving(last:model.lastAudioReceived,now:context.date)
+            HStack(spacing:9) {
+                Circle().fill(receiving ? Color.green:Color.secondary.opacity(0.3)).frame(width:8,height:8).accessibilityHidden(true)
+                VStack(alignment:.leading,spacing:3) {
+                    Text(receiving ? "Receiving audio":model.enabled ? (model.isConnected ? "Ready for audio":"Waiting for Pendant"):"Collection paused")
+                        .font(.subheadline.weight(.medium))
+                    if let last=model.lastAudioReceived {
+                        HStack(spacing:3) {Text("Last audio saved");Text(last,style:.relative);Text("ago")}
+                            .font(.caption).foregroundStyle(.secondary)
+                    }else{Text("Lights up when new audio is saved.").font(.caption).foregroundStyle(.secondary)}
                 }
+                Spacer(minLength:0)
             }
-            Spacer(minLength:0)
         }
     }
-    private func chart(_ activity:ConfirmedActivity)->some View {
-        let buckets=activity.buckets
-        let peak=max(1,buckets.map(\.processedSeconds).max() ?? 0)
-        return GeometryReader { geometry in
-            HStack(alignment:.bottom,spacing:2) {
-                ForEach(buckets) { bucket in
-                    RoundedRectangle(cornerRadius:1.5)
-                        .fill(bucket.id==selectedID ? Color.green:DeepTheme.ink.opacity(bucket.processedSeconds>0 ? 0.85:0.08))
-                        .frame(maxWidth:.infinity)
-                        .frame(height:bucket.processedSeconds>0 ? max(3,70*bucket.processedSeconds/peak):1)
-                }
+}
+private struct ActivityHistory:View {
+    let activity:ConfirmedActivity
+    @State private var selectedID:String?
+    private var selected:ActivityBucket? {activity.buckets.first{$0.id==selectedID}}
+    var body:some View {
+        VStack(alignment:.leading,spacing:10) {
+            HStack {
+                Text("Past hour").font(.subheadline.weight(.medium))
+                Spacer()
+                Text(AudioTime.text(activity.processedLastHourSeconds)).font(.subheadline).monospacedDigit()
             }
-            .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.bottom)
-            .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance:0).onChanged { gesture in
-                guard !buckets.isEmpty,geometry.size.width>0 else{return}
-                let index=max(0,min(buckets.count-1,Int(gesture.location.x/geometry.size.width*Double(buckets.count))))
-                selectedID=buckets[index].id
-            })
-            .accessibilityElement(children:.ignore)
-            .accessibilityLabel("Audio processed during the past hour")
-            .accessibilityValue(AudioTime.text(activity.processedLastHourSeconds))
-            .accessibilityHint("Swipe up or down to inspect each minute.")
-            .accessibilityAdjustableAction { direction in
-                guard !buckets.isEmpty else{return}
-                let current=buckets.firstIndex(where:{$0.id==selectedID}) ?? buckets.count-1
-                let index=max(0,min(buckets.count-1,current+(direction == .increment ? 1:-1)))
-                selectedID=buckets[index].id
+            chart.frame(height:76)
+            Group {
+                if let selected {
+                    HStack {
+                        Text(ArchiveDate.parse(selected.at) ?? .distantPast,format:.dateTime.hour().minute())
+                        Spacer()
+                        Text("\(AudioTime.text(selected.processedSeconds)) processed")
+                    }.font(.caption).monospacedDigit()
+                }else{ActivityWindowFooter(sampledAt:ArchiveDate.parse(activity.sampledAt))}
+            }.frame(height:18)
+            Text("Each bar shows audio finished in one minute. Retries count once.").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+    private var chart:some View {
+        Canvas { context,size in
+            let buckets=activity.buckets
+            guard !buckets.isEmpty else{return}
+            let peak=max(1,buckets.map(\.processedSeconds).max() ?? 0),step=size.width/Double(buckets.count)
+            for (index,bucket) in buckets.enumerated() {
+                let height=bucket.processedSeconds>0 ? max(3,70*bucket.processedSeconds/peak):1
+                let rect=CGRect(x:Double(index)*step,y:size.height-height,width:max(1,step-2),height:height)
+                context.fill(Path(roundedRect:rect,cornerRadius:1.5),with:.color(bucket.id==selectedID ? .green:DeepTheme.ink.opacity(bucket.processedSeconds>0 ? 0.85:0.08)))
             }
-            if buckets.allSatisfy({$0.processedSeconds==0}) {
-                Text("No audio finished in this hour").font(.caption).foregroundStyle(.secondary)
-                    .frame(maxWidth:.infinity,maxHeight:.infinity).allowsHitTesting(false)
+        }
+        .contentShape(Rectangle())
+        .overlay {
+            GeometryReader { geometry in
+                Color.clear.contentShape(Rectangle())
+                    .onTapGesture(coordinateSpace:.local){point in select(at:point.x,width:geometry.size.width)}
+                    .simultaneousGesture(DragGesture(minimumDistance:12).onChanged{gesture in
+                        guard abs(gesture.translation.width)>abs(gesture.translation.height)*1.2 else{return}
+                        select(at:gesture.location.x,width:geometry.size.width)
+                    })
             }
-        }.frame(height:76)
+        }
+        .accessibilityElement(children:.ignore)
+        .accessibilityLabel("Audio processed during the past hour")
+        .accessibilityValue(selected.map{AudioTime.text($0.processedSeconds)+" at "+(ArchiveDate.parse($0.at)?.formatted(date:.omitted,time:.shortened) ?? "")} ?? AudioTime.text(activity.processedLastHourSeconds))
+        .accessibilityHint("Swipe up or down to inspect each minute.")
+        .accessibilityAdjustableAction{direction in
+            let buckets=activity.buckets
+            guard !buckets.isEmpty else{return}
+            let current=buckets.firstIndex{$0.id==selectedID} ?? buckets.count-1
+            selectedID=buckets[max(0,min(buckets.count-1,current+(direction == .increment ? 1:-1)))].id
+        }
+        .overlay {
+            if activity.buckets.allSatisfy({$0.processedSeconds==0}) {
+                Text("No audio finished in this hour").font(.caption).foregroundStyle(.secondary).allowsHitTesting(false)
+            }
+        }
+    }
+    private func select(at x:Double,width:Double) {
+        guard width>0,!activity.buckets.isEmpty else{return}
+        let index=max(0,min(activity.buckets.count-1,Int(x/width*Double(activity.buckets.count))))
+        let id=activity.buckets[index].id
+        if selectedID != id {selectedID=id}
+    }
+}
+private struct ActivityWindowFooter:View {
+    let sampledAt:Date?
+    var body:some View {
+        SwiftUI.TimelineView(.periodic(from:.now,by:15)){context in
+            let stale=sampledAt.map{context.date.timeIntervalSince($0)>45} ?? true
+            HStack {
+                Text(stale ? "Saved hour":"60 min ago")
+                Spacer()
+                if stale,let sampledAt {
+                    Text("As of "+sampledAt.formatted(date:.omitted,time:.shortened)).foregroundStyle(.orange)
+                }else{Text("Now")}
+            }.font(.caption2).foregroundStyle(.secondary)
+        }
     }
 }
 
+private struct ServerProcessingIndicator:View {
+    let model:CollectorModel
+    var body:some View {
+        SwiftUI.TimelineView(.periodic(from:.now,by:5)){context in
+            if model.isServerWorking(at:context.date){ProgressView().controlSize(.small).accessibilityLabel("Server is transcribing")}
+        }
+    }
+}

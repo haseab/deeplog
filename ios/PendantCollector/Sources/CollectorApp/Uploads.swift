@@ -1,11 +1,12 @@
 import Foundation
 import UIKit
+import Observation
 #if SWIFT_PACKAGE
 import CollectorCore
 #endif
 
 @MainActor final class UploadLease {
-    private var identifier = UIBackgroundTaskIdentifier.invalid
+    @ObservationIgnored private var identifier = UIBackgroundTaskIdentifier.invalid
     init(cancel: @escaping () -> Void) {
         identifier = UIApplication.shared.beginBackgroundTask(withName: "Upload saved recordings") { [weak self] in
             Task { @MainActor in cancel(); self?.end() }
@@ -18,25 +19,32 @@ import CollectorCore
     }
 }
 
-@MainActor final class BackgroundUploads: NSObject, @preconcurrency URLSessionDataDelegate {
+@MainActor @Observable final class BackgroundUploads: NSObject, @preconcurrency URLSessionDataDelegate {
     static let shared = BackgroundUploads()
     static let identifier = (Bundle.main.bundleIdentifier ?? "PendantCollector") + ".uploads"
+    private(set) var activeTransfers=0
+    private(set) var scheduledTransfers=0
+    private(set) var lastProgressAt:Date?
+    private(set) var nextRetryAt:Date?
+    private(set) var lastProblem:String?
+    @ObservationIgnored private var sendingIDs=Set<String>()
+    @ObservationIgnored private var committingIDs=Set<String>()
     var store: PageStore?
     var completion: (() -> Void)?
     var onResult: ((Bool, Int?) async -> Void)?
-    private var received = [Int: Data]()
-    private var cellularMetrics = [String: Bool]()
-    private var backgroundTasks = [String: URLSessionTask]()
+    @ObservationIgnored private var received = [Int: Data]()
+    @ObservationIgnored private var cellularMetrics = [String: Bool]()
+    @ObservationIgnored private var backgroundTasks = [String: URLSessionTask]()
     private struct LiveTransfer { let task: URLSessionUploadTask; let lease: UploadLease }
-    private var liveTasks = [String: LiveTransfer]()
-    private var scheduling = false
-    private var processingResults = 0
-    private var finishedEvents = false
-    private var retries: [String: UploadRetry] = {
+    @ObservationIgnored private var liveTasks = [String: LiveTransfer]()
+    @ObservationIgnored private var scheduling = false
+    @ObservationIgnored private var processingResults = 0
+    @ObservationIgnored private var finishedEvents = false
+    @ObservationIgnored private var retries: [String: UploadRetry] = {
         guard let data = UserDefaults.standard.data(forKey: "collector.uploadRetries") else { return [:] }
         return (try? JSONDecoder().decode([String: UploadRetry].self, from: data)) ?? [:]
     }()
-    private lazy var session: URLSession = {
+    @ObservationIgnored private lazy var session: URLSession = {
         let c = URLSessionConfiguration.background(withIdentifier: Self.identifier)
         c.sessionSendsLaunchEvents = true
         c.isDiscretionary = false
@@ -49,15 +57,15 @@ import CollectorCore
         c.timeoutIntervalForResource = 7 * 24 * 60 * 60
         return URLSession(configuration: c, delegate: self, delegateQueue: .main)
     }()
-    private lazy var immediate: URLSession = {
+    @ObservationIgnored private lazy var immediate: URLSession = {
         let c = URLSessionConfiguration.default
         c.allowsCellularAccess = true
         c.allowsExpensiveNetworkAccess = true
         c.allowsConstrainedNetworkAccess = true
         c.waitsForConnectivity = false
         c.httpMaximumConnectionsPerHost = 2
-        c.timeoutIntervalForRequest = 8
-        c.timeoutIntervalForResource = 10
+        c.timeoutIntervalForRequest = 30
+        c.timeoutIntervalForResource = 60
         return URLSession(configuration: c, delegate: self, delegateQueue: .main)
     }()
 
@@ -66,13 +74,20 @@ import CollectorCore
         scheduling = true; defer { scheduling = false }
         // One reconciliation per batch, rather than an IPC request per file.
         let existing = await session.allTasks
+        guard let store,let current=try? await store.pending() else{return}
+        let pendingIDs=Set(current.map(\.id))
+        for task in existing {
+            if let id=task.taskDescription,!pendingIDs.contains(id){task.cancel()}
+        }
         backgroundTasks = Dictionary(existing.compactMap { task -> (String, URLSessionTask)? in
-            guard let id = task.taskDescription, task.state != .completed, task.state != .canceling else { return nil }
+            guard let id = task.taskDescription,pendingIDs.contains(id),task.state != .completed, task.state != .canceling else { return nil }
             return (id, task)
         }, uniquingKeysWith: { _, b in b })
+        scheduledTransfers=backgroundTasks.count
+        nextRetryAt=current.compactMap{retries[$0.id]?.after}.filter{$0>Date()}.min()
         let cellular = UserDefaults.standard.object(forKey: "collector.cellular") as? Bool ?? true
         for upload in uploads {
-            guard retries[upload.id]?.isDue(at: Date()) != false else { continue }
+            guard pendingIDs.contains(upload.id),!committingIDs.contains(upload.id),retries[upload.id]?.isDue(at:Date()) != false else{continue}
             let request = UploadPolicy.request(base: base, token: token, cellular: cellular)
             if backgroundTasks[upload.id] == nil {
                 let task = session.uploadTask(with: request, fromFile: upload.file)
@@ -80,6 +95,7 @@ import CollectorCore
                 task.countOfBytesClientExpectsToSend = (try? upload.file.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? NSURLSessionTransferSizeUnknown
                 task.countOfBytesClientExpectsToReceive = 4096
                 backgroundTasks[upload.id] = task
+                scheduledTransfers=backgroundTasks.count
                 task.resume()
             }
             // CoreBluetooth grants execution for a real accessory event. Use
@@ -90,7 +106,7 @@ import CollectorCore
         }
     }
     private func startImmediate(_ upload: PendingUpload, request: URLRequest) {
-        var request = request; request.timeoutInterval = 8
+        var request = request; request.timeoutInterval = 30
         let id = upload.id
         let task = immediate.uploadTask(with: request, fromFile: upload.file) { [weak self] data, response, error in
             Task { @MainActor in
@@ -107,12 +123,14 @@ import CollectorCore
         liveTasks[id] = LiveTransfer(task: task, lease: lease)
         task.resume()
     }
-    func retryNow() { retries.removeAll(); saveRetries() }
+    func isActivelySending(at now:Date)->Bool {activeTransfers>0 && (lastProgressAt.map{now.timeIntervalSince($0)<15} ?? false)}
+    func retryNow(){retries.removeAll();lastProblem=nil;saveRetries()}
     func policyChanged() async {
         for transfer in liveTasks.values { transfer.task.cancel() }
         for task in await session.allTasks { task.cancel() }
     }
     private func saveRetries() {
+        nextRetryAt=retries.values.map(\.after).filter{$0>Date()}.min()
         if let data = try? JSONEncoder().encode(retries) {
             UserDefaults.standard.set(data, forKey: "collector.uploadRetries")
         }
@@ -126,6 +144,17 @@ import CollectorCore
             received[dataTask.taskIdentifier, default: Data()].append(data)
         }
     }
+    func urlSession(_ session:URLSession,task:URLSessionTask,didSendBodyData bytesSent:Int64,totalBytesSent:Int64,totalBytesExpectedToSend:Int64) {
+        guard bytesSent>0,let id=task.taskDescription else{return}
+        sendingIDs.insert(id)
+        let now=Date()
+        if lastProgressAt.map({now.timeIntervalSince($0)>=0.5}) ?? true {lastProgressAt=now}
+        activeTransfers=sendingIDs.count
+    }
+    func urlSession(_ session:URLSession,taskIsWaitingForConnectivity task:URLSessionTask) {
+        if let id=task.taskDescription{sendingIDs.remove(id);activeTransfers=sendingIDs.count}
+        lastProblem="Waiting for a network connection."
+    }
     func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
         if !metrics.transactionMetrics.isEmpty {
             cellularMetrics[metricsKey(session, task)] = metrics.transactionMetrics.contains { $0.isCellular }
@@ -136,7 +165,7 @@ import CollectorCore
         guard session.configuration.identifier != nil, let id = task.taskDescription else { return }
         let body = received.removeValue(forKey: task.taskIdentifier)
         let cellular = cellularMetrics.removeValue(forKey: metricsKey(session, task))
-        if backgroundTasks[id]?.taskIdentifier == task.taskIdentifier { backgroundTasks[id] = nil }
+        if backgroundTasks[id]?.taskIdentifier == task.taskIdentifier {backgroundTasks[id]=nil;scheduledTransfers=backgroundTasks.count}
         processingResults += 1
         Task { @MainActor in
             await finish(id: id, data: body, response: task.response, error: error, cellular: cellular, transport: "background")
@@ -145,7 +174,9 @@ import CollectorCore
         }
     }
     private func finish(id: String, data: Data?, response: URLResponse?, error: Error?, cellular: Bool?, transport: String) async {
-        if (error as? URLError)?.code == .cancelled { return }
+        sendingIDs.remove(id);activeTransfers=sendingIDs.count
+        if (error as? URLError)?.code == .cancelled {return}
+        if committingIDs.contains(id){return}
         let http = response as? HTTPURLResponse
         let body = data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
         let success = error == nil && http?.statusCode == 200 && body?["stored"] as? Bool == true
@@ -153,10 +184,11 @@ import CollectorCore
         if !success, let pending = try? await store?.pending(), !pending.contains(where: { $0.id == id }) { return }
         var saved = false
         if success {
+            committingIDs.insert(id);defer{committingIDs.remove(id)}
             do {
                 guard let store else { throw NetworkError.invalidConfiguration }
                 try await store.markUploaded(id: id)
-                saved = true; retries[id] = nil
+                saved = true; retries[id] = nil;lastProblem=nil
                 UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "collector.lastUpload")
                 if transport == "immediate" { backgroundTasks[id]?.cancel() }
                 else { liveTasks[id]?.task.cancel() }
@@ -164,6 +196,13 @@ import CollectorCore
                 retries[id] = UploadRetry(attempts: (retries[id]?.attempts ?? 0) + 1, now: Date())
             }
         } else {
+            switch http?.statusCode ?? 0 {
+            case 401,403:lastProblem="Refreshing sign-in before retrying."
+            case 409:lastProblem="A saved recording needs conflict recovery. Original copies are retained."
+            case 429:lastProblem="The server requested a delayed retry."
+            case 500...599:lastProblem="The server is unavailable. Saved audio will retry."
+            default:lastProblem=error == nil ? "The upload was not confirmed and will retry.":"Connection interrupted. Saved audio will retry."
+            }
             let retryAfter = http?.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
             retries[id] = UploadRetry(attempts: (retries[id]?.attempts ?? 0) + 1, now: Date(), retryAfter: retryAfter)
         }
