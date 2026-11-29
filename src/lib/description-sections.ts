@@ -40,6 +40,13 @@ export function parseDescription(text: string): DescriptionParts {
 
 export function descriptionCompletion(text: string, caret: number): DescriptionCompletion | null {
   const separators = descriptionSeparators(text);
+  // Prose must not reopen suggestions at a comma or a later section delimiter.
+  let sectionStart = 0;
+  for (const separator of [...separators, { from: text.length, to: text.length }]) {
+    const section = text.slice(sectionStart, separator.from).trim();
+    if (section && !isDescriptionSuggestion(section)) return null;
+    sectionStart = separator.to;
+  }
   const before = separators.filter((separator) => separator.to <= caret);
   if (before.length > 2) return null;
   // No completion while the caret is inside the delimiter's whitespace.
