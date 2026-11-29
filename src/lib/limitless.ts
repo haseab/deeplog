@@ -8,6 +8,10 @@ export interface LimitlessTranscriptionContent {
   endOffsetMs?: number;
   ordinal?: number;
   nodePath?: string;
+  provisional?: boolean;
+  needsReview?: boolean;
+  gapBefore?: boolean;
+  timingPrecision?: "window";
 }
 
 export interface LimitlessLifelog {

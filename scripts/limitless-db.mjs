@@ -125,7 +125,7 @@ COMMIT;`);
   console.log(out.trim());
 }
 function reporter() {
-  const target=path.join(os.homedir(),".bb/processes/00-00-00-limitless-postgres-check.json");
+  const target=path.join(os.homedir(),".bb/processes/!000-limitless-postgres-check.json");
   fs.mkdirSync(path.dirname(target),{recursive:true,mode:0o700});
   let stopped=false,serverPid=null;
   const stageLabels=["Prepare","Check","Load","Measure"];
@@ -195,6 +195,7 @@ GRANT USAGE ON SCHEMA public TO authenticated,service_role;`);
     console.log((await query(env,fs.readFileSync(path.join(root,"supabase/tests/limitless-collection.sql"),"utf8"))).trim());
     console.log((await query(env,fs.readFileSync(path.join(root,"supabase/tests/limitless-mobile.sql"),"utf8"))).trim());
     console.log((await query(env,fs.readFileSync(path.join(root,"supabase/tests/limitless-activity.sql"),"utf8"))).trim());
+    console.log((await query(env,fs.readFileSync(path.join(root,"supabase/tests/limitless-continuous.sql"),"utf8"))).trim());
     const {batchSQL,committedTotalsSQL}=await import("./limitless/import_archive.mjs");
     const fixtureOwner="00000000-0000-4000-8000-000000000008";
     const fixturePayload="10000000-0000-4000-8000-000000000008";

@@ -33,10 +33,9 @@ export async function historyPage(client: Reader, params: URLSearchParams, compl
   if (from && to && Date.parse(from) >= Date.parse(to)) throw new Error("Invalid date range.");
   const limit = pageSize(params.get("limit"), 20, 50);
   const cursor = decodeCursor(params.get("cursor"));
-  const { data, error } = await client.rpc(from && to ? "list_recording_overlaps" : "list_lifelogs", {
+  const { data, error } = await client.rpc("list_history_recordings", {
     p_limit: limit, p_from: from, p_to: to,
     p_before_time: cursor?.time || null, p_before_id: cursor?.id || null,
-    ...(!(from && to) ? { p_starred_only: false } : {}),
   });
   if (error || !Array.isArray(data)) throw new Error("History could not be retrieved.");
   const rows = data as HistoryRecord[];
@@ -56,7 +55,8 @@ export async function historyPage(client: Reader, params: URLSearchParams, compl
   }));
   const last = rows.at(-1);
   return {
-    data: { lifelogs: logs },
+    data: { lifelogs: logs.filter(log => !log.id.startsWith("capture:") || log.nextContentsAfter != null ||
+      log.contents.some(segment => segment.type === "blockquote" && segment.content.trim())) },
     meta: { lifelogs: { nextCursor: rows.length === limit && last
       ? encodeCursor({ time: last.start_time, id: last.id }) : null } },
   };

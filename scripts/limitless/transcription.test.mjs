@@ -4,9 +4,9 @@ import {audioWindows,normalisePCM,joinTranscripts,transcribeAudio} from "./trans
 
 describe("durable speech recognition",()=>{
   it("covers long recordings with overlapping windows and no tail gap",()=>{
-    const pcm=Buffer.alloc(50*32000),windows=audioWindows(pcm);
-    expect(windows.map(w=>w.from)).toEqual([0,17,34]);
-    expect(windows.at(-1).to).toBe(50);
+    const pcm=Buffer.alloc(200*32000),windows=audioWindows(pcm);
+    expect(windows.map(w=>w.from)).toEqual([0,80,160]);
+    expect(windows.at(-1).to).toBe(200);
     for(let i=1;i<windows.length;i++)expect(windows[i].from).toBeLessThan(windows[i-1].to);
   });
   it("normalizes quiet input without mutating source or clipping samples",()=>{
@@ -34,8 +34,20 @@ describe("durable speech recognition",()=>{
   });
   it("does not commit a partial transcription after a failed window",async()=>{
     let calls=0;
-    await expect(transcribeAudio(pcmWave(Buffer.alloc(30*32000)),{request:async()=>{
+    await expect(transcribeAudio(pcmWave(Buffer.alloc(120*32000)),{request:async()=>{
       if(++calls===2)throw Error("provider_request_failed");return {text:"First result."};
     }})).rejects.toThrow("provider_request_failed");
   });
+});
+
+it("reuses durably saved successful windows after a later request fails",async()=>{
+ const entries=new Map(),cache={get:async key=>entries.get(key),put:async(key,value)=>entries.set(key,value)};
+ let calls=0;
+ const wave=pcmWave(Buffer.alloc(120*32000));
+ await expect(transcribeAudio(wave,{cache,request:async()=>{
+  if(++calls===2)throw Error("provider_request_failed");return {text:"An invented example sentence."};
+ }})).rejects.toThrow("provider_request_failed");
+ expect(entries.size).toBe(1);
+ const result=await transcribeAudio(wave,{cache,request:async()=>{calls++;return {text:"The final invented example sentence."};}});
+ expect(calls).toBe(3);expect(result.windows).toHaveLength(2);
 });

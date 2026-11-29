@@ -4,6 +4,7 @@ import {createClient} from "@supabase/supabase-js";
 import {configuration,reporter} from "./runtime.mjs";
 import {validateBundle,bundleClockAnchors,flashPage} from "../../src/lib/collection/flash.mjs";
 import {waveFromOpus} from "./audio.mjs";
+import {continuousCycle} from "./continuous-worker.mjs";
 import {transcribeAudio} from "./transcription.mjs";
 
 const env=configuration();
@@ -25,16 +26,19 @@ await heartbeat();
 for(const signal of ["SIGINT","SIGTERM"])process.on(signal,()=>{stopping=true;current?.abort();});
 async function rpc(name,params) {const {data,error}=await client.rpc(name,{p_owner:env.APP_OWNER_ID,...params});if(error)throw new Error("database_unavailable");return data;}
 async function progress(){
-  const [all,done,retry,review]=await Promise.all([
+  const [all,done,retry,review,pipeline]=await Promise.all([
     client.from("transcription_jobs").select("id",{count:"exact",head:true}).eq("owner_id",env.APP_OWNER_ID),
     client.from("transcription_jobs").select("id",{count:"exact",head:true}).eq("owner_id",env.APP_OWNER_ID).eq("state","complete").or("error_code.is.null,error_code.neq.audio_needs_review"),
     client.from("transcription_jobs").select("run_after,error_code").eq("owner_id",env.APP_OWNER_ID).eq("state","retry").order("run_after",{ascending:true}).limit(1),
     client.from("transcription_jobs").select("id",{count:"exact",head:true}).eq("owner_id",env.APP_OWNER_ID).eq("state","complete").eq("error_code","audio_needs_review"),
+    env.PENDANT_TRANSCRIPTION_MODE === "chunks" ? Promise.resolve({data:null,error:null}) :
+      client.from("continuous_transcription_control").select("run_after,error_code").eq("owner_id",env.APP_OWNER_ID).maybeSingle(),
   ]);
   report.value.retryAt=retry.data?.[0]?.run_after ? Date.parse(retry.data[0].run_after) : null;
-  if(retry.data?.length) report.value.detail="Saved recordings are waiting to retry";
+  if(pipeline.data?.error_code && Date.parse(pipeline.data.run_after)>Date.now()) report.value.retryAt=Date.parse(pipeline.data.run_after);
+  if(pipeline.data?.error_code || retry.data?.length) report.value.detail="Saved recordings are waiting to retry";
   else report.value.detail=review.count ? "Saved recordings with no recognized speech need rechecking":"";
-  if(all.error||done.error||retry.error||review.error)throw new Error("database_unavailable");
+  if(all.error||done.error||retry.error||review.error||pipeline.error)throw new Error("database_unavailable");
   report.value.metrics=[{label:"Transcribed recordings",done:done.count,total:all.count,unit:"recordings",detail:"Transcript or confirmed device diagnostics committed"}];report.publish();
 }
 function stage(index,phase){workerPhase=index;void heartbeat();report.value.phase=phase;report.value.stages.forEach((s,i)=>s.state=index===null?"pending":i<index?"complete":i===index?"current":"pending");report.publish();}
@@ -123,11 +127,25 @@ let failed=false;
 try {
   do {
     await progress();
-    const task=await rpc("claim_transcription_job",{});
-    if(task)await processJob(task.job,task.chunk);
-    else {
+    let active=false;
+    if(env.PENDANT_TRANSCRIPTION_MODE==="chunks") {
+      const task=await rpc("claim_transcription_job",{});active=Boolean(task);
+      if(task)await processJob(task.job,task.chunk);
+    }else{
+      current=new AbortController();workerState="processing";await heartbeat();
+      try {
+        const outcome=await continuousCycle({client,owner:env.APP_OWNER_ID,bucket:env.SUPABASE_STORAGE_BUCKET,
+          model:env.TRANSCRIPTION_MODEL||"gpt-transcribe",apiKey:env.OPENAI_API_KEY,binary:env.FFMPEG_BIN||"ffmpeg",
+          signal:current.signal,onStage:stage,onProcess:pid=>{report.value.pids=pid?[process.pid,pid]:[process.pid];report.publish();}});
+        active=Boolean(outcome?.processed);
+      }catch(error){
+        if(error.message==="provider_credentials")throw error;
+        report.value.detail="Continuous audio retained; retry scheduled";report.publish();
+      }finally{current=null;}
+    }
+    if(!active) {
       workerState="idle";await heartbeat();
-      stage(null,"Waiting for uploads");
+      stage(null,env.PENDANT_TRANSCRIPTION_MODE === "chunks" ? "Waiting for uploads" : "Waiting for continuous audio");
       if(process.argv.includes("--once"))break;
       await new Promise(resolve=>setTimeout(resolve,10000));
     }

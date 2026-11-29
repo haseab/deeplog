@@ -20,9 +20,9 @@ describe("Supabase history compatibility", () => {
     expect(historyContent({ ...segment(), start_offset_ms: null }, start).startOffsetMs).toBe(2000);
   });
   it("returns the original dashboard shape through owner-scoped range queries", async () => {
-    const rpc = vi.fn(async (name: string) => ({ data: name === "list_recording_overlaps" ? [record] : [segment()], error: null }));
+    const rpc = vi.fn(async (name: string) => ({ data: name === "list_history_recordings" ? [record] : [segment()], error: null }));
     const result = await historyPage(reader(rpc), new URLSearchParams({ start, end: "2026-01-05T13:00:00Z" }));
-    expect(rpc.mock.calls[0]).toEqual(["list_recording_overlaps", expect.objectContaining({ p_from: start, p_to: "2026-01-05T13:00:00Z" })]);
+    expect(rpc.mock.calls[0]).toEqual(["list_history_recordings", expect.objectContaining({ p_from: start, p_to: "2026-01-05T13:00:00Z" })]);
     expect(result.data.lifelogs[0]).toMatchObject({
       id: record.id, title: record.title, startTime: start, contents: [{ content: "Example transcript", startOffsetMs: 2000 }],
       nextContentsAfter: null,
@@ -51,4 +51,15 @@ describe("Supabase history compatibility", () => {
     await expect(historyPage(reader(rpc), new URLSearchParams({ start, end: start }))).rejects.toThrow("Invalid date range");
     expect(rpc).not.toHaveBeenCalled();
   });
+});
+
+it("preserves honest window timing and review state",()=>{
+ expect(historyContent({...segment(),extra_json:{provisional:true,needsReview:true,timingPrecision:"window",gapBefore:true}},start))
+  .toMatchObject({provisional:true,needsReview:true,timingPrecision:"window",gapBefore:true});
+});
+it("hides empty capture cards without losing the database pagination cursor",async()=>{
+ const records=[{...record,id:"capture:example-empty"}];
+ const rpc=vi.fn(async(name:string)=>({data:name==="list_history_recordings"?records:[],error:null}));
+ const result=await historyPage(reader(rpc),new URLSearchParams({limit:"1"}));
+ expect(result.data.lifelogs).toEqual([]);expect(result.meta.lifelogs.nextCursor).not.toBeNull();
 });

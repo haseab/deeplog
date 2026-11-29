@@ -26,6 +26,12 @@ const response = (data: unknown) => ({ ok: true, json: async () => data });
 let root: Root, node: HTMLDivElement;
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const values = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => values.set(key, String(value)),
+    removeItem: (key: string) => values.delete(key), clear: () => values.clear(),
+  });
   localStorage.clear(); vi.clearAllMocks();
   node = document.createElement("div"); document.body.append(node); root = createRoot(node);
   HTMLElement.prototype.scrollIntoView = vi.fn();
@@ -59,4 +65,17 @@ describe("restored history dashboard", () => {
     await act(async () => finish(response(page("Stale date result"))));
     expect(node.textContent).toContain("Newer date result"); expect(node.textContent).not.toContain("Stale date result");
   });
+});
+
+it("shows continuous windows as flat newest-first transcript rows with review state",async()=>{
+ const record={...log(),id:"window:example-window",title:"Transcript",contents:[
+  {type:"blockquote",content:"Earlier invented sentence.",startOffsetMs:1000,endOffsetMs:2000},
+  {type:"blockquote",content:"Later invented sentence.",startOffsetMs:80000,endOffsetMs:90000,provisional:true,needsReview:true,timingPrecision:"window"},
+ ]};
+ vi.stubGlobal("fetch",vi.fn().mockResolvedValue(response({data:{lifelogs:[record]},meta:{lifelogs:{nextCursor:null}}})));
+ await act(async()=>root.render(<LimitlessTranscriptionTable initialQuery="January 5, 2026" source="archive"/>));
+ expect(node.querySelector("h3")).toBeNull();
+ expect(node.textContent!.indexOf("Later invented")).toBeLessThan(node.textContent!.indexOf("Earlier invented"));
+ expect(node.textContent).toContain("Provisional");expect(node.textContent).toContain("Needs review");
+ expect(node.querySelector('[title="Recording window. Exact word times are unavailable."]')).not.toBeNull();
 });
