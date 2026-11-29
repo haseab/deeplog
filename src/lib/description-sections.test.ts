@@ -1,12 +1,12 @@
 import { expect, it } from "vitest";
 import { descriptionCompletion } from "./description-sections";
 
-const tenWords = "one two three four five six seven eight nine ten";
-const prose = `${tenWords} eleven`;
+const fiftyWords = Array.from({ length: 50 }, () => "word").join(" ");
+const prose = `${fiftyWords} extra`;
 
 it("keeps short sections eligible and suppresses prose in every section", () => {
   for (const prefix of ["", "Planning - ", "Planning - Review - "]) {
-    const short = `${prefix}${tenWords}`;
+    const short = `${prefix}${fiftyWords}`;
     expect(descriptionCompletion(short, short.length)).not.toBeNull();
     const long = `${prefix}${prose}`;
     expect(descriptionCompletion(long, long.length)).toBeNull();
@@ -19,6 +19,6 @@ it("does not reopen suggestions after commas, newlines, or the second hyphen in 
     const text = `Planning - ${prose}${suffix}`;
     expect(descriptionCompletion(text, text.length)).toBeNull();
   }
-  const text = "Planning - one two three four five, six seven eight nine ten, eleven";
+  const text = `Planning - ${fiftyWords}, extra`;
   expect(descriptionCompletion(text, text.length)).toBeNull();
 });
