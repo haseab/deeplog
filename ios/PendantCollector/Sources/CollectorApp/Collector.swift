@@ -523,7 +523,7 @@ import CollectorCore
             guard generation==transportGeneration,storageObservations.isCurrent(observation),peripheral === device else{return}
             storageSnapshot=storage;observeBattery(storage.battery)
             recordingState=storage.recordingState;deviceWifiConnected=storage.wifiConnected
-            if storage.newest==nil,stream==nil,!freshStreamOnConnect,!(await store.hasStream(pendant:pendant)) {status="Waiting for recorded audio.";await sync();return}
+            if storage.newest==nil,stream==nil,!freshStreamOnConnect,!(await store.hasStream(pendant:pendant)) {status="Waiting for recorded audio.";BackgroundWork.perform{await self.sync()};return}
             if !freshStreamOnConnect {
                 let evidence=try await store.counterEvidence(pendant:pendant)
                 guard generation==transportGeneration,storageObservations.isCurrent(observation),peripheral === device else{return}
@@ -580,7 +580,7 @@ import CollectorCore
                 await updateProgress()
             }
             if recoveryMessage=="Connection interrupted. Retrying automatically." {recoveryMessage=nil}
-            await sync()
+            BackgroundWork.perform{await self.sync()}
             if issue=="Collection state needs attention. Existing recordings were preserved." {issue=""}
         }catch {issue="Collection state needs attention. Existing recordings were preserved."}
     }

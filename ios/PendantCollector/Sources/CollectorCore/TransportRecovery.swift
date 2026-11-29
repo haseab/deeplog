@@ -131,7 +131,10 @@ public struct DeviceCounterRecovery: Sendable {
                                  first: UInt64? = nil, acknowledged: UInt64? = nil, at now: Date) -> Decision {
         guard let newest, newest >= oldest else { firstObservation=nil; return .unchanged }
         let movedBack = savedBoundary.map{newest<$0} ?? false
-        let originMovedBack = first.map{oldest<$0} ?? false
+        // Initial-origin recovery normalizes a provisional zero to page one.
+        // Until the first ACK, firmware may still report oldest == zero.
+        let provisionalZero = first==1 && oldest==0 && acknowledged==nil
+        let originMovedBack = (first.map{oldest<$0} ?? false) && !provisionalZero
         // A confirmed ACK already proved oldest > acknowledged. Its regression
         // identifies a reset even when the new newest has caught up with history.
         let releaseMovedBack = acknowledged.map{oldest<=$0} ?? false

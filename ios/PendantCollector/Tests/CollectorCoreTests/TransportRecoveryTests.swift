@@ -226,5 +226,14 @@ final class TransportRecoveryTests: XCTestCase {
         XCTAssertFalse(observations.validated)
     }
 
+    func testNormalizedInitialOriginDoesNotCreateRepeatedFalseResetEpochs() {
+        var counters=DeviceCounterRecovery()
+        XCTAssertEqual(counters.observe(oldest:0,newest:100,savedBoundary:99,first:1,acknowledged:nil,at:now),.unchanged)
+        XCTAssertEqual(counters.observe(oldest:0,newest:101,savedBoundary:100,first:1,acknowledged:nil,at:now.addingTimeInterval(3)),.unchanged)
+        // After a real device-confirmed ACK, the same oldest regression is evidence.
+        XCTAssertEqual(counters.observe(oldest:0,newest:101,savedBoundary:100,first:1,acknowledged:99,at:now.addingTimeInterval(4)),.confirm)
+        XCTAssertEqual(counters.observe(oldest:0,newest:102,savedBoundary:101,first:1,acknowledged:99,at:now.addingTimeInterval(6)),.restarted)
+    }
+
 }
 
