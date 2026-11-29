@@ -1,16 +1,16 @@
-# Pendant Collector
+# Pendant for DeepLog
 
-A minimal native iPhone collector for the archive server. Requires iOS 17 or newer, Xcode and XcodeGen.
+A native iPhone timeline, transcript reader and background Pendant collector. Requires iOS 17 or newer. AccessorySetupKit recovery requires iOS 18 or newer.
 
-Generate the project and test the durable queue:
+Generate and build with XcodeGen and an Apple signing profile:
 
     swift test
     xcodegen generate
 
-Open PendantCollector.xcodeproj and use a valid Apple development signing identity and provisioning profile for your phone. A private Local.xcconfig can configure Debug signing and COLLECTOR_SERVER_HOST. It is ignored by Git. The Release configuration does not include private development overrides.
+Private Debug settings belong in ignored Local.xcconfig. Release builds exclude those overrides. Configure the archive's HTTPS host and use the approved owner's magic link. Tokens stay in Keychain.
 
-The server URL is entered in the app, or supplied through the private Debug configuration. Enter the approved owner email and request a magic link yourself. Open the email on the same phone and use Open Pendant to finish PKCE sign-in.
+In the Pendant tab, choose Enable background recovery and authorize the existing accessory. Migration preserves its Bluetooth bond and recordings. Start syncing and leave Bluetooth enabled. The app uses Bluetooth restoration, event-driven durable writes and file-backed background uploads. Mobile data is enabled by default and can be disabled in the app.
 
-Start collection only after the server, private bucket, queue migrations and transcription worker are configured. Allow Bluetooth access. Leave the existing system pairing intact; no reset or encryption-key provisioning is part of this app.
+The timeline uses the same archive records and transcript APIs as the web reader. Adjacent capture records are grouped for reading. Recent days and opened transcripts are cached locally with file protection. Sync status uses measured audio duration and observed transfer rate; unreceived audio is not assigned an invented duration.
 
-The current build needs real-device background, offline, restart and failure-recovery validation before it can be treated as an unattended replacement. See docs/pendant-collection.md in the repository root for the custody model and cutover checklist.
+Configure the private bucket, migrations and deployed transcription worker before cutover. See docs/pendant-collection.md for custody, runtime settings and real-device validation. A build is not proof of locked-screen, cellular or long-disconnection behavior.

@@ -104,6 +104,60 @@ public enum Wire {
         }
     }
 
+    public struct Battery: Codable, Sendable {
+        public let percent: UInt64
+        public let state: UInt64
+        public var charging: Bool {state==1 || state==4}
+    }
+    private static func battery(_ fields:[Field]) -> Battery? {
+        let percent=value(5,fields) ?? 0
+        guard percent<=100 else{return nil}
+        return Battery(percent:percent,state:value(1,fields) ?? 0)
+    }
+    public static func pageBattery(_ payload:Data)->Battery? {
+        guard let envelope=fields(payload),let page=blob(2,envelope).flatMap(fields),
+              let body=blob(6,page).flatMap(fields) else{return nil}
+        var latest:Battery?
+        for case .bytes(3,let record) in body {
+            if let status=fields(record).flatMap({blob(6,$0)}).flatMap(fields) {latest=battery(status) ?? latest}
+        }
+        return latest
+    }
+    /// Count Opus duration from verified packet framing without decoding speech.
+    /// Unknown encodings remain unknown rather than being estimated from page count.
+    public static func audioDuration(_ payload:Data)->TimeInterval? {
+        guard let envelope=fields(payload),let storage=blob(2,envelope).flatMap(fields),
+              (value(7,storage) ?? 0)==0,let body=blob(6,storage).flatMap(fields) else{return nil}
+        let toc:Set<UInt8>=[0xb8,0x78,0xf8,0xb0,0x70,0xf0]
+        func duration(_ bytes:Data,depth:Int)->Double? {
+            guard depth<8 else{return nil}
+            if (1...1276).contains(bytes.count),let first=bytes.first,toc.contains(first) {
+                return [UInt8(0xb0),0x70,0xf0].contains(first) ? 0.01:0.02
+            }
+            guard let list=fields(bytes) else{return nil}
+            var total=0.0,found=false
+            for case .bytes(_,let data) in list {
+                guard let seconds=duration(data,depth:depth+1) else{return nil}
+                total+=seconds;found=true
+            }
+            return found ? total:nil
+        }
+        var total=0.0
+        for case .bytes(3,let raw) in body {
+            guard let record=fields(raw) else{return nil}
+            guard let sound=blob(2,record) else{continue}
+            guard let audio=fields(sound) else{return nil}
+            var found=false
+            for field in audio {
+                if case .bytes(let id,let data)=field {
+                    guard [4,5].contains(id),let seconds=duration(data,depth:0) else{return nil}
+                    total+=seconds;found=true
+                }
+            }
+            if (value(11,audio) ?? 0)>0 && !found {return nil}
+        }
+        return total
+    }
     public struct Storage: Codable, Sendable {
         public let oldest: UInt64
         public let newest: UInt64?
@@ -113,6 +167,7 @@ public enum Wire {
         public let wifiConnected: Bool?
         public let backendHost: String?
         public let backendConfigured: Bool?
+        public var battery: Battery? = nil
     }
 
     public struct Page {
@@ -129,6 +184,7 @@ public enum Wire {
 
     public enum Reply {
         case firmware(String)
+        case battery(Battery)
         case storage(Storage)
         case page(Page)
 
@@ -137,6 +193,8 @@ public enum Wire {
             if let info = blob(1, message).flatMap(fields),
                let version = blob(1, info).flatMap({ String(data: $0, encoding: .utf8) }), !version.isEmpty {
                 self = .firmware(version)
+            } else if let status=blob(7,message).flatMap(fields),let battery=Wire.battery(status) {
+                self = .battery(battery)
             } else if let status = blob(5, message).flatMap(fields),
                       let store = blob(5, status).flatMap(fields) {
                 let newest = value(2, store)
@@ -150,7 +208,8 @@ public enum Wire {
                                         recordingState:recording.map{value(1,$0) ?? 0},
                                         wifiConnected:wifi.map{(value(1,$0) ?? 0) != 0},
                                         backendHost:server.flatMap{URL(string:$0)?.host},
-                                        backendConfigured:serverInfo.map{_ in !(server ?? "").isEmpty}))
+                                        backendConfigured:serverInfo.map{_ in !(server ?? "").isEmpty},
+                                        battery:blob(9,status).flatMap(fields).flatMap(Wire.battery)))
             } else if let page = blob(2, message).flatMap(fields), let raw = blob(6, page),
                       let body = fields(raw), let pageIndex = value(5, page), pageIndex < UInt32.max {
                 var frames = [Data]()

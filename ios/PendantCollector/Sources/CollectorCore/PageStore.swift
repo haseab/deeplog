@@ -17,6 +17,7 @@ public struct PendingUpload: Codable, Sendable {
     public let stream: String
     public let first: UInt64
     public let last: UInt64
+    public var durationSeconds:Double?=nil
     public var uploaded: Bool
 }
 public struct CollectorStream: Codable, Sendable {
@@ -69,7 +70,7 @@ public actor PageStore {
                   chunk.first>=state.first,chunk.last>=chunk.first,chunk.last<UInt32.max else {throw CustodyError.conflictingPage}
             // iOS can relocate the data container during an application update.
             let file=directory(pendant,stream).appendingPathComponent(chunk.id+".upload.json")
-            return PendingUpload(id:chunk.id,file:file,pendant:pendant,stream:stream,first:chunk.first,last:chunk.last,uploaded:chunk.uploaded)
+            return PendingUpload(id:chunk.id,file:file,pendant:pendant,stream:stream,first:chunk.first,last:chunk.last,durationSeconds:chunk.durationSeconds,uploaded:chunk.uploaded)
         }
         return CollectorStream(pendant:pendant,id:stream,first:state.first,acknowledged:state.acknowledged,chunks:chunks,precedingGap:state.precedingGap)
     }
@@ -105,7 +106,7 @@ public actor PageStore {
         struct Observation:Encodable {let observedAt:String;let storage:Wire.Storage}
         try save(Observation(observedAt:ISO8601DateFormatter().string(from:Date()),storage:storage),to:root.appendingPathComponent("device-state.json"))
     }
-    public func observeConnection(radio:String,authorization:String,collecting:Bool,connected:Bool,lastContact:Date?) throws {
+    public func observeConnection(radio:String,authorization:String,collecting:Bool,connected:Bool,lastContact:Date?,backgroundRecovery:Bool=false,setupNeeded:Bool=false) throws {
         struct Observation:Encodable {
             let observedAt:String
             let radio:String
@@ -113,11 +114,24 @@ public actor PageStore {
             let collecting:Bool
             let connected:Bool
             let lastDeviceContact:String?
+            let backgroundRecoveryEnabled:Bool
+            let accessorySetupNeeded:Bool
         }
         let formatter=ISO8601DateFormatter()
         try save(Observation(observedAt:formatter.string(from:Date()),radio:radio,authorization:authorization,
-            collecting:collecting,connected:connected,lastDeviceContact:lastContact.map{formatter.string(from:$0)}),
+            collecting:collecting,connected:connected,lastDeviceContact:lastContact.map{formatter.string(from:$0)},
+            backgroundRecoveryEnabled:backgroundRecovery,accessorySetupNeeded:setupNeeded),
             to:root.appendingPathComponent("connection-state.json"))
+    }
+    public func observeUpload(cellular:Bool?,httpStatus:Int?,stored:Bool) throws {
+        struct Observation:Encodable {
+            let observedAt:String
+            let cellular:Bool?
+            let httpStatus:Int?
+            let stored:Bool
+        }
+        try save(Observation(observedAt:ISO8601DateFormatter().string(from:Date()),cellular:cellular,httpStatus:httpStatus,stored:stored),
+            to:root.appendingPathComponent("last-upload-status.json"))
     }
     private func recoverGap(_ old:CollectorStream,missingFrom:UInt64,deviceOldest:UInt64) throws -> CollectorStream {
         let folder=directory(old.pendant,old.id)
@@ -201,19 +215,21 @@ public actor PageStore {
         var state=try read(pendant,stream)
         let start=state.chunks.map(\.last).max().map{$0+1} ?? state.first
         let folder=directory(pendant,stream)
-        var pages=[String]();var last=start
+        var pages=[String]();var last=start;var seconds:Double?=0
         for index in start..<(start+96) {
             let file=folder.appendingPathComponent(String(index)+".bin")
             guard FileManager.default.fileExists(atPath:file.path) else {break}
-            let encoded=try Data(contentsOf:file).base64EncodedString()
+            let bytes=try Data(contentsOf:file)
+            let encoded=bytes.base64EncodedString()
             // Leave room for JSON metadata under the server's 2 MB object limit.
             if !pages.isEmpty && pages.reduce(0,{$0+$1.utf8.count})+encoded.utf8.count>1_900_000 {break}
+            if let duration=Wire.audioDuration(bytes),let prior=seconds {seconds=prior+duration}else{seconds=nil}
             pages.append(encoded);last=index
         }
         guard !pages.isEmpty,(pages.count>=minimumPages || pages.reduce(0,{$0+$1.utf8.count})>1_800_000) else {return nil}
         let id=UUID().uuidString.lowercased(),file=folder.appendingPathComponent(id+".upload.json")
         try save(UploadBundle(pendantId:pendant,streamId:stream,firstPage:state.first,pages:pages,precedingGap:state.precedingGap),to:file)
-        let upload=PendingUpload(id:id,file:file,pendant:pendant,stream:stream,first:start,last:last,uploaded:false)
+        let upload=PendingUpload(id:id,file:file,pendant:pendant,stream:stream,first:start,last:last,durationSeconds:seconds,uploaded:false)
         state.chunks.append(upload);try write(state)
         return upload
     }
@@ -253,6 +269,24 @@ public actor PageStore {
         var uploads=[PendingUpload]()
         for state in try savedStreams() {uploads += state.chunks.filter{!$0.uploaded}}
         return uploads.sorted{$0.first<$1.first}
+    }
+    /// Rebuild interrupted handoffs from durable pages in every retained stream.
+    public func recoverBundles() throws {
+        for state in try savedStreams() {
+            while try bundle(pendant:state.pendant,stream:state.id) != nil {}
+        }
+    }
+    public func savedThrough(pendant:String,stream:String) throws -> UInt64? {
+        let state=try read(pendant,stream)
+        var next=state.acknowledged.map{$0+1} ?? state.first
+        for chunk in state.chunks.sorted(by:{$0.first<$1.first}) {
+            if chunk.last<next {continue}
+            guard chunk.first<=next else {break}
+            next=chunk.last+1
+        }
+        let folder=directory(pendant,stream)
+        while FileManager.default.fileExists(atPath:folder.appendingPathComponent(String(next)+".bin").path) {next+=1}
+        return next>state.first ? next-1:nil
     }
     public func markUploaded(id:String) throws {
         for saved in try savedStreams() {

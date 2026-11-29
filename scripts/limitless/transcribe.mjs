@@ -1,34 +1,46 @@
 #!/usr/bin/env node
-import {createHash} from "node:crypto";
+import {createHash,randomUUID} from "node:crypto";
 import {createClient} from "@supabase/supabase-js";
 import {configuration,reporter} from "./runtime.mjs";
 import {validateBundle,bundleClockAnchors,flashPage} from "../../src/lib/collection/flash.mjs";
 import {waveFromOpus} from "./audio.mjs";
+import {transcribeAudio} from "./transcription.mjs";
 
 const env=configuration();
 if(!env.SUPABASE_URL||!env.SUPABASE_SECRET_KEY||!env.SUPABASE_STORAGE_BUCKET||!env.APP_OWNER_ID||!env.OPENAI_API_KEY) {
   console.error("Collection runtime settings are incomplete");process.exit(1);
 }
-const client=createClient(env.SUPABASE_URL,env.SUPABASE_SECRET_KEY,{auth:{persistSession:false,autoRefreshToken:false}});
+const client=createClient(env.SUPABASE_URL,env.SUPABASE_SECRET_KEY,{auth:{persistSession:false,autoRefreshToken:false},
+  global:{fetch:(url,options={})=>fetch(url,{...options,signal:options.signal?AbortSignal.any([options.signal,AbortSignal.timeout(30000)]):AbortSignal.timeout(30000)})}});
 const report=reporter("pendant-transcription","Pendant transcription",["Download","Transcribe","Save"]);
-let stopping=false,current=null;
+let stopping=false,current=null,workerState="idle",workerPhase=null,sendingHeartbeat=false;
+const workerID=(env.RAILWAY_DEPLOYMENT_ID||"local")+"-"+randomUUID();
+async function heartbeat(){
+  if(sendingHeartbeat)return;sendingHeartbeat=true;
+  try{await client.from("collection_workers").upsert({owner_id:env.APP_OWNER_ID,id:workerID,seen_at:new Date().toISOString(),state:workerState,phase:workerPhase});}
+  catch{}finally{sendingHeartbeat=false;}
+}
+const heartbeatTimer=setInterval(()=>heartbeat(),10000);
+await heartbeat();
 for(const signal of ["SIGINT","SIGTERM"])process.on(signal,()=>{stopping=true;current?.abort();});
 async function rpc(name,params) {const {data,error}=await client.rpc(name,{p_owner:env.APP_OWNER_ID,...params});if(error)throw new Error("database_unavailable");return data;}
 async function progress(){
-  const [all,done,retry]=await Promise.all([
+  const [all,done,retry,review]=await Promise.all([
     client.from("transcription_jobs").select("id",{count:"exact",head:true}).eq("owner_id",env.APP_OWNER_ID),
-    client.from("transcription_jobs").select("id",{count:"exact",head:true}).eq("owner_id",env.APP_OWNER_ID).eq("state","complete"),
+    client.from("transcription_jobs").select("id",{count:"exact",head:true}).eq("owner_id",env.APP_OWNER_ID).eq("state","complete").or("error_code.is.null,error_code.neq.audio_needs_review"),
     client.from("transcription_jobs").select("run_after,error_code").eq("owner_id",env.APP_OWNER_ID).eq("state","retry").order("run_after",{ascending:true}).limit(1),
+    client.from("transcription_jobs").select("id",{count:"exact",head:true}).eq("owner_id",env.APP_OWNER_ID).eq("state","complete").eq("error_code","audio_needs_review"),
   ]);
   report.value.retryAt=retry.data?.[0]?.run_after ? Date.parse(retry.data[0].run_after) : null;
-  if(retry.data?.length) report.value.detail="Saved chunks are waiting to retry";
-  else report.value.detail="";
-  if(all.error||done.error||retry.error)throw new Error("database_unavailable");
-  report.value.metrics=[{label:"Processed chunks",done:done.count,total:all.count,unit:"chunks",detail:"Text or confirmed diagnostic pages committed"}];report.publish();
+  if(retry.data?.length) report.value.detail="Saved recordings are waiting to retry";
+  else report.value.detail=review.count ? "Saved recordings with no recognized speech need rechecking":"";
+  if(all.error||done.error||retry.error||review.error)throw new Error("database_unavailable");
+  report.value.metrics=[{label:"Transcribed recordings",done:done.count,total:all.count,unit:"recordings",detail:"Transcript or confirmed device diagnostics committed"}];report.publish();
 }
-function stage(index,phase){report.value.phase=phase;report.value.stages.forEach((s,i)=>s.state=index===null?"pending":i<index?"complete":i===index?"current":"pending");report.publish();}
+function stage(index,phase){workerPhase=index;void heartbeat();report.value.phase=phase;report.value.stages.forEach((s,i)=>s.state=index===null?"pending":i<index?"complete":i===index?"current":"pending");report.publish();}
 async function processJob(job,chunk) {
   try {
+    workerState="processing";await heartbeat();
     stage(0,"Reading durable pages");
     const stored=await client.storage.from(env.SUPABASE_STORAGE_BUCKET).download(chunk.object_key);
     if(stored.error||!stored.data)throw new Error("storage_unavailable");
@@ -71,24 +83,22 @@ async function processJob(job,chunk) {
     let result={text:"",diagnosticOnly:true};
     if(audio.length) {
       stage(1,"Transcribing saved audio");
-      const form=new FormData();form.set("file",new Blob([audio],{type:"audio/wav"}),"recording.wav");
-      form.set("model",env.TRANSCRIPTION_MODEL||"gpt-transcribe");
       current=new AbortController();
-      const timeout=setTimeout(()=>current?.abort(),180000);
-      let response;
-      try {response=await fetch("https://api.openai.com/v1/audio/transcriptions",{method:"POST",
-        headers:{Authorization:"Bearer "+env.OPENAI_API_KEY},body:form,signal:current.signal});}
-      finally {clearTimeout(timeout);current=null;}
-      if(!response.ok) {
-        const failure=await response.json().catch(()=>({}));
-        const message=String(failure.error?.message||"");
-        const kind=/too short|minimum.*duration|less than.*second/i.test(message)?"provider_audio_too_short":/format|decode|corrupt|invalid.*audio/i.test(message)?"provider_audio_invalid":"provider_request_failed";
-        const safe=value=>typeof value==="string"&&/^[A-Za-z0-9_.-]{1,64}$/.test(value)?value:null;
-        console.error("pendant_transcription_rejected",JSON.stringify({status:response.status,code:safe(failure.error?.code),param:safe(failure.error?.param),kind}));
-        throw new Error(response.status===401||response.status===403?"provider_credentials":response.status===429?"provider_rate_limit":kind);
-      }
-      result=await response.json();
-      if(typeof result.text!=="string")throw new Error("provider_response_invalid");
+      const jobSignal=current.signal;
+      const timeout=setTimeout(()=>current?.abort(),420000);
+      try {
+        result=await transcribeAudio(audio,{request:async bytes=>{
+          const form=new FormData();form.set("file",new Blob([bytes],{type:"audio/wav"}),"recording.wav");
+          form.set("model",env.TRANSCRIPTION_MODEL||"gpt-transcribe");
+          const response=await fetch("https://api.openai.com/v1/audio/transcriptions",{method:"POST",
+            headers:{Authorization:"Bearer "+env.OPENAI_API_KEY},body:form,signal:jobSignal});
+          if(!response.ok)throw new Error(response.status===401||response.status===403?"provider_credentials":
+            response.status===429?"provider_rate_limit":"provider_request_failed");
+          return response.json();
+        },onWindow:({index})=>{
+          report.value.phase="Transcribing audio window "+(index+1);report.publish();
+        }});
+      }finally{clearTimeout(timeout);current=null;}
     }
     result={...result,recordingClock:{corrected:bundle.clockCorrected,
       runs:anchors.filter(a=>runs.includes(a.run))}};
@@ -101,7 +111,7 @@ async function processJob(job,chunk) {
   } catch(error) {
     const code=/^[a-z_]+$/.test(error.message)?error.message:"transcription_interrupted";
     try {await rpc("retry_transcription_job",{p_job:job.id,p_lease:job.lease_id,p_code:code});}catch{}
-    report.value.detail="Current chunk retained for retry";report.publish();
+    report.value.detail="Saved recording retained for retry";report.publish();
     if(code==="provider_credentials")throw error;
     return false;
   }
@@ -113,13 +123,15 @@ try {
     const task=await rpc("claim_transcription_job",{});
     if(task)await processJob(task.job,task.chunk);
     else {
+      workerState="idle";await heartbeat();
       stage(null,"Waiting for uploads");
       if(process.argv.includes("--once"))break;
       await new Promise(resolve=>setTimeout(resolve,10000));
     }
   }while(!stopping&&!process.argv.includes("--once"));
 } catch {
-  failed=true;report.finish("needs-attention","Worker stopped; queued pages are retained and need runtime configuration or service recovery");process.exitCode=1;
+  workerState="error";failed=true;report.finish("needs-attention","Worker stopped; queued pages are retained and need runtime configuration or service recovery");process.exitCode=1;
 } finally {
+  clearInterval(heartbeatTimer);if(!failed)workerState="stopped";await heartbeat();
   if(!failed)report.finish(stopping?"not-running":"complete",stopping?"Worker stopped; unfinished pages remain queued":"Single worker check finished");
 }
