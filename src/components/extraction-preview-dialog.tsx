@@ -5,7 +5,7 @@ import { format } from "date-fns";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import type { PreviewReport } from "@/lib/task-extraction/preview";
+import type { PreviewReport } from "@/lib/extraction-preview-types";
 
 export function ExtractionPreviewDialog({ range }: { range: { startTime: Date; endTime: Date } | null }) {
   const [open, setOpen] = React.useState(false);

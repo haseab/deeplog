@@ -36,6 +36,7 @@ import { toast } from "@/lib/toast";
 import { useTheme } from "next-themes";
 import { useEncryptionContext } from "@/contexts/encryption-context";
 import { PinDialog } from "@/components/pin-dialog";
+import { useFrontendConnection } from "@/lib/frontend-runtime";
 import { useTimezonePreference } from "@/hooks/use-timezone-preference";
 
 interface AppSettingsProps {
@@ -52,9 +53,13 @@ export function AppSettings({
   showTogglKey = false,
   onResetCredentials
 }: AppSettingsProps) {
+  const bbConnection = useFrontendConnection(showTogglKey);
   const [isOpen, setIsOpen] = useState(false);
   const [activeSection, setActiveSection] = useState<SettingsSection>("general");
   const previousTitleRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (bbConnection.openSettings) { setActiveSection("api-keys"); setIsOpen(true); }
+  }, [bbConnection.openSettings]);
   const { theme, setTheme } = useTheme();
   const {
     mode: timezoneMode,
@@ -298,6 +303,7 @@ export function AppSettings({
   const handleApiKeyChange = (key: string, value: string) => {
     localStorage.setItem(key, value);
     toast.success("API key saved");
+    if (key === "toggl_session_token" && bbConnection.active) void bbConnection.reconnect(value);
   };
 
   const handleResetCredentials = () => {
@@ -702,6 +708,12 @@ export function AppSettings({
                     </p>
                   </div>
 
+                  {bbConnection.active && <div role="status" className="rounded-lg border p-3 text-sm space-y-2">
+                    <p>{bbConnection.message}</p>
+                    {bbConnection.status !== "connected" && <Button type="button" size="sm" variant="outline" disabled={bbConnection.status === "checking"} onClick={() => void bbConnection.reconnect(togglSessionToken)}>
+                      {bbConnection.status === "checking" ? "Connecting…" : "Reconnect BB"}
+                    </Button>}
+                  </div>}
                   <div className="space-y-4 pt-4">
                     {/* Toggl Session Token */}
                     {showTogglKey && (

@@ -1,4 +1,5 @@
 "use client";
+import { deepLogFrontendHost } from "@/lib/frontend-runtime";
 import { openBbAnalytics } from "@/lib/bb-analytics";
 
 import { useBulkTransactions } from "@/hooks/use-bulk-transactions";
@@ -7446,7 +7447,7 @@ export function TimeTrackerTable({
       e.preventDefault();
       e.stopPropagation();
       const startTimestamp = new Date(entry.start).getTime();
-      window.location.href = `retracedev://timeline?t=${startTimestamp}`;
+      window.location.href = (deepLogFrontendHost().timelineUrl?.(startTimestamp) ?? `retracedev://timeline?t=${startTimestamp}`);
     };
 
     document.addEventListener("keydown", handleRetraceKeyDown, true);
@@ -7785,7 +7786,7 @@ export function TimeTrackerTable({
         if (entry) {
           const start = encodeURIComponent(entry.start);
           const end = encodeURIComponent(entry.stop || new Date().toISOString());
-          window.location.href = `retrace://dashboard?start=${start}&end=${end}`;
+          window.location.href = (deepLogFrontendHost().dashboardUrl?.(start, end) ?? `retrace://dashboard?start=${start}&end=${end}`);
         }
         return;
       }

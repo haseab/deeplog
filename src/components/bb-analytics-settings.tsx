@@ -1,4 +1,5 @@
 "use client";
+import { deepLogFrontendHost } from "@/lib/frontend-runtime";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -10,6 +11,8 @@ export function BbAnalyticsSettings() {
       setOrigin(localStorage.getItem("deeplog_bb_origin") || "");
     } catch {}
   }, []);
+  const embedded = deepLogFrontendHost().renderAnalyticsSettings;
+  if (embedded) return embedded();
   return (
     <div className="space-y-3 p-4 rounded-lg border bg-card">
       <label htmlFor="bb-analytics-origin" className="text-base font-medium">

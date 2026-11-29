@@ -1,5 +1,8 @@
+import { deepLogFrontendHost } from "./frontend-runtime";
 import { analyticsRange, type AnalyticsEntry } from "./bb-analytics-range";
 export async function openBbAnalytics(entry: AnalyticsEntry) {
+  const embedded = deepLogFrontendHost().openAnalytics;
+  if (embedded) return embedded(entry);
   const range = analyticsRange(entry);
   // Open synchronously so browsers permit the new tab after loading settings.
   const tab = window.open("about:blank", "_blank");

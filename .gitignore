@@ -61,3 +61,6 @@ next-env.d.ts
 /ios/**/DerivedData/
 /ios/PendantCollector/PendantCollector.xcodeproj/
 **/__pycache__/
+
+/packages/frontend/dist/
+/deeplog-frontend-*.tgz
