@@ -1,9 +1,10 @@
+import { trackingRoute } from "@/lib/tracking/runtime";
 import { TogglRateLimitError } from "@/lib/toggl-rate-limit";
 import { togglFetch } from "@/lib/toggl-fetch";
 import { type NextRequest } from "next/server";
 import { createErrorResponse, setupSessionApi } from "../session-utils";
 
-export async function POST(request: NextRequest) {
+async function handlePOST(request: NextRequest) {
   try {
     const { sessionToken, workspaceId } = await setupSessionApi(request);
     const body = await request.json();
@@ -177,3 +178,5 @@ export async function POST(request: NextRequest) {
     );
   }
 }
+
+export const POST = trackingRoute(handlePOST);

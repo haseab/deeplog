@@ -1,3 +1,4 @@
+import { trackingRoute } from "@/lib/tracking/runtime";
 import { TogglRateLimitError } from "@/lib/toggl-rate-limit";
 import { togglFetch } from "@/lib/toggl-fetch";
 import { type NextRequest } from "next/server";
@@ -8,7 +9,7 @@ type Project = {
   name: string;
 };
 
-export async function PATCH(
+async function handlePATCH(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
@@ -125,7 +126,7 @@ export async function PATCH(
   }
 }
 
-export async function DELETE(
+async function handleDELETE(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
@@ -178,3 +179,5 @@ export async function DELETE(
     return createErrorResponse("Failed to delete time entry");
   }
 }
+export const PATCH = trackingRoute(handlePATCH);
+export const DELETE = trackingRoute(handleDELETE);

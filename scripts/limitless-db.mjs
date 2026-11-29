@@ -190,6 +190,23 @@ $$;
 GRANT EXECUTE ON FUNCTION auth.uid() TO authenticated,service_role;
 GRANT USAGE ON SCHEMA public TO authenticated,service_role;`);
     await apply(env);
+    const {applyTrackingMigrations}=await import("./tracking/db.mjs");
+    await applyTrackingMigrations(env);
+    console.log((await query(env,fs.readFileSync(path.join(root,"supabase/tests/tracking.sql"),"utf8"))).trim());
+    const {batchSQL:trackingBatchSQL,verifyArchive:verifyTrackingArchive}=await import("./tracking/import_archive.mjs");
+    const trackingOwner="00000000-0000-4000-8000-000000000083";
+    await query(env,"INSERT INTO auth.users(id) VALUES('"+trackingOwner+"');");
+    const exampleText="Example, \"quoted\"\nUnicode 界";
+    const rawSource='{"large":9007199254740993123,"unknown":"retained"}';
+    await query(env,trackingBatchSQL([
+      {table:"tracking_accounts",row:{toggl_user_id:18,timezone:"UTC",profile:{id:18},source_watermark:"2026-01-01T00:00:00Z"}},
+      {table:"tracking_workspaces",row:{source_id:32,name:"Example workspace",payload:{}}},
+      {table:"time_entries",row:{legacy_id:101,toggl_id:101,workspace_source_id:32,user_source_id:18,description:exampleText,description_sha256:createHash("sha256").update(exampleText).digest("hex"),start_time:"2026-01-01T00:00:00Z",stop_time:"2026-01-01T00:00:00Z",duration_ms:0,source_observed_at:"2026-01-01T00:00:00Z",source_local_date:"2026-01-01"}},
+      {table:"source_records",row:{kind:"entries",source_id:"101",sha256:createHash("sha256").update(rawSource).digest("hex"),payload_text:rawSource,payload:JSON.parse(rawSource),observed_at:"2026-01-01T00:00:00Z"}}
+    ],trackingOwner,"c".repeat(64),0,"d".repeat(64)));
+    if((await query(env,"SELECT payload->>'large' FROM tracking_private.source_records WHERE owner_id='"+trackingOwner+"';")).trim()!=="9007199254740993123")throw Error("Tracking source integer precision changed");
+    await verifyTrackingArchive({descriptions_sha256:createHash("sha256").update("101:"+createHash("sha256").update(exampleText).digest("hex")+"\n").digest("hex"),counts:{tracking_accounts:1,tracking_workspaces:1,time_entries:1,source_records:1},months:{"2026-01":{entries:1,duration_ms:0,zero:1,long:0,running:0,deleted:0,over20:1,over2000:0,over2500:0,over2950:0}}},env,trackingOwner);
+    console.log("Tracking COPY, raw source bytes, integer precision and transactional verification passed");
     progress.stage(1,"Checking literal search, pagination, and access isolation");
     console.log((await query(env,fs.readFileSync(path.join(root,"supabase/tests/limitless.sql"),"utf8"))).trim());
     console.log((await query(env,fs.readFileSync(path.join(root,"supabase/tests/limitless-collection.sql"),"utf8"))).trim());

@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev --turbopack --port 3020",
-    "build": "next build",
+    "build": "node scripts/tracking/build-worker.mjs && next build",
     "start": "node scripts/limitless/service.mjs",
     "lint": "next lint",
     "seed": "tsx scripts/seed-account.ts",
@@ -18,7 +18,8 @@
     "archive:import": "node scripts/limitless/import_archive.mjs",
     "test:archive": "vitest run --config vitest.archive.config.mts",
     "frontend:build": "node packages/frontend/build.mjs",
-    "frontend:pack": "npm pack ./packages/frontend"
+    "frontend:pack": "npm pack ./packages/frontend",
+    "test:tracking": "vitest run --config vitest.tracking.config.mts && node --test scripts/tracking/sync-core.test.mjs && python3 scripts/tracking/test_export.py"
   },
   "dependencies": {
     "@radix-ui/react-dialog": "^1.1.14",

@@ -1,9 +1,10 @@
+import { trackingRoute } from "@/lib/tracking/runtime";
 import type { NextRequest } from "next/server";
 import { setupSessionApi, createErrorResponse } from "../../session-utils";
 import { togglFetch } from "@/lib/toggl-fetch";
 import { TogglRateLimitError } from "@/lib/toggl-rate-limit";
 
-export async function GET(request: NextRequest) {
+async function handleGET(request: NextRequest) {
   try {
     const { sessionToken, userId, workspaceId, profileTimeZone } = await setupSessionApi(request);
     const account = `${userId}:${workspaceId}`;
@@ -32,3 +33,5 @@ export async function GET(request: NextRequest) {
     return createErrorResponse("Could not load search options", 502);
   }
 }
+
+export const GET = trackingRoute(handleGET);

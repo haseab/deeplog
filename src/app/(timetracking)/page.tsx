@@ -2,6 +2,8 @@
 
 import { deepLogFrontendHost } from "@/lib/frontend-runtime";
 import { TimeTrackerTable } from "@/components/time-tracker-table";
+import { apiFetch } from "@/lib/api-fetch";
+import { TrackingSyncStatus } from "@/components/tracking-sync-status";
 import { AppSettings } from "@/components/app-settings";
 import { WelcomeForm } from "@/components/welcome-form";
 import { EncryptionProvider } from "@/contexts/encryption-context";
@@ -12,6 +14,7 @@ import { useSearchParams } from "next/navigation";
 
 function HomeContent() {
   const searchParams = useSearchParams();
+  const [ownerSignIn, setOwnerSignIn] = React.useState(false);
   const [mounted, setMounted] = React.useState(false);
   const [hasCredentials, setHasCredentials] = React.useState<boolean>(false);
   const [isTransitioning, setIsTransitioning] = React.useState(false);
@@ -22,6 +25,18 @@ function HomeContent() {
     setMounted(true);
     const sessionToken = localStorage.getItem("toggl_session_token");
     setHasCredentials(!!sessionToken);
+    if(!sessionToken){
+      let disposed=false;
+      void apiFetch("/api/tracking/status").then(async response=>{
+        const status=await response.json();
+        if(response.status===401&&status.code==="DEEPLOG_SIGN_IN_REQUIRED"&&!disposed)setOwnerSignIn(true);
+        if(response.ok&&status.storage_enabled&&!disposed){
+          if(!localStorage.getItem("toggl_session_token"))localStorage.setItem("toggl_session_token","deeplog-storage");
+          setHasCredentials(true);
+        }
+      }).catch(()=>{});
+      return()=>{disposed=true;};
+    }
   }, []);
 
   const handleFullscreenChange = React.useCallback((fullscreen: boolean) => {
@@ -57,6 +72,8 @@ function HomeContent() {
   if (!mounted) {
     return null;
   }
+
+  if(ownerSignIn)return <main className="min-h-screen grid place-items-center p-8"><div className="space-y-4 text-center"><h1 className="text-xl font-semibold">Your DeepLog history</h1><p>Sign in to access your saved time entries.</p><a className="underline" href="/login">Sign in to DeepLog</a></div></main>;
 
   // Show welcome form if no credentials
   if (!hasCredentials) {
@@ -124,6 +141,7 @@ function HomeContent() {
               </h1>
             </div>
             <div className="flex items-center space-x-2">
+              <TrackingSyncStatus />
               <AppSettings showTogglKey={true} showLimitlessKey={true} onResetCredentials={handleCredentialsReset} />
             </div>
           </div>

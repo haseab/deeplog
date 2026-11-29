@@ -1,3 +1,4 @@
+import { trackingSession } from "@/lib/tracking/runtime";
 import { togglFetch } from "@/lib/toggl-fetch";
 import { type NextRequest } from "next/server";
 import {
@@ -17,6 +18,8 @@ export type SessionApiSetup = {
 export async function setupSessionApi(
   request: NextRequest
 ): Promise<SessionApiSetup> {
+  const stored = await trackingSession();
+  if (stored) return stored;
   // Get session token from headers (sent from frontend)
   const sessionToken = request.headers.get("x-toggl-session-token");
 
