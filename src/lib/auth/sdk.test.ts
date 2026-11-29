@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { NextRequest, NextResponse } from "next/server";
 import { authContext } from "./server";
 import { AUTH_COOKIE, SESSION_MAX_AGE } from "./policy";
+import { GET as sessionStatus } from "@/app/api/auth/session/route";
 
 const origin = "https://archive.example.com";
 const provider = "https://auth.example.com";
@@ -26,7 +27,7 @@ beforeEach(() => {
   vi.stubEnv("APP_AUTH_ORIGIN", origin);
   vi.stubEnv("DEV_SESSION_ID", "");
 });
-afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
 it("refreshes an expired session through the real SDK and persists the replacement securely", async () => {
   const now = Math.floor(Date.now() / 1000);
@@ -79,3 +80,45 @@ it("uses PKCE and an HttpOnly verifier cookie with the real passwordless SDK", a
   const response = context.finish(NextResponse.json({ ok: true }));
   expect(response.cookies.get(AUTH_COOKIE + "-code-verifier")).toMatchObject({ httpOnly: true, secure: true, sameSite: "lax" });
 });
+
+it("recovers an expired session after a provider outage without another sign-in", async () => {
+  vi.useFakeTimers();
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const now = Math.floor(Date.now() / 1000);
+  let available = false;
+  let successfulRefreshes = 0;
+  const freshAccess = token(now + 3600);
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("/token?grant_type=refresh_token")) {
+      if (!available) return Response.json({ message: "temporarily unavailable" }, { status: 503 });
+      successfulRefreshes++;
+      return Response.json({
+        access_token: freshAccess, refresh_token: "recovered-refresh-token",
+        expires_in: 3600, token_type: "bearer", user,
+      });
+    }
+    if (url.endsWith("/.well-known/jwks.json")) return Response.json({ keys: [publicKey] });
+    throw new Error("Unexpected provider request");
+  }));
+  const old = {
+    access_token: token(now - 300), refresh_token: "recoverable-refresh-token",
+    expires_at: now - 300, token_type: "bearer", user,
+  };
+  const cookie = AUTH_COOKIE + "=base64-" + Buffer.from(JSON.stringify(old)).toString("base64url");
+  const request = () => new NextRequest(origin + "/api/auth/session", { headers: { cookie } });
+  const pending = sessionStatus(request());
+  await vi.advanceTimersByTimeAsync(60000);
+  const unavailable = await pending;
+  expect(unavailable.status).toBe(503);
+  expect(unavailable.cookies.getAll()).toEqual([]);
+
+  available = true;
+  const recovered = await sessionStatus(request());
+  expect(recovered.status).toBe(200);
+  expect(await recovered.json()).toEqual({ authenticated: true });
+  expect(successfulRefreshes).toBe(1);
+  expect(recovered.cookies.get(AUTH_COOKIE)).toMatchObject({
+    httpOnly: true, secure: true, maxAge: SESSION_MAX_AGE,
+  });
+}, 20000);
