@@ -12,6 +12,7 @@ export default defineConfig({
       "split-entry-dialog.test.ts",
       "responsive-editors.test.ts",
       "src/lib/description-completions.test.ts",
+      "src/lib/description-context-ranking.test.ts",
       "src/lib/description-sections.test.ts",
       "src/lib/frontend-runtime.test.ts",
     ],

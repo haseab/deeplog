@@ -1,7 +1,7 @@
 import { fuzzyMatch, getRecentTimers, type RecentTimerEntry } from "./recent-timers-cache";
 
 import { readDescriptionItems, descriptionItemStart, removedDescriptionItems } from "./description-item-cache";
-import { descriptionAffinities } from "./description-history";
+import { descriptionEvidence } from "./description-history";
 import { descriptionCompletion, descriptionSuggestions, isDescriptionSuggestion, type DescriptionCompletion } from "./description-sections";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 export { descriptionItemStart, rememberDescriptionItems } from "./description-item-cache";
@@ -21,7 +21,7 @@ export function searchDescriptionSections(completion: DescriptionCompletion, lim
       if (!candidates.has(key)) candidates.set(key, { description, usageCount: 0, firstSeenAt: 0 });
     }
   }
-  const affinity = descriptionAffinities(completion);
+  const evidence = descriptionEvidence(completion);
   const removed = removedDescriptionItems(completion.section);
   const query = completion.query.trim().toLocaleLowerCase();
   return [...candidates.values()].map((item) => {
@@ -30,13 +30,15 @@ export function searchDescriptionSections(completion: DescriptionCompletion, lim
     // Keep exact matches first so finishing a word does not select a different
     // suggestion when the user presses Enter.
     // Text relevance dominates context: exact > prefix > substring > fuzzy.
-    // Relationship and explicit-selection boosts are bounded within those tiers.
+    // Relationship specificity comes next; frequency and selections break ties
+    // within the same relationship, without mixing unrelated activity history.
     const tier = query && key === query ? 100000 : query && key.startsWith(query) ? 10000 : query && key.includes(query) ? 1000 : 0;
-    const boost = Math.min(30, Math.log2(1 + (affinity.get(key) ?? 0)) * 5)
+    const relationship = evidence.get(key);
+    const boost = Math.min(30, Math.log2(1 + (relationship?.count ?? 0)) * 5)
       + Math.min(10, Math.log2(1 + item.usageCount) * 2);
-    return { item, key, matches: match.matches, score: tier + match.score + boost };
+    return { item, key, matches: match.matches, tier, specificity: relationship?.specificity ?? 0, score: match.score + boost };
   }).filter((result) => result.matches && !removed.has(result.key))
-    .sort((a, b) => b.score - a.score)
+    .sort((a, b) => b.tier - a.tier || b.specificity - a.specificity || b.score - a.score)
     .slice(0, limit)
     .map(({ item }, id) => ({ id, description: item.description, projectId: null, tagIds: [], usageCount: item.usageCount }));
 }
