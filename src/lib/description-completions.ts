@@ -26,13 +26,15 @@ export function searchDescriptionSections(completion: DescriptionCompletion, lim
   return [...candidates.values()].map((item) => {
     const key = item.description.toLocaleLowerCase();
     const match = fuzzyMatch(query, item.description);
-    // Text relevance dominates context: prefix > substring > fuzzy matches.
+    // Keep exact matches first so finishing a word does not select a different
+    // suggestion when the user presses Enter.
+    // Text relevance dominates context: exact > prefix > substring > fuzzy.
     // Relationship and explicit-selection boosts are bounded within those tiers.
-    const tier = query && key.startsWith(query) ? 10000 : query && key.includes(query) ? 1000 : 0;
+    const tier = query && key === query ? 100000 : query && key.startsWith(query) ? 10000 : query && key.includes(query) ? 1000 : 0;
     const boost = Math.min(30, Math.log2(1 + (affinity.get(key) ?? 0)) * 5)
       + Math.min(10, Math.log2(1 + item.usageCount) * 2);
     return { item, key, matches: match.matches, score: tier + match.score + boost };
-  }).filter((result) => result.matches && result.key !== query)
+  }).filter((result) => result.matches)
     .sort((a, b) => b.score - a.score)
     .slice(0, limit)
     .map(({ item }, id) => ({ id, description: item.description, projectId: null, tagIds: [], usageCount: item.usageCount }));
