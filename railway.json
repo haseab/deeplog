@@ -2,6 +2,8 @@
   "$schema": "https://railway.com/railway.schema.json",
   "deploy": {
     "startCommand": "node scripts/limitless/service.mjs",
-    "drainingSeconds": 30
+    "drainingSeconds": 30,
+    "healthcheckPath": "/login",
+    "healthcheckTimeout": 300
   }
 }
