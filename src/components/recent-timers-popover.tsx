@@ -112,6 +112,7 @@ export function RecentTimersPopover({
 
     timerItemRefs.current[highlightedIndex]?.scrollIntoView({
       block: "nearest",
+      inline: "nearest",
     });
   }, [highlightedIndex, open]);
 
@@ -129,7 +130,7 @@ export function RecentTimersPopover({
     <Popover open={open && recentTimers.length > 0} onOpenChange={onOpenChange}>
       <PopoverTrigger asChild>{children}</PopoverTrigger>
       <PopoverContent
-        className="w-[320px] max-w-[calc(100vw-2rem)] p-2 border-border/60 max-h-[min(320px,var(--radix-popover-content-available-height))] overflow-y-auto overscroll-contain"
+        className="w-[var(--radix-popover-trigger-width)] max-w-[calc(100vw-2rem)] p-2 border-border/60 max-h-[min(320px,var(--radix-popover-content-available-height))] overflow-auto overscroll-contain"
         align="start"
         side="bottom"
         collisionPadding={8}
@@ -154,7 +155,7 @@ export function RecentTimersPopover({
           }
         }}
       >
-        <div className="space-y-1">
+        <div className="w-max min-w-full space-y-1">
           <div className="px-3 py-2 text-xs text-muted-foreground font-medium flex items-center gap-2">
             <Clock className="w-3 h-3" />
             {completionContext ? ({ activity: "Activities", item: "Description items", context: "Contexts" }[completionContext.section]) : descriptionItemsOnly ? "Description items" : "Recent Timers"}
@@ -187,7 +188,7 @@ export function RecentTimersPopover({
                     onOpenChange(false);
                   }}
                 >
-                  <div className="font-medium truncate">{timer.description}</div>
+                  <div className="font-medium whitespace-nowrap">{timer.description}</div>
                   <div className="flex items-center gap-2 mt-1">
                     {project && (
                       <div className="flex items-center gap-1.5">
