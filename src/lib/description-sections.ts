@@ -44,7 +44,7 @@ export function descriptionCompletion(text: string, caret: number): DescriptionC
   let sectionStart = 0;
   for (const separator of [...separators, { from: text.length, to: text.length }]) {
     const section = text.slice(sectionStart, separator.from).trim();
-    if (section && !isDescriptionSuggestion(section)) return null;
+    if (section && section.split(/\s+/).length > 50) return null;
     sectionStart = separator.to;
   }
   const before = separators.filter((separator) => separator.to <= caret);
