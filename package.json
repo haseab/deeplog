@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "next dev --turbopack --port 3020",
     "build": "next build",
-    "start": "next start",
+    "start": "node scripts/limitless/service.mjs",
     "lint": "next lint",
     "seed": "tsx scripts/seed-account.ts",
     "reset": "tsx scripts/reset-account.ts",
