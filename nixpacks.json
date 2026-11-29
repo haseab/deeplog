@@ -1,0 +1,10 @@
+{
+  "phases": {
+    "setup": {
+      "aptPkgs": [
+        "...",
+        "ffmpeg"
+      ]
+    }
+  }
+}
