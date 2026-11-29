@@ -369,6 +369,7 @@ export function MobileTimeTracker({
         )}
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent
+            aria-modal="true"
           style={viewport ?? undefined}
           className="mobile-tracker-sheet data-[state=open]:animate-none data-[state=closed]:animate-none [&>button]:grid [&>button]:h-11 [&>button]:w-11 [&>button]:place-items-center [&>button]:rounded-full [&>button]:right-2 [&>button]:top-2 left-0 top-auto bottom-0 w-full max-w-none translate-x-0 translate-y-0 rounded-t-3xl border-x-0 border-b-0 p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] max-h-[90dvh] overflow-y-auto"
           onOpenAutoFocus={(event) => {
