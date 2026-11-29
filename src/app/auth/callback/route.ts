@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { authContext, authUnavailable } from "@/lib/auth/server";
 import { AUTH_COOKIE, isOwner } from "@/lib/auth/policy";
+import { ownerSession, sessionUnavailable } from "@/lib/auth/session";
 
 export const dynamic = "force-dynamic";
 
@@ -13,6 +14,14 @@ export async function GET(request: NextRequest) {
     return finish(NextResponse.redirect(settings.origin + "/login?error=link"));
   };
   try {
+    // Reopening an old email link must not clear a current owner session.
+    const hasSession = request.cookies.getAll().some(({ name }) =>
+      name === AUTH_COOKIE || name.startsWith(AUTH_COOKIE + "."));
+    if (hasSession) {
+      const state = await ownerSession(() => supabase.auth.getClaims(), settings);
+      if (state === "authenticated") return finish(NextResponse.redirect(settings.origin + "/pendant"));
+      if (state === "unavailable") return finish(sessionUnavailable());
+    }
     const code = request.nextUrl.searchParams.get("code");
     if (!code || code.length > 4096) return fail();
     if (!request.cookies.get(AUTH_COOKIE + "-code-verifier")?.value) {

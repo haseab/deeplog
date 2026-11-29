@@ -1,7 +1,8 @@
 import { createClient } from "@supabase/supabase-js";
 import { NextRequest, NextResponse } from "next/server";
 import { authContext, authUnavailable } from "@/lib/auth/server";
-import { isOwner, ownerSettings, sameOrigin } from "@/lib/auth/policy";
+import { ownerSettings, sameOrigin } from "@/lib/auth/policy";
+import { ownerSession, sessionUnavailable } from "@/lib/auth/session";
 
 export async function archiveAuth(request: NextRequest, write = false) {
   const bearer = request.headers.get("authorization");
@@ -13,8 +14,9 @@ export async function archiveAuth(request: NextRequest, write = false) {
         auth: { persistSession: false, autoRefreshToken: false },
         global: { headers: { Authorization: bearer } },
       });
-      const { data, error } = await client.auth.getClaims(bearer.slice(7));
-      if (error || !data || !isOwner(data.claims, settings)) return { response: denied() };
+      const state = await ownerSession(() => client.auth.getClaims(bearer.slice(7)), settings);
+      if (state === "unavailable") return { response: privateResponse(sessionUnavailable()) };
+      if (state !== "authenticated") return { response: denied() };
       return { client, settings, finish: privateResponse, forward: () => privateResponse(NextResponse.next()) };
     } catch { return { response: denied() }; }
   }
@@ -23,13 +25,12 @@ export async function archiveAuth(request: NextRequest, write = false) {
   if (write && !sameOrigin(request.headers.get("origin"), context.settings)) {
     return { response: context.finish(NextResponse.json({ error: "Request origin is not allowed." }, { status: 403 })) };
   }
-  try {
-    const { data, error } = await context.supabase.auth.getClaims();
-    if (!error && data && isOwner(data.claims, context.settings)) {
-      return { client: context.supabase, settings: context.settings, finish: context.finish, forward: context.forward };
-    }
-  } catch { /* Fail closed. */ }
-  context.clear();
+  const state = await ownerSession(() => context.supabase.auth.getClaims(), context.settings);
+  if (state === "authenticated") {
+    return { client: context.supabase, settings: context.settings, finish: context.finish, forward: context.forward };
+  }
+  if (state === "unavailable") return { response: context.finish(sessionUnavailable()) };
+  context.clearSession();
   return { response: context.finish(denied()) };
 }
 

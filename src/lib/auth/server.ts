@@ -32,15 +32,18 @@ export function authContext(request: NextRequest) {
     },
   });
 
-  function clear() {
+  function clearCookies(includeVerifier: boolean) {
     for (const name of new Set([...incoming.keys(), ...writes.keys()])) {
       if (name === AUTH_COOKIE || name.startsWith(AUTH_COOKIE + ".") ||
-          name.startsWith(AUTH_COOKIE + "-")) {
+          (includeVerifier && name.startsWith(AUTH_COOKIE + "-"))) {
         writes.set(name, { value: "", options: { maxAge: 0 } });
         incoming.delete(name);
       }
     }
   }
+
+  const clear = () => clearCookies(true);
+  const clearSession = () => clearCookies(false);
 
   function finish(response: NextResponse) {
     for (const [name, value] of headers) response.headers.set(name, value);
@@ -61,7 +64,7 @@ export function authContext(request: NextRequest) {
     return finish(NextResponse.next({ request: { headers: request.headers } }));
   }
 
-  return { supabase, settings, clear, finish, forward };
+  return { supabase, settings, clear, clearSession, finish, forward };
 }
 
 export function authUnavailable() {

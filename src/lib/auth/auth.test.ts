@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
+import { AuthApiError, AuthRetryableFetchError, AuthSessionMissingError } from "@supabase/supabase-js";
 import { AUTH_COOKIE, isOwner, ownerSettings, SESSION_MAX_AGE } from "./policy";
 
 const sdk = vi.hoisted(() => ({
@@ -122,6 +123,16 @@ describe("magic links", () => {
 });
 
 describe("callback", () => {
+  beforeEach(() => sdk.getClaims.mockResolvedValue({ data: null, error: null }));
+
+  it("keeps an existing owner signed in when an old email link is reopened", async () => {
+    sdk.getClaims.mockResolvedValue({ data: { claims }, error: null });
+    const response = await callback(request("/auth/callback?code=already-used"));
+    expect(response.headers.get("location")).toBe(origin + "/pendant");
+    expect(sdk.exchangeCodeForSession).not.toHaveBeenCalled();
+    expect(response.cookies.get(AUTH_COOKIE)).toBeUndefined();
+  });
+
   it("hands native codes back without exchanging another device's verifier", async () => {
     const request = new NextRequest(origin + "/auth/callback?code=" + encodeURIComponent('code"><script>'));
     const response = await callback(request);
@@ -197,10 +208,56 @@ describe("session verification and refresh", () => {
     expect((await middleware(request("/api/archive/lifelogs"))).status).toBe(401);
     expect((await middleware(request("/pendant"))).headers.get("location")).toBe(origin + "/login");
   });
-  it("fails closed on provider/refresh failures", async () => {
-    sdk.getClaims.mockRejectedValue(new Error("unavailable"));
-    expect((await session(request("/api/auth/session"))).status).toBe(401);
-    expect((await middleware(request("/pendant"))).headers.get("location")).toBe(origin + "/login");
+  it.each([
+    new Error("connection unavailable"),
+    new AuthRetryableFetchError("temporary provider failure", 503),
+    new AuthApiError("throttled", 429, "over_request_rate_limit"),
+    new AuthApiError("temporary provider failure", 500, "unexpected_failure"),
+  ])("denies access without deleting cookies when verification is temporarily unavailable: %s", async error => {
+    sdk.getClaims.mockResolvedValue({ data: null, error });
+    for (const response of [
+      await session(request("/api/auth/session")),
+      await middleware(request("/pendant")),
+      await middleware(request("/api/archive/lifelogs")),
+      await middleware(request("/login")),
+    ]) {
+      expect(response.status).toBe(503);
+      expect(response.headers.get("retry-after")).toBe("5");
+      expect(response.headers.get("location")).toBeNull();
+      expect(response.cookies.getAll()).toEqual([]);
+      expect(await response.text()).not.toContain(error.message);
+    }
+  });
+
+  it("preserves the session after a thrown connection failure", async () => {
+    sdk.getClaims.mockRejectedValue(new TypeError("fetch failed"));
+    const response = await session(request("/api/auth/session"));
+    expect(response.status).toBe(503);
+    expect(response.cookies.getAll()).toEqual([]);
+  });
+
+  it("clears a revoked session while retaining an in-progress sign-in verifier", async () => {
+    sdk.getClaims.mockResolvedValue({ data: null, error: new AuthApiError("revoked", 400, "refresh_token_not_found") });
+    const response = await session(request("/api/auth/session"));
+    expect(response.status).toBe(401);
+    expect(response.cookies.get(AUTH_COOKIE)?.maxAge).toBe(0);
+    expect(response.cookies.get(AUTH_COOKIE + "-code-verifier")).toBeUndefined();
+  });
+
+  it("redirects a signed-in owner away from the login form", async () => {
+    const response = await middleware(request("/login"));
+    expect(response.headers.get("location")).toBe(origin + "/pendant");
+    expect(response.cookies.get(AUTH_COOKIE)).toBeUndefined();
+  });
+
+  it("allows the login form without destroying a pending magic link", async () => {
+    sdk.getClaims.mockResolvedValue({ data: null, error: new AuthSessionMissingError() });
+    const response = await middleware(new NextRequest(origin + "/login", {
+      headers: { cookie: AUTH_COOKIE + "-code-verifier=pending-verifier" },
+    }));
+    expect(response.headers.get("x-middleware-next")).toBe("1");
+    expect(response.cookies.get(AUTH_COOKIE + "-code-verifier")).toBeUndefined();
+    expect(response.headers.get("x-middleware-request-cookie")).toContain("pending-verifier");
   });
 });
 
