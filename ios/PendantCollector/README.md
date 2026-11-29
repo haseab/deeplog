@@ -14,3 +14,7 @@ In the Pendant tab, choose Enable background recovery and authorize the existing
 The timeline uses the same archive records and transcript APIs as the web reader. Adjacent capture records are grouped for reading. Recent days and opened transcripts are cached locally with file protection. Sync status uses measured audio duration and observed transfer rate; unreceived audio is not assigned an invented duration.
 
 Configure the private bucket, migrations and deployed transcription worker before cutover. See docs/pendant-collection.md for custody, runtime settings and real-device validation. A build is not proof of locked-screen, cellular or long-disconnection behavior.
+
+Connection recovery serializes Bluetooth requests, retries stalled setup and known recording gaps, and retains iOS's pending reconnect while out of range. Cloud reauthentication does not disable a previously paired local collector. Storage acknowledgments require fresh device state and retain a durable report outbox. Counter restarts preserve earlier streams and require repeated evidence before creating a new recording epoch.
+
+Run swift test --jobs 2 for the queue, custody and transport-state regression suite. Complete the physical-device scenarios in docs/pendant-collection.md before claiming background reliability; neither a build nor a unit test proves an uninterrupted 36-hour catch-up.

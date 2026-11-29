@@ -1,7 +1,7 @@
 import Foundation
 
 public enum Wire {
-    public enum Command {
+    public enum Command: Equatable, Sendable {
         case status, info, syncClock(UInt64), download, recordOnly, acknowledge(UInt64)
 
         public func packet(_ counter: UInt64) -> Data {

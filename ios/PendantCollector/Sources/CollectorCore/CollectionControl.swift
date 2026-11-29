@@ -9,6 +9,7 @@ public struct CollectionControl:Equatable,Sendable {
     public func mayTransfer(at now:Date,bluetoothOn:Bool=true)->Bool {
         bluetoothOn && wantsCollection && (retryAfter.map{now >= $0} ?? true)
     }
+    public func mayConnect(knownDevice:Bool,signedIn:Bool)->Bool { wantsCollection && (knownDevice || signedIn) }
     public mutating func start(){pausedByUser=false;retryAfter=nil}
     public mutating func pause(){pausedByUser=true;retryAfter=nil}
     public mutating func storageFailure(at now:Date){retryAfter=now.addingTimeInterval(30)}

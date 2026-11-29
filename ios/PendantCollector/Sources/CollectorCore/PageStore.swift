@@ -27,6 +27,18 @@ public struct CollectorStream: Codable, Sendable {
     public var acknowledged: UInt64?
     public var chunks: [PendingUpload]
     public let precedingGap: CollectionGap?
+    public var reportedAcknowledged: UInt64? = nil
+    public var resetFrom: String? = nil
+}
+public struct DeviceCounterEvidence: Sendable {
+    public let highest: UInt64
+    public let first: UInt64
+    public let acknowledged: UInt64?
+}
+public struct PendingAcknowledgement: Sendable {
+    public let pendant: String
+    public let stream: String
+    public let through: UInt64
 }
 public enum CustodyError: Error {
     case conflictingPage, missingPage, checkpointBeyondLocalCopy, unknownStream
@@ -35,6 +47,7 @@ public enum CustodyError: Error {
 public actor PageStore {
     private let root: URL
     private var active: [String:String]
+    private var observedHigh: [String:UInt64] = [:]
     public init(root: URL) throws {
         self.root = root
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -72,7 +85,7 @@ public actor PageStore {
             let file=directory(pendant,stream).appendingPathComponent(chunk.id+".upload.json")
             return PendingUpload(id:chunk.id,file:file,pendant:pendant,stream:stream,first:chunk.first,last:chunk.last,durationSeconds:chunk.durationSeconds,uploaded:chunk.uploaded)
         }
-        return CollectorStream(pendant:pendant,id:stream,first:state.first,acknowledged:state.acknowledged,chunks:chunks,precedingGap:state.precedingGap)
+        return CollectorStream(pendant:pendant,id:stream,first:state.first,acknowledged:state.acknowledged,chunks:chunks,precedingGap:state.precedingGap,reportedAcknowledged:state.reportedAcknowledged,resetFrom:state.resetFrom)
     }
     private func write(_ stream:CollectorStream) throws {
         try save(stream,to:directory(stream.pendant,stream.id).appendingPathComponent("stream.json"))
@@ -98,6 +111,55 @@ public actor PageStore {
         return next
     }
     public func hasStream(pendant:String) -> Bool {active[pendant] != nil}
+    /// Counter evidence survives acknowledgements and application restarts.
+    public func counterBoundary(pendant:String) throws -> UInt64? {try counterEvidence(pendant:pendant)?.highest}
+    public func counterEvidence(pendant:String) throws -> DeviceCounterEvidence? {
+        guard let id=active[pendant] else{return nil}
+        let state=try read(pendant,id)
+        if observedHigh[id]==nil {
+            let indices=try FileManager.default.contentsOfDirectory(at:directory(pendant,id),includingPropertiesForKeys:nil)
+                .filter{$0.pathExtension=="bin"}.compactMap{UInt64($0.deletingPathExtension().lastPathComponent)}
+            observedHigh[id]=indices.max() ?? state.first
+        }
+        let highest=max(state.first,state.acknowledged ?? state.first,state.chunks.map(\.last).max() ?? state.first,observedHigh[id] ?? state.first)
+        return DeviceCounterEvidence(highest:highest,first:state.first,acknowledged:state.acknowledged)
+    }
+    public func beginResetStream(pendant:String,first:UInt64,newest:UInt64) throws -> CollectorStream {
+        guard first<=newest,newest<UInt32.max else{throw CustodyError.conflictingPage}
+        guard let oldID=active[pendant] else{return try beginStream(pendant:pendant,first:first)}
+        let old=try read(pendant,oldID)
+        struct Transition:Codable {
+            let pendant:String
+            let previousStream:String
+            let stream:String
+            let first:UInt64
+            let newest:UInt64
+            let observedAt:String
+        }
+        let ledger=root.appendingPathComponent("device-resets.json")
+        var history=FileManager.default.fileExists(atPath:ledger.path) ? try JSONDecoder().decode([Transition].self,from:Data(contentsOf:ledger)):[]
+        let transition:Transition
+        if let pending=history.last(where:{$0.pendant==pendant && $0.previousStream==old.id && $0.first==first}) {
+            transition=pending
+        }else{
+            transition=Transition(pendant:pendant,previousStream:old.id,stream:UUID().uuidString.lowercased(),
+                first:first,newest:newest,observedAt:ISO8601DateFormatter().string(from:Date()))
+            history.append(transition)
+            try save(history,to:ledger)
+        }
+        let file=directory(pendant,transition.stream).appendingPathComponent("stream.json")
+        let state:CollectorStream
+        if FileManager.default.fileExists(atPath:file.path) {state=try read(pendant,transition.stream)}
+        else{
+            state=CollectorStream(pendant:pendant,id:transition.stream,first:transition.first,acknowledged:nil,chunks:[],precedingGap:nil,resetFrom:old.id)
+            try write(state)
+        }
+        let previous=active
+        active[pendant]=state.id
+        do{try save(active,to:root.appendingPathComponent("active.json"))}
+        catch{active=previous;throw error}
+        return state
+    }
     public func needsGapRecovery(pendant:String,deviceOldest:UInt64) throws -> Bool {
         guard let id=active[pendant] else{return false}
         return gapStart(try read(pendant,id),deviceOldest:deviceOldest) != nil
@@ -225,6 +287,7 @@ public actor PageStore {
             return false
         }
         try durable(payload,to:file)
+        observedHigh[stream] = max(observedHigh[stream] ?? index,index)
         return true
     }
     public func bundle(pendant:String,stream:String,minimumPages:Int=1) throws -> PendingUpload? {
@@ -381,6 +444,21 @@ public actor PageStore {
             }
         }
         throw CustodyError.unknownStream
+    }
+    /// Durable outbox: a failed cloud report must not hold the Bluetooth ACK latch.
+    public func pendingAcknowledgements() throws -> [PendingAcknowledgement] {
+        try savedStreams().compactMap { state in
+            guard let through=state.acknowledged,
+                  state.reportedAcknowledged.map({$0<through}) ?? true else{return nil}
+            return PendingAcknowledgement(pendant:state.pendant,stream:state.id,through:through)
+        }
+    }
+    public func markAcknowledgementReported(pendant:String,stream:String,through:UInt64) throws {
+        var state=try read(pendant,stream)
+        guard let acknowledged=state.acknowledged,through<=acknowledged else{throw CustodyError.checkpointBeyondLocalCopy}
+        if state.reportedAcknowledged.map({$0>=through})==true{return}
+        state.reportedAcknowledged=through
+        try write(state)
     }
     public func maximumAcknowledgement(pendant:String,stream:String,transcribed:UInt64) throws -> UInt64? {
         let state=try read(pendant,stream)

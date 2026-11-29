@@ -22,11 +22,16 @@ enum SecureStore {
     static func write(_ bytes: Data, key: String) throws {
         let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: Bundle.main.bundleIdentifier ?? "PendantCollector", kSecAttrAccount as String: key]
-        SecItemDelete(q as CFDictionary)
-        var v = q
-        v[kSecValueData as String] = bytes
-        v[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        guard SecItemAdd(v as CFDictionary, nil) == errSecSuccess else { throw NetworkError.invalidConfiguration }
+        let attributes:[String:Any] = [
+            kSecValueData as String:bytes,
+            kSecAttrAccessible as String:kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+        let updated=SecItemUpdate(q as CFDictionary,attributes as CFDictionary)
+        if updated==errSecSuccess{return}
+        guard updated==errSecItemNotFound else{throw NetworkError.invalidConfiguration}
+        var value=q
+        for (key,entry) in attributes {value[key]=entry}
+        guard SecItemAdd(value as CFDictionary,nil)==errSecSuccess else{throw NetworkError.invalidConfiguration}
     }
 }
 private func configuredServer() -> String {
@@ -50,10 +55,13 @@ private func configuredServer() -> String {
         c.timeoutIntervalForResource = 30
         return URLSession(configuration: c)
     }()
-    init() {
-        if let bytes = SecureStore.read("session"), let value = try? JSONDecoder().decode(NativeTokens.self, from: bytes) {
-            tokens = value; signedIn = true
-        }
+    private var rejectedStoredSession=false
+    init() {restoreStoredSession()}
+    func restoreStoredSession() {
+        guard tokens==nil,!rejectedStoredSession,
+              let bytes=SecureStore.read("session"),
+              let value=try? JSONDecoder().decode(NativeTokens.self,from:bytes) else{return}
+        tokens=value;signedIn=true
     }
     func base() throws -> URL {
         guard let url = URL(string: server), url.scheme == "https", url.host != nil,
@@ -98,7 +106,7 @@ private func configuredServer() -> String {
             let data = try await call("api/collector/token", body: ["code": code, "verifier": verifier])
             let value = try JSONDecoder().decode(NativeTokens.self, from: data)
             try SecureStore.write(data, key: "session")
-            tokens = value; signedIn = true; message = "Signed in."
+            tokens = value; rejectedStoredSession=false; signedIn = true; message = "Signed in."
         } catch { message = "Sign-in failed. Request a new link on this iPhone." }
     }
     func refreshAccessToken() async throws {
@@ -113,7 +121,7 @@ private func configuredServer() -> String {
         refreshing = task
         defer { refreshing = nil }
         do { tokens = try await task.value }
-        catch NetworkError.signInRequired { tokens = nil; signedIn = false; message = "Please sign in again."; throw NetworkError.signInRequired }
+        catch NetworkError.signInRequired { tokens = nil; rejectedStoredSession=true; signedIn = false; message = "Please sign in again."; throw NetworkError.signInRequired }
     }
     func accessToken() async throws -> String {
         guard let value = tokens else { throw NetworkError.signInRequired }

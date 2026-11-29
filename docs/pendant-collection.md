@@ -208,3 +208,17 @@ historical archive is not automatically retranscribed. Original objects and
 provider responses remain available for recovery; chunk acknowledgement still
 requires committed coverage of that complete source. `PENDANT_TRANSCRIPTION_MODE=chunks`
 selects the legacy per-upload path for a controlled rollback.
+
+## Connection recovery
+
+The collector keeps a known, authorized Pendant collecting locally when cloud sign-in needs repair. The Pendant tab remains available; Timeline offers sign-in. Uploads and storage-release acknowledgments still require the authenticated server.
+
+GATT writes are serialized. Discovery, notification setup, write responses, and status replies have deadlines. A retained backlog that makes no durable contiguous progress causes a bounded reconnect and replay from the Pendant's unacknowledged storage. Quiet audio after catch-up is not a failure, and an out-of-range CoreBluetooth connection stays pending so iOS can restore it.
+
+Storage release is bound to the current connection, recording stream, fresh device storage observation, and the server's transcription checkpoint. Failed or unanswered acknowledgments retry. Device-confirmed acknowledgments have a durable cloud-report outbox, so a failed report does not block Bluetooth recovery.
+
+Repeated storage counter regressions create a new recording stream while preserving earlier streams and queued uploads. A regression of previously confirmed released storage detects resets even after the new newest counter has caught up. Conflicting source bytes remain an explicit recovery error; they are never silently overwritten. A device reset can destroy recordings that had not yet transferred, so history transitions remain visible.
+
+Real-device release checks should include background out-of-range recovery, a dropped connection during upload and acknowledgment, Bluetooth changes in Settings and Control Center, force-quit behavior on supported iOS versions, reboot followed by first unlock, cloud authentication failure, and a long offline backlog. Automated state-machine tests do not certify these operating-system scenarios.
+
+The processing request's 15-minute earliest start is a fallback opportunity, not an execution interval. iOS controls background runtime and Bluetooth relaunch eligibility. There is no unlimited offline retention guarantee: both the Pendant and the phone have finite storage.
