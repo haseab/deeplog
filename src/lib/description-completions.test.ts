@@ -22,7 +22,40 @@ it("deduplicates case-insensitively and treats matching text as plain text", () 
   rememberDescriptionItems(["Building - Review navigation, Publish report", "Building - review navigation, <example>"]);
   expect(searchDescriptionItems("nav")).toHaveLength(1);
   expect(searchDescriptionItems("<ex")[0].description).toBe("<example>");
-  expect(searchDescriptionItems("Review navigation")).toEqual([]);
+  expect(searchDescriptionItems("Review navigation").map((item) => item.description)).toEqual(["Review navigation"]);
+});
+
+it.each(["activity", "item", "context"] as const)("keeps a completed %s first ahead of longer and fuzzy matches", async (section) => {
+  const { descriptionCompletion } = await import("./description-sections");
+  const { searchDescriptionSections } = await import("./description-completions");
+  const description = (value: string) => section === "activity" ? `${value} - Task - sample`
+    : section === "item" ? `Building - ${value} - sample` : `Building - Task - ${value}`;
+  rememberDescriptionItems(["ox", "Oxygen", "Outbox"].map(description));
+  const search = (query: string) => {
+    const text = section === "activity" ? query : section === "item" ? `Building - ${query}` : `Building - Task - ${query}`;
+    return searchDescriptionSections(descriptionCompletion(text, text.length)!).map((item) => item.description);
+  };
+  expect(search("o")).toContain("ox");
+  expect(search("ox")).toEqual(["ox", "Oxygen", "Outbox"]);
+  expect(search("OX")[0]).toBe("ox");
+});
+
+it.each(["activity", "item", "context"] as const)("removes a %s suggestion persistently without changing history or other categories", async (section) => {
+  const { removeDescriptionItem, readDescriptionItems } = await import("./description-item-cache");
+  const { searchDescriptionSections } = await import("./description-completions");
+  const { descriptionCompletion } = await import("./description-sections");
+  const entries = [{ id: 900, description: "Sample - Sample - Sample", project_id: null, tag_ids: [] }];
+  updateRecentTimersCache(entries);
+  removeDescriptionItem("SAMPLE", section);
+  updateRecentTimersCache(entries);
+  for (const category of ["activity", "item", "context"] as const) {
+    const text = category === "activity" ? "Sam" : category === "item" ? "Building - Sam" : "Building - Task - Sam";
+    const results = searchDescriptionSections(descriptionCompletion(text, text.length)!);
+    expect(results.some((item) => item.description === "Sample")).toBe(category !== section);
+    expect(readDescriptionItems(category).some((item) => item.description === "Sample")).toBe(category !== section);
+  }
+  const { getRecentTimers } = await import("./recent-timers-cache");
+  expect(getRecentTimers().some((entry) => entry.description === entries[0].description)).toBe(true);
 });
 
 it("replaces the item around the caret and preserves adjacent items and spacing", () => {

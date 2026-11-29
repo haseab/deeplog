@@ -6,6 +6,22 @@ const CACHE_KEYS: Record<DescriptionSection, string> = {
   context: "deeplog_description_contexts",
 };
 
+export function removedDescriptionItems(section: DescriptionSection): Set<string> {
+  try {
+    const values: unknown = JSON.parse(localStorage.getItem(`${CACHE_KEYS[section]}_removed`) || "[]");
+    return new Set(Array.isArray(values) ? values.filter((value): value is string => typeof value === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+
+export function removeDescriptionItem(description: string, section: DescriptionSection = "item"): void {
+  const removed = removedDescriptionItems(section);
+  removed.add(description.trim().toLocaleLowerCase());
+  localStorage.setItem(`${CACHE_KEYS[section]}_removed`, JSON.stringify([...removed]));
+  writeItems(readDescriptionItems(section), section);
+}
+
 export function descriptionItemStart(text: string): number | null {
   return descriptionSeparators(text)[0]?.to ?? null;
 }
@@ -24,6 +40,7 @@ export function readDescriptionItems(section: DescriptionSection = "item"): Desc
   try {
     const items: unknown = JSON.parse(localStorage.getItem(CACHE_KEYS[section]) || "[]");
     if (!Array.isArray(items)) return [];
+    const removed = removedDescriptionItems(section);
     const unique = new Map<string, DescriptionItem>();
     for (const value of items) {
       // Existing string-only caches migrate without losing their descriptions.
@@ -37,6 +54,7 @@ export function readDescriptionItems(section: DescriptionSection = "item"): Desc
         firstSeenAt: Number.isFinite(raw.firstSeenAt) && raw.firstSeenAt > 0 ? raw.firstSeenAt : 0,
       };
       const key = description.toLocaleLowerCase();
+      if (removed.has(key)) continue;
       const existing = unique.get(key);
       if (existing) {
         existing.usageCount = Math.max(existing.usageCount, item.usageCount);
@@ -70,6 +88,7 @@ export function rememberDescriptionItems(descriptions: string[]): void {
     for (const section of ["activity", "item", "context"] as const) {
       const existing = readDescriptionItems(section);
       const known = new Set(existing.map((item) => item.description.toLocaleLowerCase()));
+      const removed = removedDescriptionItems(section);
       const added: DescriptionItem[] = [];
       const firstSeenAt = Date.now();
       const candidates = section === "item" ? descriptions.flatMap(descriptionItems)
@@ -77,7 +96,7 @@ export function rememberDescriptionItems(descriptions: string[]): void {
       for (const description of candidates) {
         if (!isDescriptionSuggestion(description)) continue;
         const key = description.toLocaleLowerCase();
-        if (known.has(key)) continue;
+        if (known.has(key) || removed.has(key)) continue;
         known.add(key);
         added.push({ description, usageCount: 0, firstSeenAt });
       }

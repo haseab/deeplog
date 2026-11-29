@@ -3,6 +3,7 @@
 import * as React from "react";
 import type { DescriptionCompletion } from "@/lib/description-sections";
 import { searchDescriptionItems, searchDescriptionSections } from "@/lib/description-completions";
+import { removeDescriptionItem } from "@/lib/description-item-cache";
 import { Clock, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
@@ -111,6 +112,7 @@ export function RecentTimersPopover({
 
     timerItemRefs.current[highlightedIndex]?.scrollIntoView({
       block: "nearest",
+      inline: "nearest",
     });
   }, [highlightedIndex, open]);
 
@@ -128,7 +130,7 @@ export function RecentTimersPopover({
     <Popover open={open && recentTimers.length > 0} onOpenChange={onOpenChange}>
       <PopoverTrigger asChild>{children}</PopoverTrigger>
       <PopoverContent
-        className="w-[500px] max-w-[calc(100vw-2rem)] p-2 border-border/60 max-h-[min(320px,var(--radix-popover-content-available-height))] overflow-y-auto overscroll-contain"
+        className="w-[var(--radix-popover-trigger-width)] max-w-[calc(100vw-2rem)] p-2 border-border/60 max-h-[min(320px,var(--radix-popover-content-available-height))] overflow-auto overscroll-contain"
         align="start"
         side="bottom"
         collisionPadding={8}
@@ -153,7 +155,7 @@ export function RecentTimersPopover({
           }
         }}
       >
-        <div className="space-y-1">
+        <div className="w-max min-w-full space-y-1">
           <div className="px-3 py-2 text-xs text-muted-foreground font-medium flex items-center gap-2">
             <Clock className="w-3 h-3" />
             {completionContext ? ({ activity: "Activities", item: "Description items", context: "Contexts" }[completionContext.section]) : descriptionItemsOnly ? "Description items" : "Recent Timers"}
@@ -186,7 +188,7 @@ export function RecentTimersPopover({
                     onOpenChange(false);
                   }}
                 >
-                  <div className="font-medium truncate">{timer.description}</div>
+                  <div className="font-medium whitespace-nowrap">{timer.description}</div>
                   <div className="flex items-center gap-2 mt-1">
                     {project && (
                       <div className="flex items-center gap-1.5">
@@ -213,30 +215,32 @@ export function RecentTimersPopover({
                     )}
                   </div>
                 </div>
-                {!completionContext && !descriptionItemsOnly && <button
+                <button
+                  type="button"
                   className={cn(
                     "shrink-0 w-6 h-6 rounded-md flex items-center justify-center",
                     "text-muted-foreground hover:text-foreground",
                     "hover:bg-gray-300 dark:hover:bg-gray-600",
                     "transition-all duration-150",
-                    "opacity-0 group-hover:opacity-100",
+                    "opacity-0 group-hover:opacity-100 focus-visible:opacity-100",
                     "active:scale-90"
                   )}
+                  onMouseDown={(event) => event.preventDefault()}
                   onClick={(e) => {
                     e.stopPropagation();
-                    resetRecentTimerRanking(
-                      timer.description,
-                      timer.projectId,
-                      timer.tagIds
-                    );
+                    if (completionContext || descriptionItemsOnly) {
+                      removeDescriptionItem(timer.description, completionContext?.section ?? "item");
+                    } else {
+                      resetRecentTimerRanking(timer.description, timer.projectId, timer.tagIds);
+                    }
                     onHighlightedIndexChange(0);
-                    refreshTimers();
+                    if (refreshTimers().length === 0) onOpenChange(false);
                   }}
-                  title="Reset recent timer ranking (Cmd/Ctrl+D)"
-                  aria-label="Reset recent timer ranking"
+                  title={completionContext || descriptionItemsOnly ? "Remove suggestion" : "Reset recent timer ranking (Cmd/Ctrl+D)"}
+                  aria-label={completionContext || descriptionItemsOnly ? `Remove suggestion: ${timer.description}` : "Reset recent timer ranking"}
                 >
                   <X className="w-4 h-4" />
-                </button>}
+                </button>
               </div>
             );
           })}

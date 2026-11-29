@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { ExpandableDescription } from "./src/components/expandable-description";
 import { DurationEditor } from "./src/components/duration-editor";
+import { RecentTimersPopover } from "./src/components/recent-timers-popover";
 import { createRowEditorState, updateRowEditorState } from "./src/lib/row-editor-state";
 import * as descriptionDrafts from "./src/contexts/description-drafts-context";
 import type { Editor } from "@tiptap/react";
@@ -18,6 +19,48 @@ beforeAll(() => {
 afterAll(() => {
   Reflect.deleteProperty(Range.prototype, "getClientRects");
   Reflect.deleteProperty(Range.prototype, "getBoundingClientRect");
+});
+
+it("suggestions: removes a hovered context without selecting it and closes an empty popover", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const storage = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value),
+  });
+  const { rememberDescriptionItems } = await import("./src/lib/description-item-cache");
+  const { descriptionCompletion } = await import("./src/lib/description-sections");
+  rememberDescriptionItems(["Building - Task - sample"]);
+  const text = "Building - Task - sam";
+  const scroll = HTMLElement.prototype.scrollIntoView;
+  HTMLElement.prototype.scrollIntoView = vi.fn();
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const onSelect = vi.fn();
+  const onOpenChange = vi.fn();
+  const onTimersChange = vi.fn();
+  const props = {
+    open: true, completionContext: descriptionCompletion(text, text.length), searchQuery: "sam",
+    onOpenChange, onSelect, onTimersChange, projects: [], availableTags: [],
+    highlightedIndex: 0, onHighlightedIndexChange: vi.fn(), children: React.createElement("input"),
+  };
+  try {
+    await React.act(async () => root.render(React.createElement(RecentTimersPopover, props)));
+    const remove = document.querySelector<HTMLButtonElement>('[aria-label="Remove suggestion: sample"]')!;
+    expect(remove).not.toBeNull();
+    expect(remove.closest('[role="dialog"]')?.className).toContain("w-[var(--radix-popover-trigger-width)]");
+    await React.act(async () => { remove.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onTimersChange).toHaveBeenLastCalledWith([]);
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(document.querySelector('[aria-label="Remove suggestion: sample"]')).toBeNull();
+  } finally {
+    await React.act(async () => root.unmount());
+    host.remove();
+    HTMLElement.prototype.scrollIntoView = scroll;
+    vi.unstubAllGlobals();
+  }
 });
 
 it("description: resumes the caret during its pending toast, then opens at the end after submission", async () => {
@@ -161,7 +204,7 @@ it("description: completes only the item at the caret and keeps editing", async 
     // A failed query should not prevent suggestions from reopening as typing continues.
     await React.act(async () => { editor.commands.setTextSelection(editor.state.doc.content.size - 1); editor.commands.insertContent(", zzzzz"); });
     await React.act(async () => { editor.commands.deleteRange({ from: editor.state.selection.from - 5, to: editor.state.selection.from }); editor.commands.insertContent("Rev"); });
-    const option = [...document.querySelectorAll(".font-medium.truncate")].find((element) => element.textContent === "Review navigation");
+    const option = [...document.querySelectorAll(".font-medium.whitespace-nowrap")].find((element) => element.textContent === "Review navigation");
     expect(option).toBeDefined();
     await React.act(async () => { option!.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
     expect(editor.getText()).toBe("Building - Planning, Review navigation, Publish report, Review navigation");
@@ -212,7 +255,7 @@ it("description: keeps recent timers before the first hyphen and completes items
     await React.act(async () => { editor.view.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
     expect(editor.getText()).toBe("Building - Review navigation - alpha");
     await React.act(async () => { editor.commands.focus("end"); });
-    const option = [...document.querySelectorAll(".font-medium.truncate")].find((element) => element.textContent === "alpha-project");
+    const option = [...document.querySelectorAll(".font-medium.whitespace-nowrap")].find((element) => element.textContent === "alpha-project");
     expect(option).toBeDefined();
     await React.act(async () => { option!.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
     expect(editor.getText()).toBe("Building - Review navigation - alpha-project");
@@ -268,7 +311,7 @@ for (const input of ["keyboard", "mouse"] as const) {
         const editor = (host.querySelector(".tiptap") as HTMLElement & { editor: Editor }).editor;
         await React.act(async () => { editor.view.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
       } else {
-        const option = [...document.querySelectorAll(".font-medium.truncate")].find((element) => element.textContent === description)!;
+        const option = [...document.querySelectorAll(".font-medium.whitespace-nowrap")].find((element) => element.textContent === description)!;
         await React.act(async () => { option.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
       }
       expect(onRecentTimerSelect).toHaveBeenCalledWith(expect.objectContaining({ description, projectId: 7, tagIds: [8] }));
