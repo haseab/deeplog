@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { authContext, authUnavailable } from "@/lib/auth/server";
-import { AUTH_COOKIE, isOwner } from "@/lib/auth/policy";
+import { AUTH_COOKIE, AUTH_DESTINATION_COOKIE, isOwner } from "@/lib/auth/policy";
 import { ownerSession, sessionUnavailable } from "@/lib/auth/session";
 
 export const dynamic = "force-dynamic";
@@ -9,6 +9,12 @@ export async function GET(request: NextRequest) {
   let context: ReturnType<typeof authContext>;
   try { context = authContext(request); } catch { return authUnavailable(); }
   const { supabase, settings, clear, finish } = context;
+  const destination = request.cookies.get(AUTH_DESTINATION_COOKIE)?.value === "tracking" ? "/" : "/pendant";
+  const success = () => {
+    const response = NextResponse.redirect(settings.origin + destination);
+    response.cookies.set(AUTH_DESTINATION_COOKIE, "", { path: "/", httpOnly: true, secure: true, sameSite: "lax", maxAge: 0 });
+    return finish(response);
+  };
   const fail = () => {
     clear();
     return finish(NextResponse.redirect(settings.origin + "/login?error=link"));
@@ -19,14 +25,15 @@ export async function GET(request: NextRequest) {
       name === AUTH_COOKIE || name.startsWith(AUTH_COOKIE + "."));
     if (hasSession) {
       const state = await ownerSession(() => supabase.auth.getClaims(), settings);
-      if (state === "authenticated") return finish(NextResponse.redirect(settings.origin + "/pendant"));
+      if (state === "authenticated") return success();
       if (state === "unavailable") return finish(sessionUnavailable());
     }
     const code = request.nextUrl.searchParams.get("code");
     if (!code || code.length > 4096) return fail();
     if (!request.cookies.get(AUTH_COOKIE + "-code-verifier")?.value) {
-      const destination = "deeplog-pendant://auth?code=" + encodeURIComponent(code);
-      const html = '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Open Pendant</title><body style="font:16px system-ui;max-width:420px;margin:15vh auto;padding:24px"><h1>Finish signing in</h1><p>Open Pendant on the iPhone that requested this link.</p><p><a href="' + destination + '">Open Pendant</a></p><p>If you requested this in your browser, <a href="/login">request a new link</a> in that browser.</p></body></html>';
+      if (destination === "/") return fail();
+      const nativeDestination = "deeplog-pendant://auth?code=" + encodeURIComponent(code);
+      const html = '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Open Pendant</title><body style="font:16px system-ui;max-width:420px;margin:15vh auto;padding:24px"><h1>Finish signing in</h1><p>Open Pendant on the iPhone that requested this link.</p><p><a href="' + nativeDestination + '">Open Pendant</a></p><p>If you requested this in your browser, <a href="/login">request a new link</a> in that browser.</p></body></html>';
       return finish(new NextResponse(html, { headers: {
         "Content-Type": "text/html; charset=utf-8",
         "Referrer-Policy": "no-referrer",
@@ -43,7 +50,7 @@ export async function GET(request: NextRequest) {
       return fail();
     }
     // Fixed destination: an untrusted next/redirect parameter is never used.
-    return finish(NextResponse.redirect(settings.origin + "/pendant"));
+    return success();
   } catch {
     return fail();
   }

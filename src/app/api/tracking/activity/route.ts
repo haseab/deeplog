@@ -3,7 +3,7 @@ import { currentTrackingActivity } from "@/lib/tracking/activity";
 
 export const GET = trackingRoute(async () => {
   const store = await trackingStore();
-  if (!store) throw new TrackingError("DeepLog storage is not active.");
+  if (!store) throw new TrackingError("Sign in to DeepLog to access your saved history.", 401);
   return Response.json(
     { activity: await currentTrackingActivity(store) },
     {

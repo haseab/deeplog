@@ -18,16 +18,16 @@ it('saves a mutation with stable idempotency key and explicit owner',async()=>{
 });
 it('denies unauthenticated browser access before invoking the route',async()=>{
  mock.claims='unauthenticated';const underlying=vi.fn(async(request:NextRequest)=>{void request;return Response.json({secret:'unreachable'});});
- const response=await trackingConfiguration.run({...config,trusted:false},()=>trackingRoute(underlying)(new NextRequest('https://example.com/api/tracking/status')));
+ const response=await trackingConfiguration.run({...config,trusted:false},()=>trackingRoute(underlying)(new NextRequest('https://example.com/api/tracking/status',{headers:{'x-deeplog-backend':'deeplog'}})));
  expect(response.status).toBe(401);expect(underlying).not.toHaveBeenCalled();expect((await response.json()).isSessionExpired).toBe(false);
 });
 it('auth provider outages preserve a recoverable session',async()=>{
  mock.claims='unavailable';const underlying=vi.fn(async(request:NextRequest)=>{void request;return Response.json({});});
- const response=await trackingConfiguration.run({...config,trusted:false},()=>trackingRoute(underlying)(new NextRequest('https://example.com/api/tracking/status')));
+ const response=await trackingConfiguration.run({...config,trusted:false},()=>trackingRoute(underlying)(new NextRequest('https://example.com/api/tracking/status',{headers:{'x-deeplog-backend':'deeplog'}})));
  expect(response.status).toBe(503);expect(underlying).not.toHaveBeenCalled();
 });
 it('rejects browser writes from another origin',async()=>{
- const underlying=vi.fn(async(request:NextRequest)=>{void request;return Response.json({});});const response=await trackingConfiguration.run({...config,trusted:false},()=>trackingRoute(underlying)(new NextRequest('https://example.com/api/time-entries',{method:'POST',headers:{origin:'https://other.example'}})));
+ const underlying=vi.fn(async(request:NextRequest)=>{void request;return Response.json({});});const response=await trackingConfiguration.run({...config,trusted:false},()=>trackingRoute(underlying)(new NextRequest('https://example.com/api/time-entries',{method:'POST',headers:{origin:'https://other.example','x-deeplog-backend':'deeplog'}})));
  expect(response.status).toBe(403);expect(underlying).not.toHaveBeenCalled();
 });
 it('unsupported active operations never fall through to Toggl',async()=>{

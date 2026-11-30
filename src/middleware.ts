@@ -14,7 +14,7 @@ export async function middleware(request: NextRequest) {
   const state = await ownerSession(() => context.supabase.auth.getClaims(), context.settings);
   if (state === "authenticated") {
     return login
-      ? context.finish(NextResponse.redirect(context.settings.origin + "/pendant"))
+      ? context.finish(NextResponse.redirect(context.settings.origin + (request.nextUrl.searchParams.get("app") === "pendant" ? "/pendant" : "/")))
       : context.forward();
   }
   if (state === "unavailable") return context.finish(sessionUnavailable());
@@ -23,7 +23,7 @@ export async function middleware(request: NextRequest) {
   if (request.nextUrl.pathname.startsWith("/api/")) {
     return context.finish(NextResponse.json({ error: "Sign-in required." }, { status: 401 }));
   }
-  return context.finish(NextResponse.redirect(context.settings.origin + "/login"));
+  return context.finish(NextResponse.redirect(context.settings.origin + "/login?app=pendant"));
 }
 
 export const config = {

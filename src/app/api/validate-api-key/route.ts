@@ -1,8 +1,9 @@
+import { trackingRoute } from "@/lib/tracking/runtime";
 import { TogglRateLimitError } from "@/lib/toggl-rate-limit";
 import { type NextRequest } from "next/server";
 import { createErrorResponse, setupTogglApi } from "../time-entries/utils";
 
-export async function POST(request: NextRequest) {
+async function handlePOST(request: NextRequest) {
   try {
     const body = await request.json();
     const { apiKey } = body;
@@ -60,3 +61,5 @@ export async function POST(request: NextRequest) {
     return createErrorResponse("Failed to validate API key", 500);
   }
 }
+
+export const POST = trackingRoute(handlePOST);

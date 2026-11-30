@@ -12,7 +12,7 @@ export function TrackingSyncStatus(){
   void read();const timer=setInterval(()=>void read(),10000);
   return()=>{disposed=true;controller.abort();clearInterval(timer);};
  },[]);
- if(signIn)return <a className="text-xs underline" href="/login">Sign in to DeepLog</a>;
+ if(signIn)return <span role="status" className="text-xs text-muted-foreground">Your DeepLog session needs to be renewed.</span>;
  if(!status?.storage_enabled)return null;
  const stale=status.sync_enabled&&(!status.worker||Date.now()-Date.parse(status.worker.updated_at)>120000);
  const attention=status.attention>0||unavailable||stale;

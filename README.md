@@ -221,6 +221,25 @@ npx tsx --test src/lib/toggl-fetch.test.ts src/lib/toggl-request-budget.test.ts 
 - Port changes must update the development script, README, environment examples, and local integration/callback URLs together. Keep real credentials in ignored local environment files; never commit them or change production URLs for local development.
 
 
+## Tracking connections
+
+The public home page accepts a Toggl session key. Those requests read and write
+Toggl directly through the shared server transport; they do not access or import
+into the deployment owner's database. Deploying private storage does not require
+public Toggl users to sign in.
+
+The owner can visit `/login` explicitly. A verified owner session selects native
+DeepLog storage on the home page; no owner sign-in link appears on that page.
+Browser login returns to the tracker, while Pendant login retains its existing
+destination. Switching to native storage preserves a previously saved Toggl key
+separately so provider-specific drafts and cached identities are not mixed.
+
+Backend selection is request scoped in `tracking/runtime.ts`, behind the existing
+route and transport interfaces. The frontend supplies `x-deeplog-backend` with
+`toggl`, `deeplog`, or `auto` for discovery. The header is a routing preference,
+not authentication: native access still requires an owner session or the trusted
+BB host configuration. A private storage failure never falls back to Toggl.
+
 ## Toggl request efficiency and diagnostics
 
 Stable profile/workspace/project/tag reads are credential-scoped, coalesced and

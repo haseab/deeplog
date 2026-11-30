@@ -17,7 +17,7 @@ export function LoginForm() {
       const response = await fetch("/api/auth/magic-link", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email }),
+        body: JSON.stringify({ email, destination: searchParams.get("app") === "pendant" ? "pendant" : "tracking" }),
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Could not request a sign-in link.");
@@ -33,7 +33,7 @@ export function LoginForm() {
       <div className="w-full max-w-sm space-y-8">
         <div className="space-y-2">
           <p className="text-sm font-medium text-muted-foreground">deeplog</p>
-          <h1 className="text-2xl font-semibold tracking-tight">Sign in to your archive</h1>
+          <h1 className="text-2xl font-semibold tracking-tight">Sign in to DeepLog</h1>
           <p className="text-sm text-muted-foreground">Use your approved email address.</p>
         </div>
         {state === "sent" ? (

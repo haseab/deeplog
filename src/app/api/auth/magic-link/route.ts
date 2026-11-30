@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { authContext, authUnavailable } from "@/lib/auth/server";
-import { normalizeEmail, sameOrigin } from "@/lib/auth/policy";
+import { AUTH_DESTINATION_COOKIE, normalizeEmail, sameOrigin } from "@/lib/auth/policy";
 
 export const dynamic = "force-dynamic";
 
@@ -12,10 +12,13 @@ export async function POST(request: NextRequest) {
     return finish(NextResponse.json({ error: "Request origin is not allowed." }, { status: 403 }));
   }
   let email: unknown;
+  let destination = "pendant";
   try {
     const raw = await request.text();
     if (raw.length > 1024) throw new Error("Body too large");
-    email = JSON.parse(raw).email;
+    const body = JSON.parse(raw);
+    email = body.email;
+    destination = body.destination === "tracking" ? "tracking" : "pendant";
   } catch {
     return finish(NextResponse.json({ error: "Enter a valid email address." }, { status: 400 }));
   }
@@ -42,7 +45,9 @@ export async function POST(request: NextRequest) {
           : "Could not send the sign-in link. Check the email delivery settings.",
       }, { status }));
     }
-    return finish(NextResponse.json({ ok: true }));
+    const response = NextResponse.json({ ok: true });
+    response.cookies.set(AUTH_DESTINATION_COOKIE, destination, { path: "/", httpOnly: true, secure: true, sameSite: "lax", maxAge: 3600 });
+    return finish(response);
   } catch {
     return finish(NextResponse.json({ error: "Sign-in is temporarily unavailable." }, { status: 503 }));
   }

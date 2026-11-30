@@ -7,6 +7,7 @@ export default defineConfig({
     include: [
       "mobile-tracking-ui.test.tsx",
       "mobile-entry-card.test.tsx",
+      "tracking-home.test.tsx",
       "mobile-current-entry.test.tsx",
       "entry-search-ui.test.ts",
       "bulk-transactions-ui.test.ts",

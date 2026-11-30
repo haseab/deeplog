@@ -3,6 +3,8 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { createHash, randomUUID } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import { authContext } from "@/lib/auth/server";
+import { AUTH_COOKIE } from "@/lib/auth/policy";
+import { NATIVE_TRACKING_TOKEN, TRACKING_BACKEND_HEADER } from "@/lib/tracking-backend";
 import { ownerSession } from "@/lib/auth/session";
 
 export type TrackingConfiguration = { url: string; key: string; ownerId: string; trusted?: boolean };
@@ -48,22 +50,36 @@ async function loadStore(scope: RequestScope) {
     process.env.SUPABASE_URL && process.env.SUPABASE_SECRET_KEY && process.env.APP_OWNER_ID
       ? {url: process.env.SUPABASE_URL, key: process.env.SUPABASE_SECRET_KEY, ownerId: process.env.APP_OWNER_ID}
       : undefined);
+  const requested = scope.request.headers.get(TRACKING_BACKEND_HEADER) ?? "auto";
+  if (!["auto", "toggl", "deeplog"].includes(requested)) throw new TrackingError("Unknown tracking backend.", 400);
+  const token = scope.request.headers.get("x-toggl-session-token");
+  const hasTogglCredential = (!!token && token !== NATIVE_TRACKING_TOKEN) || !!scope.request.headers.get("x-toggl-api-key");
+  if (!config?.trusted) {
+    const hasOwnerCookie = scope.request.cookies.getAll().some(({name}) => name === AUTH_COOKIE || name.startsWith(AUTH_COOKIE + "."));
+    if (requested === "toggl" || (requested === "auto" && hasTogglCredential && !hasOwnerCookie)) return null;
+    if (!config) {
+      if (requested === "deeplog" || token === NATIVE_TRACKING_TOKEN) throw new TrackingError("DeepLog storage is not configured.");
+      return null;
+    }
+    if (requested === "auto" && !hasOwnerCookie && token !== NATIVE_TRACKING_TOKEN) return null;
+    let auth:ReturnType<typeof authContext>;
+    try { auth = authContext(scope.request); } catch { throw new TrackingError("DeepLog sign-in is unavailable."); }
+    scope.finish = response => auth.finish(new NextResponse(response.body,{status:response.status,headers:response.headers}));
+    const session = await ownerSession(() => auth.supabase.auth.getClaims(), auth.settings);
+    if (session === "unavailable") throw new TrackingError("Sign-in could not be checked. Please try again.");
+    if (session !== "authenticated") {
+      if (requested === "auto" && token !== NATIVE_TRACKING_TOKEN) return null;
+      throw new TrackingError("Sign in to DeepLog to access your saved history.", 401);
+    }
+    if (!["GET","HEAD"].includes(scope.request.method) && scope.request.headers.get("origin") !== auth.settings.origin) throw new TrackingError("Request origin is not allowed.",403);
+  }
   if (!config) return null;
   const cacheKey=config.url+":"+config.ownerId+":"+createHash("sha256").update(config.key).digest("hex");
   let client=clients.get(cacheKey);
   if(!client){client=createClient(config.url,config.key,{auth:{persistSession:false,autoRefreshToken:false}});clients.set(cacheKey,client);}
   const {data:account,error}=await client.from("tracking_accounts").select("*").eq("owner_id",config.ownerId).maybeSingle();
-  if(error){if(["42P01","PGRST205"].includes(error.code))return null;throw new TrackingError("DeepLog storage is temporarily unavailable.");}
-  if(!account?.storage_enabled)return null;
-  if(!config.trusted){
-    let auth:ReturnType<typeof authContext>;
-    try{auth=authContext(scope.request);}catch{throw new TrackingError("DeepLog sign-in is unavailable.");}
-    scope.finish=response=>auth.finish(new NextResponse(response.body,{status:response.status,headers:response.headers}));
-    const session=await ownerSession(()=>auth.supabase.auth.getClaims(),auth.settings);
-    if(session==="unavailable")throw new TrackingError("Sign-in could not be checked. Please try again.");
-    if(session!=="authenticated")throw new TrackingError("Sign in to DeepLog to access your saved history.",401);
-    if(!["GET","HEAD"].includes(scope.request.method)&&scope.request.headers.get("origin")!==auth.settings.origin)throw new TrackingError("Request origin is not allowed.",403);
-  }
+  if(error) throw new TrackingError("DeepLog storage is temporarily unavailable.");
+  if(!account?.storage_enabled) throw new TrackingError("DeepLog storage is not active.");
   return new TrackingStore(config,client,account);
 }
 export function trackingStore():Promise<TrackingStore|null>{
