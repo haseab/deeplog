@@ -40,6 +40,8 @@ public struct TransportRecovery: Sendable {
     private var statusDeadline: Date?
     private var readDeadline: Date?
     private var readThrough: UInt64?
+    private var replayGoal:UInt64?
+    private var receivedThrough:UInt64?
     private var failures = 0
     public init() {}
     public mutating func enter(_ stage: TransportStage, at now: Date) {
@@ -56,13 +58,20 @@ public struct TransportRecovery: Sendable {
         stage = .ready; deadline = nil; statusDeadline = nil
         retryAt = nil; failures = 0
     }
-    public mutating func observeRead(lastComplete: UInt64?, savedThrough: UInt64?, at now: Date) {
+    public mutating func observeRead(lastComplete: UInt64?, savedThrough: UInt64?, verifiedPage:UInt64?=nil, at now: Date) {
         guard let goal = lastComplete, savedThrough.map({ $0 < goal }) ?? true else {
-            readDeadline = nil; readThrough = savedThrough; return
+            readDeadline = nil; readThrough = savedThrough; replayGoal=nil;receivedThrough=nil;return
         }
-        if readDeadline == nil || savedThrough.map({ next in readThrough.map { next > $0 } ?? true }) == true {
+        // Replaying thousands of retained duplicates is useful progress even
+        // before the first missing page advances contiguous phone custody.
+        // Freeze the replay goal so new live pages cannot hide an earlier hole.
+        if replayGoal==nil || savedThrough.map({$0 >= (replayGoal ?? goal)})==true {replayGoal=goal}
+        let cursor=verifiedPage.map{min($0,replayGoal ?? goal)}
+        let advanced=cursor.map{next in receivedThrough.map{next>$0} ?? true} ?? false
+        if readDeadline == nil || advanced || savedThrough.map({ next in readThrough.map { next > $0 } ?? true }) == true {
             readDeadline = now.addingTimeInterval(35)
         }
+        if let cursor {receivedThrough=max(receivedThrough ?? cursor,cursor)}
         readThrough = savedThrough
     }
     public func fault(at now: Date) -> TransportFault? {
@@ -83,7 +92,7 @@ public struct TransportRecovery: Sendable {
         return max(now,requested)
     }
     public mutating func resetLink() {
-        stage = .idle; deadline = nil; statusDeadline = nil; readDeadline = nil; readThrough = nil
+        stage = .idle; deadline = nil; statusDeadline = nil; readDeadline = nil; readThrough = nil;replayGoal=nil;receivedThrough=nil
     }
     public mutating func reset() { self = Self() }
 }

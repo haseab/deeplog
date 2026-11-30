@@ -497,6 +497,9 @@ import CollectorCore
                 if !result.inserted {duplicatePageCount+=1}
                 handedOff=result.bundled
                 if result.bundled {uploadHandoffCount+=1}
+                if generation==transportGeneration,self.stream?.id==stream.id,downloading {
+                    health.observeRead(lastComplete:progress.lastCompletePage,savedThrough:lastDurablePage,verifiedPage:index,at:Date())
+                }
                 if result.inserted,
                 generation==transportGeneration,self.stream?.id==stream.id {
                 pagesSaved+=1
