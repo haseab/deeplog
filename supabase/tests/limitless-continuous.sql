@@ -22,6 +22,12 @@ BEGIN
   'completeChunkIds','[]'::jsonb,'overlapSeconds',0);
  r:='{"text":"Example first window.","displayText":"Example first window."}';
  IF public.finish_continuous_transcription(owner,gen_random_uuid(),'example-stream',p,r) THEN RAISE EXCEPTION 'Wrong lease committed window'; END IF;
+ -- A later recognition must not advance coverage before its predecessor.
+ IF public.finish_continuous_transcription(owner,lease,'example-stream',
+  p||jsonb_build_object('id',repeat('b',64),'previousId',repeat('a',64)),r) THEN
+  RAISE EXCEPTION 'Out-of-order window committed'; END IF;
+ IF public.record_device_ack(owner,'example-pendant',stream,9) THEN
+  RAISE EXCEPTION 'Out-of-order result released unfinished source'; END IF;
  -- Caller cannot falsely acknowledge a partially covered source.
  BEGIN
   PERFORM public.finish_continuous_transcription(owner,lease,'example-stream',p||jsonb_build_object('completeChunkIds',jsonb_build_array(c.id)),r);

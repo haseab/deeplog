@@ -4,16 +4,20 @@ import {createClient} from "@supabase/supabase-js";
 import {configuration,reporter} from "./runtime.mjs";
 import {validateBundle,bundleClockAnchors,flashPage} from "../../src/lib/collection/flash.mjs";
 import {waveFromOpus} from "./audio.mjs";
-import {continuousCycle} from "./continuous-worker.mjs";
+import {continuousCycle,decodeSource} from "./continuous-worker.mjs";
+import {decodedSourceCache,concurrencyLimit} from "./pipeline.mjs";
 import {transcribeAudio} from "./transcription.mjs";
 
 const env=configuration();
+const concurrency=concurrencyLimit(env.PENDANT_TRANSCRIPTION_CONCURRENCY??2);
+const decode=decodedSourceCache(decodeSource);
 if(!env.SUPABASE_URL||!env.SUPABASE_SECRET_KEY||!env.SUPABASE_STORAGE_BUCKET||!env.APP_OWNER_ID||!env.OPENAI_API_KEY) {
   console.error("Collection runtime settings are incomplete");process.exit(1);
 }
 const client=createClient(env.SUPABASE_URL,env.SUPABASE_SECRET_KEY,{auth:{persistSession:false,autoRefreshToken:false},
   global:{fetch:(url,options={})=>fetch(url,{...options,signal:options.signal?AbortSignal.any([options.signal,AbortSignal.timeout(30000)]):AbortSignal.timeout(30000)})}});
 const report=reporter("pendant-transcription","Pendant transcription",["Download","Transcribe","Save"]);
+let activeRecognitions=0;
 let stopping=false,current=null,workerState="idle",workerPhase=null,sendingHeartbeat=false;
 const workerID=(env.RAILWAY_DEPLOYMENT_ID||"local")+"-"+randomUUID();
 async function heartbeat(){
@@ -41,7 +45,7 @@ async function progress(){
   if(all.error||done.error||retry.error||review.error||pipeline.error)throw new Error("database_unavailable");
   report.value.metrics=[{label:"Transcribed recordings",done:done.count,total:all.count,unit:"recordings",detail:"Transcript or confirmed device diagnostics committed"}];report.publish();
 }
-function stage(index,phase){workerPhase=index;void heartbeat();report.value.phase=phase;report.value.stages.forEach((s,i)=>s.state=index===null?"pending":i<index?"complete":i===index?"current":"pending");report.publish();}
+function stage(index,phase){workerPhase=index;void heartbeat();report.value.phase=phase;report.value.stages.forEach((s,i)=>s.state=index===null?"pending":i<index?"complete":i===index?"current":"pending");if(activeRecognitions>0)report.value.stages[1].state="current";report.publish();}
 async function processJob(job,chunk) {
   try {
     workerState="processing";await heartbeat();
@@ -136,7 +140,16 @@ try {
       try {
         const outcome=await continuousCycle({client,owner:env.APP_OWNER_ID,bucket:env.SUPABASE_STORAGE_BUCKET,
           model:env.TRANSCRIPTION_MODEL||"gpt-transcribe",apiKey:env.OPENAI_API_KEY,binary:env.FFMPEG_BIN||"ffmpeg",
-          signal:current.signal,onStage:stage,onProcess:pid=>{report.value.pids=pid?[process.pid,pid]:[process.pid];report.publish();}});
+          signal:current.signal,concurrency,decode,onStage:stage,
+          onMetrics:m=>{
+            activeRecognitions=m.inFlight;
+            if(activeRecognitions>0)report.value.stages[1].state="current";
+            report.value.detail=`${m.inFlight}/${m.concurrency} recognitions active; ${m.committedWindows} windows committed this batch. `+
+              `Download ${Math.round(m.downloadMs)}ms; validation ${Math.round(m.validationMs)}ms; decode ${Math.round(m.decodeMs)}ms; `+
+              `provider ${Math.round(m.providerMs)}ms across ${m.providerRequests} requests; commit ${Math.round(m.commitMs)}ms. `+
+              `${m.decodeCacheHit} decoded sources reused; ${m.recognitionCacheHits} saved recognitions reused.`;
+            report.publish();
+          },onProcess:pid=>{report.value.pids=pid?[process.pid,pid]:[process.pid];report.publish();}});
         active=Boolean(outcome?.processed);
       }catch(error){
         if(error.message==="provider_credentials")throw error;
@@ -153,6 +166,6 @@ try {
 } catch {
   workerState="error";failed=true;report.finish("needs-attention","Worker stopped; queued pages are retained and need runtime configuration or service recovery");process.exitCode=1;
 } finally {
-  clearInterval(heartbeatTimer);if(!failed)workerState="stopped";await heartbeat();
+  decode.clear();clearInterval(heartbeatTimer);if(!failed)workerState="stopped";await heartbeat();
   if(!failed)report.finish(stopping?"not-running":"complete",stopping?"Worker stopped; unfinished pages remain queued":"Single worker check finished");
 }

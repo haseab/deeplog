@@ -28,6 +28,20 @@ struct ServerDiagnostics:Codable {
     let errorCode:String?
     let retryAt:String?
     let attempts:Int?
+    let processedAudioSecondsLast15Minutes:Double?
+    let lastWindowCompletedAt:String?
+    let pipeline:TranscriptionPipelineDiagnostics?
+}
+
+struct TranscriptionPipelineDiagnostics:Codable {
+    let concurrency:Int?
+    let downloadMs:Double?
+    let validationMs:Double?
+    let decodeMs:Double?
+    let providerMs:Double?
+    let providerRequests:Int?
+    let decodeCacheHit:Int?
+    let recognitionCacheHits:Int?
 }
 
 enum ArchiveTime {

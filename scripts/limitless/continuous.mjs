@@ -84,3 +84,17 @@ export function planWindow(blocks,{cursor=null,previous=null,now=Date.now(),forc
 export function serialisePlan(plan) {
   const result={...plan};delete result.pcm;return result;
 }
+
+// Speculative plans carry audio overlap and predecessor IDs, never unfinished
+// transcript text. Final boundaries reset the predecessor for the next group.
+export function planWindows(blocks,options={},limit=4) {
+ const plans=[];let cursor=options.cursor,previous=options.previous;
+ for(let i=0;i<limit;i++){
+  const plan=planWindow(blocks,{...options,cursor,previous,gapBefore:options.gapBefore||Boolean(cursor?.gapBefore)});
+  if(!plan||plan.waiting)return {plans,waiting:plan||{waiting:true}};
+  plans.push(plan);
+  if(!plan.cursor)break;
+  cursor=plan.cursor;previous=plan.final?null:{id:plan.id};
+ }
+ return {plans};
+}
