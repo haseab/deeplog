@@ -45,6 +45,7 @@ const config = {
 };
 afterEach(() => {
   vi.clearAllMocks();
+  vi.unstubAllEnvs();
   mocks.claims = "authenticated";
   mocks.accountError = null;
 });
@@ -151,4 +152,12 @@ it("an unrecognized owner cookie reveals no native storage to a public visitor",
 });
 it("keeps an authenticated owner's older open tab on native storage", async () => {
   const {run,upstream}=fixture();const response=await run({cookie:"dl-auth=invented-owner-cookie","x-toggl-session-token":"invented-old-session"});expect(await response.json()).toEqual({id:41});expect(upstream).not.toHaveBeenCalled();
+});
+
+it("public mode needs no browser cookie API when native storage is not configured", async () => {
+  for (const name of ["SUPABASE_URL", "SUPABASE_SECRET_KEY", "APP_OWNER_ID"]) vi.stubEnv(name, "");
+  const request=new NextRequest("https://example.com/api/time-entries",{headers:{"x-toggl-session-token":"invented-public-session"}});
+  Object.defineProperty(request,"cookies",{get(){throw Error("Cookie API unavailable");}});
+  const handler=trackingRoute(async(request:NextRequest)=>{void request;return Response.json({public:true});});
+  const response=await trackingConfiguration.run(undefined,()=>handler(request));expect(await response.json()).toEqual({public:true});expect(mocks.auth).not.toHaveBeenCalled();expect(mocks.account).not.toHaveBeenCalled();
 });

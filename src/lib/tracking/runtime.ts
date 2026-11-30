@@ -55,12 +55,13 @@ async function loadStore(scope: RequestScope) {
   const token = scope.request.headers.get("x-toggl-session-token");
   const hasTogglCredential = (!!token && token !== NATIVE_TRACKING_TOKEN) || !!scope.request.headers.get("x-toggl-api-key");
   if (!config?.trusted) {
-    const hasOwnerCookie = scope.request.cookies.getAll().some(({name}) => name === AUTH_COOKIE || name.startsWith(AUTH_COOKIE + "."));
-    if (requested === "toggl" || (requested === "auto" && hasTogglCredential && !hasOwnerCookie)) return null;
+    if (requested === "toggl") return null;
     if (!config) {
       if (requested === "deeplog" || token === NATIVE_TRACKING_TOKEN) throw new TrackingError("DeepLog storage is not configured.");
       return null;
     }
+    const hasOwnerCookie = scope.request.cookies.getAll().some(({name}) => name === AUTH_COOKIE || name.startsWith(AUTH_COOKIE + "."));
+    if (requested === "auto" && hasTogglCredential && !hasOwnerCookie) return null;
     if (requested === "auto" && !hasOwnerCookie && token !== NATIVE_TRACKING_TOKEN) return null;
     let auth:ReturnType<typeof authContext>;
     try { auth = authContext(scope.request); } catch { throw new TrackingError("DeepLog sign-in is unavailable."); }
