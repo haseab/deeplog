@@ -43,11 +43,20 @@ public struct PendingAcknowledgement: Sendable {
 public enum CustodyError: Error {
     case conflictingPage, missingPage, checkpointBeyondLocalCopy, unknownStream
 }
+public struct PageSaveResult: Sendable {
+    public let inserted:Bool
+    public let bundled:Bool
+    /// Time inside the store actor, excluding the wait to enter it.
+    public let serviceMilliseconds:Double
+}
 
 public actor PageStore {
     private let root: URL
     private var active: [String:String]
     private var diagnosticHistory:[DiagnosticEvent]?
+    // This actor owns all manifest mutations. Cache only validated, durable state;
+    // publishing a new value must follow the successful synchronized write.
+    private var streams:[String:CollectorStream]=[:]
     private var observedHigh: [String:UInt64] = [:]
     public init(root: URL) throws {
         self.root = root
@@ -77,6 +86,10 @@ public actor PageStore {
     private func read(_ pendant:String,_ stream:String) throws -> CollectorStream {
         guard pendant.range(of:"^[a-zA-Z0-9_-]{1,200}$",options:.regularExpression) != nil,
               UUID(uuidString:stream) != nil else {throw CustodyError.unknownStream}
+        if let cached=streams[stream] {
+            guard cached.pendant==pendant else{throw CustodyError.unknownStream}
+            return cached
+        }
         let state=try JSONDecoder().decode(CollectorStream.self,from:Data(contentsOf:directory(pendant,stream).appendingPathComponent("stream.json")))
         guard state.pendant==pendant,state.id==stream,state.first<UInt32.max else {throw CustodyError.unknownStream}
         let chunks=try state.chunks.map { chunk -> PendingUpload in
@@ -86,10 +99,13 @@ public actor PageStore {
             let file=directory(pendant,stream).appendingPathComponent(chunk.id+".upload.json")
             return PendingUpload(id:chunk.id,file:file,pendant:pendant,stream:stream,first:chunk.first,last:chunk.last,durationSeconds:chunk.durationSeconds,uploaded:chunk.uploaded)
         }
-        return CollectorStream(pendant:pendant,id:stream,first:state.first,acknowledged:state.acknowledged,chunks:chunks,precedingGap:state.precedingGap,reportedAcknowledged:state.reportedAcknowledged,resetFrom:state.resetFrom)
+        let validated=CollectorStream(pendant:pendant,id:stream,first:state.first,acknowledged:state.acknowledged,chunks:chunks,precedingGap:state.precedingGap,reportedAcknowledged:state.reportedAcknowledged,resetFrom:state.resetFrom)
+        streams[stream]=validated
+        return validated
     }
     private func write(_ stream:CollectorStream) throws {
         try save(stream,to:directory(stream.pendant,stream.id).appendingPathComponent("stream.json"))
+        streams[stream.id]=stream
     }
     public func prepare(pendant:String,first:UInt64,allowGapRecovery:Bool=true) throws -> CollectorStream {
         guard first<UInt32.max else {throw CustodyError.conflictingPage}
@@ -205,7 +221,7 @@ public actor PageStore {
                 safe["storage"]=storage.filter{["oldest","newest","free","total","recordingState","battery"].contains($0.key)}
             }
             if let diagnostic=object["diagnostics"] as? [String:Any] {
-                safe["diagnostics"]=diagnostic.filter{["manuallyPaused","transferActive","pendingUploads","pendingAudioSeconds","activeUploads","scheduledUploads","nextUploadRetryAt","collectionRetryAt","uploadProblem","issue","saveFailure","savingPages","peakSavingPages","lastPageSaveMilliseconds"].contains($0.key)}
+                safe["diagnostics"]=diagnostic.filter{["manuallyPaused","transferActive","pendingUploads","pendingAudioSeconds","activeUploads","scheduledUploads","nextUploadRetryAt","collectionRetryAt","uploadProblem","issue","saveFailure","savingPages","peakSavingPages","lastPageSaveMilliseconds","lastPageStoreMilliseconds","lastPageQueueMilliseconds","duplicatePages","uploadHandoffs"].contains($0.key)}
             }
             return safe
         }
@@ -331,6 +347,22 @@ public actor PageStore {
         try durable(payload,to:file)
         observedHigh[stream] = max(observedHigh[stream] ?? index,index)
         return true
+    }
+    /// Hand off complete batches while arrivals continue. Waiting for the app's
+    /// entire save queue to drain can starve uploads indefinitely under load.
+    /// Both the raw page and bundle manifest are durable before returning.
+    public func appendForCollection(_ payload:Data,index:UInt64,pendant:String,stream:String,minimumPages:Int=96) throws -> PageSaveResult {
+        let started=Date()
+        let inserted=try append(payload,index:index,pendant:pendant,stream:stream)
+        let state=try read(pendant,stream)
+        let next=state.chunks.map(\.last).max().map{$0+1} ?? state.first
+        let threshold=max(1,min(96,minimumPages))
+        var bundled=false
+        let highest=max(index,observedHigh[stream] ?? index)
+        if highest>=next, highest-next>=UInt64(threshold-1) {
+            bundled=try bundle(pendant:pendant,stream:stream,minimumPages:threshold) != nil
+        }
+        return PageSaveResult(inserted:inserted,bundled:bundled,serviceMilliseconds:Date().timeIntervalSince(started)*1000)
     }
     public func bundle(pendant:String,stream:String,minimumPages:Int=1) throws -> PendingUpload? {
         var state=try read(pendant,stream)

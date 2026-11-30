@@ -30,4 +30,8 @@ public struct CollectionDiagnostics:Codable,Equatable,Sendable {
     public var savingPages:Int?=nil
     public var peakSavingPages:Int?=nil
     public var lastPageSaveMilliseconds:Double?=nil
+    public var lastPageStoreMilliseconds:Double?=nil
+    public var lastPageQueueMilliseconds:Double?=nil
+    public var duplicatePages:Int?=nil
+    public var uploadHandoffs:Int?=nil
 }

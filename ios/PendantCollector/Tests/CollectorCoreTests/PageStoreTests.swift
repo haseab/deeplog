@@ -2,6 +2,76 @@ import XCTest
 @testable import CollectorCore
 
 final class PageStoreTests:XCTestCase {
+ func testCollectionHandoffWaitsForHolesAndRejectsConflictingDuplicates()async throws {
+  let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer{try? FileManager.default.removeItem(at:dir)}
+  let store=try PageStore(root:dir),stream=try await store.prepare(pendant:"example",first:1)
+  _=try await store.appendForCollection(Data([96]),index:96,pendant:"example",stream:stream.id)
+  for i:UInt64 in 1..<95 {_=try await store.appendForCollection(Data([UInt8(i)]),index:i,pendant:"example",stream:stream.id)}
+  let before=try await store.pending();XCTAssertTrue(before.isEmpty)
+  let final=try await store.appendForCollection(Data([95]),index:95,pendant:"example",stream:stream.id)
+  XCTAssertTrue(final.bundled)
+  do{_=try await store.appendForCollection(Data([0]),index:95,pendant:"example",stream:stream.id);XCTFail("Conflict accepted")}catch{}
+  let after=try await store.pending();XCTAssertEqual(after.count,1);XCTAssertEqual(after[0].last,96)
+ }
+ func testCollectionHandoffDoesNotRequireADrainedQueue()async throws {
+  let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer{try? FileManager.default.removeItem(at:dir)}
+  let store=try PageStore(root:dir),stream=try await store.prepare(pendant:"example",first:1)
+  // Observe handoffs in the middle of a continuous burst, with no flush call.
+  for i:UInt64 in 1...240 {
+   let result=try await store.appendForCollection(Data([UInt8(i%255)]),index:i,pendant:"example",stream:stream.id)
+   XCTAssertTrue(result.inserted)
+   if i==96 || i==192 {
+    XCTAssertTrue(result.bundled)
+    let pending=try await store.pending();XCTAssertEqual(pending.count,Int(i/96))
+   }
+  }
+  let reopened=try PageStore(root:dir),pending=try await reopened.pending()
+  XCTAssertEqual(pending.map(\.last),[96,192])
+  let through=try await reopened.savedThrough(pendant:"example",stream:stream.id);XCTAssertEqual(through,240)
+  let safe=try await reopened.maximumAcknowledgement(pendant:"example",stream:stream.id,transcribed:240)
+  XCTAssertNil(safe)
+  let tail=try await reopened.bundle(pendant:"example",stream:stream.id);XCTAssertEqual(tail?.last,240)
+ }
+ func testFailedManifestWriteDoesNotPublishUploadedCacheState()async throws {
+  let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer{try? FileManager.default.removeItem(at:dir)}
+  let store=try PageStore(root:dir),stream=try await store.prepare(pendant:"example",first:1)
+  _=try await store.append(Data([1]),index:1,pendant:"example",stream:stream.id)
+  let batch=try await store.bundle(pendant:"example",stream:stream.id)
+  let manifest=dir.appendingPathComponent("example").appendingPathComponent(stream.id).appendingPathComponent("stream.json")
+  let backup=manifest.appendingPathExtension("backup")
+  try FileManager.default.moveItem(at:manifest,to:backup)
+  try FileManager.default.createDirectory(at:manifest,withIntermediateDirectories:false)
+  do {try await store.markUploaded(id:batch!.id);XCTFail("Failed write accepted")}catch{}
+  let pending=try await store.pending();XCTAssertEqual(pending.map(\.id),[batch!.id])
+  let safe=try await store.maximumAcknowledgement(pendant:"example",stream:stream.id,transcribed:1);XCTAssertNil(safe)
+  try FileManager.default.removeItem(at:manifest);try FileManager.default.moveItem(at:backup,to:manifest)
+  let reopened=try await PageStore(root:dir).pending();XCTAssertEqual(reopened.map(\.id),[batch!.id])
+ }
+ func testLargeHistoryDuplicateBurstKeepsCustodyAndBuildsNextBundle()async throws {
+  let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer{try? FileManager.default.removeItem(at:dir)}
+  let id=UUID().uuidString.lowercased(),folder=dir.appendingPathComponent("example").appendingPathComponent(id)
+  try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+  let history=(0..<4000).map { i in PendingUpload(id:UUID().uuidString.lowercased(),file:folder.appendingPathComponent("unused.upload.json"),pendant:"example",stream:id,first:UInt64(i),last:UInt64(i),durationSeconds:1,uploaded:true) }
+  let state=CollectorStream(pendant:"example",id:id,first:0,acknowledged:nil,chunks:history,precedingGap:nil)
+  try JSONEncoder().encode(state).write(to:folder.appendingPathComponent("stream.json"))
+  try JSONEncoder().encode(["example":id]).write(to:dir.appendingPathComponent("active.json"))
+  let store=try PageStore(root:dir),payload=Data(repeating:7,count:4000)
+  for i:UInt64 in 4000..<4096 {_=try await store.append(payload,index:i,pendant:"example",stream:id)}
+  let start=Date()
+  for i:UInt64 in 4000..<4096 {
+   let added=try await store.append(payload,index:i,pendant:"example",stream:id);XCTAssertFalse(added)
+  }
+  print("Large-history duplicate burst seconds:",Date().timeIntervalSince(start))
+  let batch=try await store.bundle(pendant:"example",stream:id,minimumPages:96)
+  XCTAssertEqual(batch?.first,4000);XCTAssertEqual(batch?.last,4095)
+  let pending=try await PageStore(root:dir).pending();XCTAssertEqual(pending.map(\.id),[batch!.id])
+  let unverified=try await store.maximumAcknowledgement(pendant:"example",stream:id,transcribed:4095)
+  XCTAssertEqual(unverified,3999)
+ }
  func testRestartPreservesPagesAndRejectsConflicts()async throws {
   let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   defer{try? FileManager.default.removeItem(at:dir)}
