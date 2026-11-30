@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { AuthApiError, AuthRetryableFetchError, AuthSessionMissingError } from "@supabase/supabase-js";
-import { AUTH_COOKIE, isOwner, ownerSettings, SESSION_MAX_AGE } from "./policy";
+import { AUTH_COOKIE, AUTH_DESTINATION_COOKIE, isOwner, ownerSettings, SESSION_MAX_AGE } from "./policy";
 
 const sdk = vi.hoisted(() => ({
   signInWithOtp: vi.fn(),
@@ -206,7 +206,7 @@ describe("session verification and refresh", () => {
     sdk.getClaims.mockResolvedValue({ data: { claims: { ...claims, sub: "another-account" } }, error: null });
     expect((await session(request("/api/auth/session"))).status).toBe(401);
     expect((await middleware(request("/api/archive/lifelogs"))).status).toBe(401);
-    expect((await middleware(request("/pendant"))).headers.get("location")).toBe(origin + "/login");
+    expect((await middleware(request("/pendant"))).headers.get("location")).toBe(origin + "/login?app=pendant");
   });
   it.each([
     new Error("connection unavailable"),
@@ -246,7 +246,7 @@ describe("session verification and refresh", () => {
 
   it("redirects a signed-in owner away from the login form", async () => {
     const response = await middleware(request("/login"));
-    expect(response.headers.get("location")).toBe(origin + "/pendant");
+    expect(response.headers.get("location")).toBe(origin + "/");
     expect(response.cookies.get(AUTH_COOKIE)).toBeUndefined();
   });
 
@@ -271,4 +271,20 @@ describe("logout", () => {
     expect((await logout(request("/api/auth/logout", {}, "https://evil.example.com"))).status).toBe(403);
     expect(sdk.signOut).not.toHaveBeenCalled();
   });
+});
+
+it("remembers only a fixed web login destination without changing the provider callback", async () => {
+  const response = await magicLink(request("/api/auth/magic-link", {email: ownerEmail, destination: "tracking"}));
+  expect(response.cookies.get(AUTH_DESTINATION_COOKIE)).toMatchObject({value:"tracking",httpOnly:true,secure:true});
+  const link = request("/auth/callback?code=example-code");
+  link.cookies.set(AUTH_DESTINATION_COOKIE,"tracking");
+  sdk.getClaims.mockResolvedValue({data:null,error:null});
+  const result = await callback(link);
+  expect(result.headers.get("location")).toBe(origin + "/");
+  expect(result.cookies.get(AUTH_DESTINATION_COOKIE)?.maxAge).toBe(0);
+});
+it("keeps Pendant destinations fixed and rejects arbitrary redirect cookie values", async () => {
+  const link=request("/auth/callback?code=example-code");link.cookies.set(AUTH_DESTINATION_COOKIE,"https://evil.example.com");
+  const result=await callback(link);expect(result.headers.get("location")).toBe(origin+"/pendant");
+  expect((await middleware(request("/login?app=pendant"))).headers.get("location")).toBe(origin+"/pendant");
 });

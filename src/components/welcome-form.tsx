@@ -73,6 +73,7 @@ export function WelcomeForm({
       method: "POST",
       headers: {
         "Content-Type": "application/json",
+        "x-deeplog-backend": "toggl",
       },
       body: JSON.stringify({ [bodyKey]: sessionTokenValue }),
     });
@@ -124,7 +125,7 @@ export function WelcomeForm({
       // Add a brief delay for smooth animation
       await new Promise((resolve) => setTimeout(resolve, 500));
 
-      onCredentialsSubmit(sessionToken.trim());
+      await onCredentialsSubmit(sessionToken.trim());
     } catch (error) {
       console.error("Error validating session token:", error);
       setErrors({
@@ -280,8 +281,8 @@ export function WelcomeForm({
             <div className="text-center space-y-2">
               <p className="text-sm font-medium text-foreground">🔒 Privacy</p>
               <p className="text-xs text-muted-foreground leading-relaxed">
-                We do not collect any data. All your information is stored
-                locally on your device and never stored on our servers.
+                Your entries stay with your tracking service. DeepLog uses your
+                credential to make requests on your behalf.
               </p>
             </div>
           </CardContent>

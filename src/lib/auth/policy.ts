@@ -8,6 +8,7 @@ export type OwnerSettings = {
 
 export const SESSION_MAX_AGE = 400 * 24 * 60 * 60;
 export const AUTH_COOKIE = "dl-auth";
+export const AUTH_DESTINATION_COOKIE = "dl-auth-destination";
 
 export function normalizeEmail(value: string): string {
   return value.trim().toLowerCase();

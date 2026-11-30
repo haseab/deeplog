@@ -1,5 +1,6 @@
 "use client";
 
+import { activateNativeTracking, activateTogglTracking, browserTrackingBackend, resetTrackingConnection, selectBrowserTrackingBackend } from "@/lib/tracking-backend";
 import { deepLogFrontendHost } from "@/lib/frontend-runtime";
 import { TimeTrackerTable } from "@/components/time-tracker-table";
 import { apiFetch } from "@/lib/api-fetch";
@@ -14,29 +15,37 @@ import { useSearchParams } from "next/navigation";
 
 function HomeContent() {
   const searchParams = useSearchParams();
-  const [ownerSignIn, setOwnerSignIn] = React.useState(false);
+  const [connectionError, setConnectionError] = React.useState("");
   const [mounted, setMounted] = React.useState(false);
   const [hasCredentials, setHasCredentials] = React.useState<boolean>(false);
   const [isTransitioning, setIsTransitioning] = React.useState(false);
   const [isFullscreen, setIsFullscreen] = React.useState(false);
 
-  // Check credentials after mount to avoid hydration mismatch
+  // An authenticated owner uses native storage; everyone else keeps the public Toggl flow.
   React.useEffect(() => {
-    setMounted(true);
-    const sessionToken = localStorage.getItem("toggl_session_token");
-    setHasCredentials(!!sessionToken);
-    if(!sessionToken){
-      let disposed=false;
-      void apiFetch("/api/tracking/status").then(async response=>{
-        const status=await response.json();
-        if(response.status===401&&status.code==="DEEPLOG_SIGN_IN_REQUIRED"&&!disposed)setOwnerSignIn(true);
-        if(response.ok&&status.storage_enabled&&!disposed){
-          if(!localStorage.getItem("toggl_session_token"))localStorage.setItem("toggl_session_token","deeplog-storage");
+    let disposed = false;
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const response = await apiFetch("/api/tracking/status", {
+          headers: { "x-deeplog-backend": "auto" },
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
+        });
+        if (disposed) return;
+        if (!response.ok) throw Error("Could not check the tracking connection.");
+        const status = await response.json();
+        if (disposed) return;
+        if (status.storage_enabled) {
+          activateNativeTracking();
           setHasCredentials(true);
-        }
-      }).catch(()=>{});
-      return()=>{disposed=true;};
-    }
+        } else setHasCredentials(!!activateTogglTracking());
+      } catch {
+        if (disposed) return;
+        if (browserTrackingBackend() === "deeplog") setConnectionError("Your DeepLog connection is temporarily unavailable. Try again.");
+        else setHasCredentials(!!activateTogglTracking());
+      } finally { if (!disposed) setMounted(true); }
+    })();
+    return () => { disposed = true; controller.abort(); };
   }, []);
 
   const handleFullscreenChange = React.useCallback((fullscreen: boolean) => {
@@ -50,6 +59,7 @@ function HomeContent() {
     try {
       const token = await deepLogFrontendHost().saveTogglSession?.(sessionToken) ?? sessionToken;
       localStorage.setItem("toggl_session_token", token);
+      selectBrowserTrackingBackend("toggl");
     } catch (error) {
       setIsTransitioning(false);
       throw error;
@@ -63,7 +73,7 @@ function HomeContent() {
   };
 
   const handleCredentialsReset = () => {
-    localStorage.removeItem("toggl_session_token");
+    resetTrackingConnection();
     localStorage.removeItem("toggl_api_key"); // Also remove old API key if it exists
     setHasCredentials(false);
   };
@@ -73,7 +83,7 @@ function HomeContent() {
     return null;
   }
 
-  if(ownerSignIn)return <main className="min-h-screen grid place-items-center p-8"><div className="space-y-4 text-center"><h1 className="text-xl font-semibold">Your DeepLog history</h1><p>Sign in to access your saved time entries.</p><a className="underline" href="/login">Sign in to DeepLog</a></div></main>;
+  if (connectionError) return <main className="min-h-screen grid place-items-center p-8"><div className="space-y-4 text-center"><p role="alert">{connectionError}</p><button className="rounded-xl border px-5 py-3" onClick={() => window.location.reload()}>Try again</button></div></main>;
 
   // Show welcome form if no credentials
   if (!hasCredentials) {
@@ -88,14 +98,7 @@ function HomeContent() {
             <ol className="list-decimal list-inside space-y-1 text-sm">
               <li>
                 Log into{" "}
-                <a
-                  href="https://track.toggl.com"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-primary hover:underline transition-colors duration-200"
-                >
-                  Toggl Track
-                </a>{" "}
+                Toggl Track{" "}
                 in your browser
               </li>
               <li>Open Developer Tools (F12 or right-click → Inspect)</li>
@@ -147,7 +150,7 @@ function HomeContent() {
           </div>
         )}
 
-        <DescriptionDraftsProvider><TimeTrackerTable key={searchParams.get("context") ?? "timeline"} onFullscreenChange={handleFullscreenChange} /></DescriptionDraftsProvider>
+        <DescriptionDraftsProvider><TimeTrackerTable key={browserTrackingBackend() + ":" + (searchParams.get("context") ?? "timeline")} onFullscreenChange={handleFullscreenChange} /></DescriptionDraftsProvider>
       </div>
     </main>
     </EncryptionProvider>

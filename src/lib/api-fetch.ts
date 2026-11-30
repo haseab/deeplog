@@ -1,3 +1,4 @@
+import { browserTrackingBackend, TRACKING_BACKEND_HEADER } from "./tracking-backend";
 import { toast } from "./toast";
 import { TOGGL_RATE_LIMIT_CODE, TOGGL_QUOTA_LIMIT_CODE, TogglRateLimitError, retryAfterSeconds } from "./toggl-rate-limit";
 
@@ -7,6 +8,12 @@ export function togglRetryAt(sessionToken: string) { return cooldowns.get(sessio
 
 /** Keep rate-limit feedback consistent even when a caller uses a generic error message. */
 export async function apiFetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
+  const url = input instanceof Request ? input.url : String(input);
+  if (/^(?:https?:\/\/[^/]+)?\/api\/(?:time-entries|projects|tags|tracking|validate-session-token|validate-api-key)(?:[/?]|$)/.test(url)) {
+    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+    if (!headers.has(TRACKING_BACKEND_HEADER)) headers.set(TRACKING_BACKEND_HEADER, browserTrackingBackend());
+    init = {...init, headers};
+  }
   const method=(init?.method??(input instanceof Request?input.method:"GET")).toUpperCase();
   if(!["GET","HEAD","OPTIONS"].includes(method)){
     const headers=new Headers(init?.headers??(input instanceof Request?input.headers:undefined));
