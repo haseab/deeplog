@@ -80,6 +80,12 @@ import CollectorCore
     private(set) var savingPages=0
     private(set) var saveQueuePeak=0
     private(set) var lastPageSaveMilliseconds:Double?
+    private(set) var lastPageStoreMilliseconds:Double?
+    private(set) var lastPageQueueMilliseconds:Double?
+    private(set) var duplicatePages=0
+    private(set) var uploadHandoffs=0
+    @ObservationIgnored private var duplicatePageCount=0
+    @ObservationIgnored private var uploadHandoffCount=0
     private(set) var lastDurablePage:UInt64?
     private(set) var uploadedThrough:UInt64?
     private(set) var transcribedThrough:UInt64?
@@ -262,7 +268,9 @@ import CollectorCore
             pendingUploads:pendingUploads,pendingAudioSeconds:pendingAudioSeconds,activeUploads:uploads.activeTransfers,
             scheduledUploads:uploads.scheduledTransfers,nextUploadRetryAt:uploads.nextRetryAt.map{formatter.string(from:$0)},
             collectionRetryAt:collectionRetryAt.map{formatter.string(from:$0)},uploadProblem:uploads.lastProblem,issue:issue,saveFailure:saveFailure,
-            savingPages:saving,peakSavingPages:saveQueuePeak,lastPageSaveMilliseconds:lastPageSaveMilliseconds)
+            savingPages:saving,peakSavingPages:saveQueuePeak,lastPageSaveMilliseconds:lastPageSaveMilliseconds,
+            lastPageStoreMilliseconds:lastPageStoreMilliseconds,lastPageQueueMilliseconds:lastPageQueueMilliseconds,
+            duplicatePages:duplicatePages,uploadHandoffs:uploadHandoffs)
         Task{try? await store.observeConnection(radio:radio,authorization:authorization,
             collecting:collecting,connected:connected,lastContact:contact,backgroundRecovery:backgroundRecoveryEnabled,
             setupNeeded:needsAccessorySetup,audioReceivedAt:lastAudioReceived,diagnostics:diagnostic)}
@@ -459,11 +467,16 @@ import CollectorCore
         case .page:break
         }
     }
-    private func observeSaveFeedback(milliseconds:Double?=nil,force:Bool=false) {
+    private func observeSaveFeedback(milliseconds:Double?=nil,serviceMilliseconds:Double?=nil,force:Bool=false) {
         let now=Date()
         guard force || now.timeIntervalSince(saveFeedbackAt)>=1 else{return}
         saveFeedbackAt=now;savingPages=saving;saveQueuePeak=peakSaving
         if let milliseconds {lastPageSaveMilliseconds=milliseconds}
+        if let serviceMilliseconds,let milliseconds {
+            lastPageStoreMilliseconds=serviceMilliseconds
+            lastPageQueueMilliseconds=max(0,milliseconds-serviceMilliseconds)
+        }
+        duplicatePages=duplicatePageCount;uploadHandoffs=uploadHandoffCount
     }
     private func persistPage(_ payload:Data,index:UInt64) {
         guard downloading,let stream else{return}
@@ -476,7 +489,15 @@ import CollectorCore
         observeSaveFeedback()
         if target.map({index >= $0})==true {target=nil;completedReadThrough=index;flushPartial=true}
         Task {
-            do {if try await store.append(payload,index:index,pendant:stream.pendant,stream:stream.id),
+            var handedOff=false
+            var serviceMilliseconds:Double?
+            do {
+                let result=try await store.appendForCollection(payload,index:index,pendant:stream.pendant,stream:stream.id,minimumPages:bundleThreshold)
+                serviceMilliseconds=result.serviceMilliseconds
+                if !result.inserted {duplicatePageCount+=1}
+                handedOff=result.bundled
+                if result.bundled {uploadHandoffCount+=1}
+                if result.inserted,
                 generation==transportGeneration,self.stream?.id==stream.id {
                 pagesSaved+=1
                 control.clearRetry()
@@ -503,7 +524,8 @@ import CollectorCore
                 status="Transfer interrupted. Retrying automatically."
             }
             saving-=1
-            observeSaveFeedback(milliseconds:Date().timeIntervalSince(saveStarted)*1000,force:saving==0)
+            let drained=saving==0
+            observeSaveFeedback(milliseconds:Date().timeIntervalSince(saveStarted)*1000,serviceMilliseconds:serviceMilliseconds,force:saving==0)
             if saving==0,issue=="Saving is falling behind. Collection will retry from retained Pendant pages." {issue=""}
             guard generation==transportGeneration,self.stream?.id==stream.id else {
                 if saving==0 {try? await store.recoverBundles();await sync()}
@@ -512,7 +534,10 @@ import CollectorCore
             if Date().timeIntervalSince(coverageObservedAt)>=2 {
                 coverageObservedAt=Date();await updateProgress()
             }
-            if saving==0 {
+            if handedOff {BackgroundWork.perform{await self.sync()}}
+            // Capture the drain before yielding above. A new Bluetooth burst must
+            // not erase the opportunity to package the previous burst's tail.
+            if drained {
                 if !downloading || flushPartial {
                     let through=completedReadThrough;completedReadThrough=nil
                     flushPartial=false;readCount=0;await flush(readThrough:through)
