@@ -2,16 +2,20 @@ import {createHash} from "node:crypto";
 import {validateBundle,bundleClockAnchors,flashPage,frameTicks} from "../../src/lib/collection/flash.mjs";
 import {waveFromOpus,pcmWave} from "./audio.mjs";
 import {transcribeAudio} from "./transcription.mjs";
-import {planWindow,serialisePlan,reconcileOverlap} from "./continuous.mjs";
+import {planWindows,serialisePlan,reconcileOverlap} from "./continuous.mjs";
+import {orderedPipeline,concurrencyLimit} from "./pipeline.mjs";
 
 const hash=value=>createHash("sha256").update(value).digest("hex");
 const safeError=e=>/^[a-z_]+$/.test(e?.message)?e.message:"transcription_interrupted";
 
-export async function decodeSource(client,owner,chunk,{bucket,binary,onProcess=()=>{}}) {
+export async function decodeSource(client,owner,chunk,{bucket,binary,onProcess=()=>{},onTiming=()=>{}}) {
+ const started=performance.now();
  const stored=await client.storage.from(bucket).download(chunk.object_key);
  if(stored.error||!stored.data)throw new Error("storage_unavailable");
  const bytes=Buffer.from(await stored.data.arrayBuffer());
  if(hash(bytes)!==chunk.sha256)throw new Error("stored_checksum_mismatch");
+ onTiming("downloadMs",performance.now()-started);
+ const validationStarted=performance.now();
  const source=JSON.parse(bytes.toString("utf8")),observed=bundleClockAnchors(source);
  if(source.pendantId!==chunk.pendant_id||source.streamId!==chunk.stream_id)throw new Error("source_identity_mismatch");
  if(observed.length) {
@@ -45,6 +49,8 @@ export async function decodeSource(client,owner,chunk,{bucket,binary,onProcess=(
    startMs:page.timestamp,endMs:page.timestamp+size/16,fromSample:offset,toSample:offset+size});
   offset+=size;
  }
+ onTiming("validationMs",performance.now()-validationStarted);
+ const decodeStarted=performance.now();
  const blocks=[];
  for(const group of groups) {
   const wave=await waveFromOpus(group.frames,{binary,onProcess}),pcm=wave.subarray(44,-8000);
@@ -52,13 +58,19 @@ export async function decodeSource(client,owner,chunk,{bucket,binary,onProcess=(
   const metadata={...group};delete metadata.frames;
   blocks.push({...metadata,chunkId:chunk.id,chunkSamples:offset,pcm,uploadedAt:Date.parse(chunk.uploaded_at)});
  }
+ onTiming("decodeMs",performance.now()-decodeStarted);
  return {blocks,bundle};
 }
 
-// One owner lease serializes the queue across processes. Immutable source spans
+// One owner lease serializes coverage commits across processes. Immutable source spans
 // and independently cached recognitions make a crash safe at every await.
 export async function continuousCycle({client,owner,bucket,model="gpt-transcribe",binary="ffmpeg",signal,
- onStage=()=>{},onProcess=()=>{},request=defaultRequest,decode=decodeSource,apiKey,now=()=>Date.now()}) {
+ onStage=()=>{},onProcess=()=>{},onMetrics=()=>{},concurrency=2,request=defaultRequest,decode=decodeSource,apiKey,now=()=>Date.now()}) {
+ concurrency=concurrencyLimit(concurrency);
+ const metrics={downloadMs:0,validationMs:0,decodeMs:0,decodeCacheHit:0,providerMs:0,providerRequests:0,recognitionCacheHits:0,commitMs:0,committedWindows:0,committedAudioSeconds:0,inFlight:0,concurrency};
+ const began=performance.now();
+ const timing=(name,value)=>{metrics[name]=(metrics[name]||0)+value;};
+ const publish=()=>onMetrics({...metrics,elapsedMs:performance.now()-began});
  async function rpc(name,params={}){
   const {data,error}=await client.rpc(name,{p_owner:owner,...params});
   if(error)throw new Error("database_unavailable");return data;
@@ -101,7 +113,7 @@ export async function continuousCycle({client,owner,bucket,model="gpt-transcribe
   for(const chunk of candidates){
    if(signal?.aborted)throw new Error("transcription_interrupted");
    onStage(0,"Assembling continuous audio");
-   const decoded=await decode(client,owner,chunk,{bucket,binary,onProcess});
+   const decoded=await decode(client,owner,chunk,{bucket,binary,onProcess,onTiming:timing});
    if(!decoded.blocks.length){
     // Diagnostics certify only their own stored pages and create no empty card.
     const diagnostic={id:hash("diagnostic:"+chunk.id),sourceSpans:[{chunkId:chunk.id,fromSample:0,toSample:0}],
@@ -116,40 +128,71 @@ export async function continuousCycle({client,owner,bucket,model="gpt-transcribe
    // A cursor can be partway through a large upload.
    const cut=state?.cursor_json?blocks.filter(b=>b.chunkId===state.cursor_json.chunkId)
     .reduce((n,b)=>n+Math.max(0,Math.min(b.toSample,state.cursor_json.sample)-b.fromSample),0):0;
-   if(count-cut>=90*16000)break;
+   if(count-cut>=90*16000*concurrency||planWindows(blocks,{cursor:state?.cursor_json,
+    previous:state?.previous_window_id?{id:state.previous_window_id}:null,now:now(),gapBefore,model},concurrency*2).plans.length>=concurrency*2)break;
   }
   let previous=null;
   if(state?.previous_window_id){
    const q=await client.from("continuous_transcription_windows").select("id,result").eq("owner_id",owner).eq("id",state.previous_window_id).single();
    if(q.error)throw new Error("database_unavailable");previous=q.data;
   }
-  const plan=planWindow(blocks,{cursor:state?.cursor_json,previous,now:now(),gapBefore:gapBefore||Boolean(state?.cursor_json?.gapBefore),model});
-  if(!plan||plan.waiting)return plan||{waiting:true};
-  let result;
-  if(plan.hasNew){
-   onStage(1,"Transcribing continuous audio");
-   result=await transcribeAudio(pcmWave(plan.pcm),{
-    prompt:previous?.result?.text?.slice(-1000)||"",
-    request:(audio,context)=>request(audio,{...context,model,apiKey,signal}),
-    cache:{
-     async get(part){
-      const q=await client.from("continuous_transcription_recognitions").select("result").eq("owner_id",owner).eq("id",plan.id+":"+part).maybeSingle();
-      if(q.error)throw new Error("database_unavailable");return q.data?.result;
-     },
-     async put(part,value){if(!leaseValid||!await rpc("save_continuous_recognition",{p_lease:lease,p_id:plan.id+":"+part,p_result:value}))throw new Error("lease_expired");},
-    },
-    onWindow:({index})=>onStage(1,"Transcribing audio window "+(index+1)),
-   });
-   const joined=reconcileOverlap(previous?.result?.text||"",result.text,{overlapSeconds:plan.overlapSeconds});
-   result={...result,displayText:joined.text,matchedWords:joined.matchedWords,
-    needsReview:result.needsReview||joined.needsReview||!joined.text.trim(),transcriptionMethod:"continuous-90s-overlap-10s-v1"};
-  }else result={text:"",displayText:"",overlapFinalized:true,needsReview:Boolean(previous?.result?.needsReview)};
-  if(!leaseValid)throw new Error("lease_expired");
-  onStage(2,"Saving transcript and coverage");
-  if(!await rpc("finish_continuous_transcription",{p_lease:lease,p_key:key,p_plan:serialisePlan(plan),p_result:result}))throw new Error("lease_expired");
-  return {processed:true,seconds:plan.seconds};
+  const {plans,waiting}=planWindows(blocks,{cursor:state?.cursor_json,previous,now:now(),gapBefore,model},concurrency*2);
+  if(!plans.length)return waiting;
+  const preparedMs=performance.now()-began;
+  await orderedPipeline(plans,{concurrency,signal,
+   prepare:async(plan)=>{
+    if(!leaseValid)throw new Error("lease_expired");
+    return plan.hasNew?{plan,wave:pcmWave(plan.pcm)}:{plan};
+   },
+   run:async({plan,wave},index,workSignal)=>{
+    if(!plan.hasNew)return null;
+    metrics.inFlight++;publish();
+    try {
+     onStage(1,"Transcribing continuous audio");
+     return await transcribeAudio(wave,{
+      // Audio overlap carries context without depending on an unfinished request.
+      // A stable empty prompt also makes replay independent of batch boundaries.
+      prompt:"",retryIdenticalEmpty:false,
+      request:async(audio,context)=>{
+       if(!leaseValid||workSignal.aborted)throw new Error("transcription_interrupted");
+       const started=performance.now();metrics.providerRequests++;
+       try{return await request(audio,{...context,model,apiKey,signal:workSignal});}
+       finally{timing("providerMs",performance.now()-started);publish();}
+      },
+      cache:{
+       async get(part){
+        const q=await client.from("continuous_transcription_recognitions").select("result").eq("owner_id",owner).eq("id",plan.id+":"+part).maybeSingle();
+        if(q.error)throw new Error("database_unavailable");
+        if(q.data?.result)metrics.recognitionCacheHits++;
+        return q.data?.result;
+       },
+       async put(part,value){if(!leaseValid||workSignal.aborted||!await rpc("save_continuous_recognition",{p_lease:lease,p_id:plan.id+":"+part,p_result:value}))throw new Error("lease_expired");},
+      },
+      onWindow:({index})=>onStage(1,"Transcribing audio window "+(index+1)),
+     });
+    }finally{metrics.inFlight--;publish();}
+   },
+   commit:async(recognized,index)=>{
+    const plan=plans[index];let result;
+    if(plan.hasNew){
+     const joined=reconcileOverlap(previous?.result?.text||"",recognized.text,{overlapSeconds:plan.overlapSeconds});
+     result={...recognized,displayText:joined.text,matchedWords:joined.matchedWords,
+      needsReview:recognized.needsReview||joined.needsReview||!joined.text.trim(),transcriptionMethod:"continuous-90s-overlap-10s-v2"};
+    }else result={text:"",displayText:"",overlapFinalized:true,needsReview:Boolean(previous?.result?.needsReview)};
+    if(!leaseValid||signal?.aborted)throw new Error("lease_expired");
+    onStage(2,"Saving transcript and coverage");
+    result.pipelineMetrics={preparationMs:preparedMs,concurrency,windowSeconds:plan.seconds,
+     ...metrics,elapsedMs:performance.now()-began};
+    const started=performance.now();
+    if(!await rpc("finish_continuous_transcription",{p_lease:lease,p_key:key,p_plan:serialisePlan(plan),p_result:result}))throw new Error("lease_expired");
+    timing("commitMs",performance.now()-started);
+    metrics.committedWindows++;metrics.committedAudioSeconds+=plan.seconds;
+    previous=plan.final?null:{id:plan.id,result};publish();
+   },
+  });
+  return {processed:true,seconds:metrics.committedAudioSeconds,windows:metrics.committedWindows};
  }catch(e){failure=safeError(e);throw new Error(failure);}
- finally{clearInterval(renew);await rpc("release_continuous_transcription",{p_lease:lease,p_error:failure});}
+ finally{publish();clearInterval(renew);await rpc("release_continuous_transcription",{p_lease:lease,p_error:failure});}
 }
 
 async function defaultRequest(audio,{model,apiKey,signal,prompt}) {

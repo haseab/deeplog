@@ -64,6 +64,11 @@ struct PendantFeedbackView:View {
                             Text(retry>context.date ? "Server retry scheduled for "+retry.formatted(date:.omitted,time:.standard):"Scheduled retry time has passed. Waiting for updated server evidence.")
                         }
                     }
+                    if let seconds=model.serverProgress?.diagnostics?.processedAudioSecondsLast15Minutes {
+                        Text("Audio processed in last 15 min: "+AudioTime.text(seconds)+String(format:" (%.1f× real time)",seconds/900))
+                        Text("Counts newly covered audio, excluding shared overlap. Recording gaps can make catch-up progress different.")
+                            .font(.caption).foregroundStyle(DeepTheme.muted)
+                    }
                     if !model.issue.isEmpty {Text(model.issue).foregroundStyle(DeepTheme.warning)}
                     if let problem=model.serverStatusError {Text(problem).foregroundStyle(DeepTheme.warning)}
                     else if !fresh {Text("Server status is unverified or out of date.").foregroundStyle(DeepTheme.warning)}
@@ -134,6 +139,15 @@ struct PendantDiagnosticsView:View {
                             fact("Worker",server.workerAvailable==true ? "Recently seen":server.workerAvailable==false ? "Not recently seen":"Unverified")
                             if let code=server.diagnostics?.errorCode {fact("Processor error code",code)}
                             if let attempts=server.diagnostics?.attempts {fact("Processor retry attempts",attempts.formatted())}
+                            if let pipeline=server.diagnostics?.pipeline {
+                                fact("Recognition concurrency limit",pipeline.concurrency.map{String($0)} ?? "Unverified")
+                                timestamp("Last completed window snapshot",ArchiveTime.date(server.diagnostics?.lastWindowCompletedAt))
+                                fact("Download / validation / decode",milliseconds(pipeline.downloadMs)+" / "+milliseconds(pipeline.validationMs)+" / "+milliseconds(pipeline.decodeMs))
+                                fact("Provider time across requests",milliseconds(pipeline.providerMs)+" · "+(pipeline.providerRequests.map{String($0)} ?? "?")+" requests")
+                                fact("Reused sources / recognitions",(pipeline.decodeCacheHit.map{String($0)} ?? "?")+" / "+(pipeline.recognitionCacheHits.map{String($0)} ?? "?"))
+                                Text("Cumulative batch snapshot through this window. Provider durations are summed and can overlap in wall time.")
+                                    .font(.caption).foregroundStyle(DeepTheme.muted)
+                            }
                             timestamp("Worker heartbeat",ArchiveTime.date(server.workerSeenAt))
                             timestamp("Oldest pending upload created",ArchiveTime.date(server.oldestPendingAt))
                         }
@@ -174,6 +188,7 @@ struct PendantDiagnosticsView:View {
             if case .failure = result {exportError="Diagnostics were not exported. You can try again."}
         }
     }
+    private func milliseconds(_ value:Double?)->String {value.map{String(format:"%.0f ms",$0)} ?? "Unverified"}
     private func page(_ value:UInt64?)->String {value.map{$0.formatted()} ?? "Unverified"}
     private func fact(_ title:String,_ value:String)->some View {
         VStack(alignment:.leading,spacing:3) {

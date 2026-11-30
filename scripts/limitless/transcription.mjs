@@ -33,7 +33,7 @@ export function joinTranscripts(previous,next) {
   return left+"\n"+right;
 }
 
-export async function transcribeAudio(wave,{request,onWindow=()=>{},cache=null,prompt=""}) {
+export async function transcribeAudio(wave,{request,onWindow=()=>{},cache=null,prompt="",retryIdenticalEmpty=true}) {
   if(wave.subarray(0,4).toString()!=="RIFF" || wave.subarray(36,40).toString()!=="data" || wave.length<8046)
     throw new Error("audio_conversion_failed");
   // waveFromOpus adds a quarter-second provider tail; it is not captured audio.
@@ -62,7 +62,11 @@ export async function transcribeAudio(wave,{request,onWindow=()=>{},cache=null,p
     return text;
   }
   let text=await pass(90,10,"normalised-overlap");
-  if(!text.trim())text=await pass(10,2,"empty-result-recovery");
-  return {text,windows,diagnosticOnly:false,needsReview:!text.trim(),
+  // A <=10s recovery window has exactly the same samples, normalization and
+  // padding as the first request. Avoid paying to repeat an identical input.
+  const identicalRecovery=pcm.length<=10*32000;
+  const emptyRecoverySkipped=!text.trim()&&!retryIdenticalEmpty&&identicalRecovery;
+  if(!text.trim()&&!emptyRecoverySkipped)text=await pass(10,2,"empty-result-recovery");
+  return {text,windows,emptyRecoverySkipped,diagnosticOnly:false,needsReview:!text.trim(),
     transcriptionMethod:"normalised-overlap-v2",audioSeconds:pcm.length/32000};
 }

@@ -1,6 +1,7 @@
 import {describe,it,expect,vi} from "vitest";
 import {execFileSync} from "node:child_process";
 import {createHash} from "node:crypto";
+import {decodedSourceCache} from "./pipeline.mjs";
 import {decodeSource,continuousCycle} from "./continuous-worker.mjs";
 function integer(n){const a=[];do{a.push((n%128)|(n>127?128:0));n=Math.floor(n/128);}while(n);return Buffer.from(a);}
 const field=(id,n)=>Buffer.concat([integer(id*8),integer(n)]);
@@ -46,7 +47,9 @@ function pipelineFixture(count=17){
   if(name==="save_continuous_recognition"){recognitions.set(args.p_id,args.p_result);return {data:true};}
   if(name==="finish_continuous_transcription"){
    if(failCommit){failCommit=false;return {error:{code:"example_failure"}};}
-   const p=args.p_plan;windows.set(p.id,{id:p.id,result:args.p_result,plan:p});
+   const p=args.p_plan;
+   if((states.get(args.p_key)?.previous_window_id??null)!==(p.previousId??null))return {data:false};
+   windows.set(p.id,{id:p.id,result:args.p_result,plan:p});
    states.set(args.p_key,{cursor_json:p.cursor,previous_window_id:p.final?null:p.id});
    sources=sources.filter(c=>!p.completeChunkIds.includes(c.id));return {data:true};
   }
@@ -82,4 +85,71 @@ it("does not repeat a paid recognition after the final database commit fails",as
  await expect(continuousCycle(options)).rejects.toThrow("database_unavailable");
  expect(f.windows.size).toBe(0);expect(f.recognitions.size).toBe(1);
  await continuousCycle(options);expect(request).toHaveBeenCalledTimes(1);expect(f.windows.size).toBe(1);
+});
+
+it("recognizes adjacent windows concurrently but reconciles their actual ordered results",async()=>{
+ const f=pipelineFixture(25),calls=[];let active=0,peak=0;
+ const request=async()=>{
+  const index=calls.length;calls.push(index);active++;peak=Math.max(peak,active);
+  await new Promise(resolve=>setTimeout(resolve,index===0?20:1));active--;
+  return {text:index===0?"An invented start. The little amber boat is ready.":
+   index===1?"The little amber boat is ready. The little blue train is here.":"The little blue train is here. An invented finish."};
+ };
+ const metrics=[];
+ await continuousCycle({...f,owner:"example-owner",request,concurrency:2,now:()=>1030000,onMetrics:m=>metrics.push(m)});
+ const windows=[...f.windows.values()];
+ expect(peak).toBe(2);expect(windows[0].plan.previousId).toBe(null);
+ expect(windows[1].plan.previousId).toBe(windows[0].id);
+ expect(windows[1].result.displayText).toBe("The little blue train is here.");
+ expect(metrics.at(-1).inFlight).toBe(0);expect(metrics.at(-1).providerRequests).toBe(calls.length);
+ expect(windows[0].result.pipelineMetrics.concurrency).toBe(2);
+});
+
+it("keeps later completed recognition cached when an earlier recognition fails",async()=>{
+ const f=pipelineFixture(25);let calls=0;
+ const options={...f,owner:"example-owner",concurrency:2,now:()=>1030000};
+ await expect(continuousCycle({...options,request:async()=>{
+  const index=calls++;
+  if(index===0){await new Promise(resolve=>setTimeout(resolve,10));throw Error("provider_rate_limit");}
+  return {text:"A later invented result."};
+ }})).rejects.toThrow("provider_rate_limit");
+ expect(f.windows.size).toBe(0);expect(f.recognitions.size).toBe(1);
+ const saved=[...f.recognitions.keys()][0];let retries=0;
+ await continuousCycle({...options,request:async()=>{retries++;return {text:"An invented recovered result."};}});
+ expect(f.windows.size).toBeGreaterThan(1);expect(f.recognitions.has(saved)).toBe(true);
+ expect(retries).toBeLessThan(f.windows.size);
+});
+
+it("bounds preparation by ready fragmented windows and preserves every tiny session",async()=>{
+ const f=pipelineFixture(50);let decoded=0,requests=0;
+ const decode=async(client,owner,chunk)=>{
+  decoded++;const result=await f.decode(client,owner,chunk);const b=result.blocks[0];
+  b.session=chunk.first_page;b.toSample=16000;b.chunkSamples=16000;b.pcm=Buffer.alloc(32000);return result;
+ };
+ const options={...f,decode,owner:"example-owner",concurrency:2,now:()=>1030000,
+  request:async()=>{requests++;return {text:""};}};
+ const first=await continuousCycle(options);
+ expect(first.windows).toBe(4);expect(decoded).toBe(4);expect(requests).toBe(4);
+ while(f.windows.size<50)await continuousCycle(options);
+ expect(f.windows.size).toBe(50);expect(requests).toBe(50);
+ expect([...f.windows.values()].every(w=>w.plan.previousId===null&&w.result.needsReview)).toBe(true);
+});
+
+
+it("decodes a fragmented stored source once across batches, then safely rebuilds after cache eviction",async()=>{
+ const f=pipelineFixture(1);let decodes=0;
+ const decode=decodedSourceCache(async()=>{
+  decodes++;
+  return {blocks:Array.from({length:20},(_,i)=>({chunkId:"source-0",firstPage:i,lastPage:i,run:1,session:i,
+   fromSample:i*16000,toSample:(i+1)*16000,chunkSamples:20*16000,startMs:1767225600000+i*2000,
+   pcm:Buffer.alloc(32000),uploadedAt:1000000})),bundle:{start:"2026-01-01T00:00:00Z"}};
+ });
+ const options={...f,decode,owner:"example-owner",now:()=>1030000,request:async()=>({text:"Invented speech."})};
+ await continuousCycle(options);await continuousCycle(options);
+ expect(f.windows.size).toBe(8);expect(decodes).toBe(1);
+ decode.clear();
+ while(f.windows.size<20)await continuousCycle(options);
+ expect(f.windows.size).toBe(20);expect(decodes).toBe(2);
+ const spans=[...f.windows.values()].flatMap(w=>w.plan.sourceSpans);
+ expect(spans.map(s=>[s.fromSample,s.toSample])).toEqual(Array.from({length:20},(_,i)=>[i*16000,(i+1)*16000]));
 });

@@ -190,7 +190,8 @@ discards quiet audio.
 
 Recognitions are saved independently of the final transcript transaction. A
 failed commit or later recovery request reuses successful provider responses.
-Empty results retain the existing shorter-window recovery pass. A database
+Longer empty results retain the shorter-window recovery pass; identical short
+recovery inputs are skipped in continuous mode and remain marked for review. A database
 owner lease, renewed during processing, prevents competing workers; the legacy
 claimant also respects that lease during rolling upgrades.
 
@@ -267,3 +268,42 @@ recording timestamps remain unverified. Stale boundary observations stay labeled
 When no backlog is reported, time since the last confirmed recording is labeled
 as such rather than claimed to be missing audio. Silence and recording gaps can
 be included in elapsed time, and this value is never a completion ETA.
+
+### Bounded concurrent recognition and timing
+
+`PENDANT_TRANSCRIPTION_CONCURRENCY` defaults to 2, accepts integers 1–4, and
+limits in-flight recognition requests within the existing account lease. Setting
+it to 1 restores serial recognition. A batch plans at most twice that many
+windows. Assembly stops at that number of ready windows or 90 seconds per lane,
+so short sessions do not require downloading a duration-sized backlog first.
+Page, session, run and clock boundaries remain unchanged. This does not merge
+unrelated fragments into a fabricated continuous recording.
+
+Recognition requests can complete out of order. Coverage, transcript overlap
+reconciliation, and source acknowledgement commit in source order through the
+existing database transaction. Failed earlier recognition or commit prevents
+later coverage commits. Already saved later recognitions remain reusable after
+retry. Started tasks are cancelled and drained before releasing the owner lease.
+Parallel windows use an empty text prompt consistently across retries; their
+actual shared audio supplies context, and reconciliation uses the committed
+predecessor result. Assess transcript quality when comparing concurrency policies.
+
+The worker reuses immutable decoded PCM across cycles in an owner/hash/object
+scoped LRU cache (8 sources, 64 MiB retained PCM buffers). Failed decoding and
+missing clock anchors are never cached. Original stored objects and durable
+recognition caches remain authoritative across restarts. PCM/WAV preparation
+for the next planned window overlaps earlier requests. For an empty window of
+10 seconds or less, continuous mode skips the shorter-window recovery request
+because its normalized, padded input would be identical. It still retains the
+empty recognition and marks the source for review; longer empty windows retain
+the different, shorter-window recovery pass. The legacy chunk mode is unchanged.
+
+Each completed window records content-free cumulative batch timing for storage
+download, validation/clock database work, decoding, provider requests, cache reuse
+and elapsed time. Commit timing and current in-flight work are also published in
+the worker's Processes report. Summed concurrent provider durations are not wall
+time or a measurement of provider-only server compute. Apply the pipeline
+diagnostics migration for owner-only numeric timing snapshots and the amount of
+newly covered audio in the last 15 wall-clock minutes, excluding shared overlap.
+The native diagnostics screen displays those measurements and labels stale
+status. Audio processing rate is not an ETA or proof of contiguous coverage.

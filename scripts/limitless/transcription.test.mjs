@@ -51,3 +51,19 @@ it("reuses durably saved successful windows after a later request fails",async()
  const result=await transcribeAudio(wave,{cache,request:async()=>{calls++;return {text:"The final invented example sentence."};}});
  expect(calls).toBe(3);expect(result.windows).toHaveLength(2);
 });
+
+it("avoids an identical short empty recovery request while retaining review evidence",async()=>{
+ let calls=0;
+ const result=await transcribeAudio(pcmWave(Buffer.alloc(2*32000)),{
+  retryIdenticalEmpty:false,request:async()=>{calls++;return {text:""};}});
+ expect(calls).toBe(1);expect(result.needsReview).toBe(true);expect(result.emptyRecoverySkipped).toBe(true);
+ expect(result.windows).toHaveLength(1);expect(result.diagnosticOnly).toBe(false);
+});
+
+it("still tries genuinely different recovery windows for a longer empty result",async()=>{
+ const durations=[];
+ const result=await transcribeAudio(pcmWave(Buffer.alloc(12*32000)),{
+  retryIdenticalEmpty:false,request:async bytes=>{durations.push((bytes.length-8044)/32000);return {text:""};}});
+ expect(durations).toEqual([12,10,4]);expect(result.emptyRecoverySkipped).toBe(false);
+ expect(result.needsReview).toBe(true);
+});
