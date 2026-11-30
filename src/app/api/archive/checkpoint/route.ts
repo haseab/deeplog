@@ -15,7 +15,17 @@ export async function GET(request: NextRequest) {
     .select("first_page,durable_through_page,transcribed_through_page,acknowledged_through_page")
     .eq("pendant_id", pendant).eq("stream_id", stream).maybeSingle();
   if (error) return auth.finish(NextResponse.json({ error: "Checkpoint unavailable" }, { status: 503 }));
-  return auth.finish(NextResponse.json(data || { first_page: null, durable_through_page: null, transcribed_through_page: null, acknowledged_through_page: null }));
+  // Resolve recording time from the contiguous checkpoint, never the newest
+  // completed object: newer objects may sit beyond an earlier missing range.
+  let processedThroughRecordedAt: string | null = null;
+  if (data?.transcribed_through_page != null) {
+    const source = await auth.client.from("audio_chunks").select("recorded_end")
+      .eq("pendant_id", pendant).eq("stream_id", stream)
+      .eq("last_page", data.transcribed_through_page).not("transcribed_at", "is", null).maybeSingle();
+    if (!source.error) processedThroughRecordedAt = source.data?.recorded_end ?? null;
+  }
+  return auth.finish(NextResponse.json({ ...(data || { first_page: null, durable_through_page: null, transcribed_through_page: null, acknowledged_through_page: null }),
+    processed_through_recorded_at: processedThroughRecordedAt }));
 }
 export async function POST(request: NextRequest) {
   const auth = await archiveAuth(request, true);

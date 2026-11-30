@@ -222,3 +222,48 @@ Repeated storage counter regressions create a new recording stream while preserv
 Real-device release checks should include background out-of-range recovery, a dropped connection during upload and acknowledgment, Bluetooth changes in Settings and Control Center, force-quit behavior on supported iOS versions, reboot followed by first unlock, cloud authentication failure, and a long offline backlog. Automated state-machine tests do not certify these operating-system scenarios.
 
 The processing request's 15-minute earliest start is a fallback opportunity, not an execution interval. iOS controls background runtime and Bluetooth relaunch eligibility. There is no unlimited offline retention guarantee: both the Pendant and the phone have finite storage.
+
+
+## Recording feedback and private diagnostics
+
+The native Pendant tab separates Bluetooth connectivity from device transfer,
+phone saving, uploads, and server processing. Queue-empty labels apply to that
+stage only. A recently received page does not certify continuous recording or
+prove that current microphone audio has reached the server. Latest observed
+recording end times are distinct from receipt and completion timestamps; they
+are maxima, not a claim that every earlier page is covered.
+
+Apply the diagnostics migration before deploying the updated status route.
+The owner-only `collection_diagnostics` RPC exposes source recording end times,
+a sanitized processing error code and its scheduled retry. It never returns
+recognition payloads, transcript text, credentials, or caller-selected owners.
+When diagnostics are unavailable, existing queue status remains readable and
+the native app labels the additional evidence as unavailable.
+
+The expandable diagnostics section includes device retained pages, outstanding
+page saves, session peak and last save latency including queue wait, current
+stream checkpoints, queue observation times, worker freshness and retry state.
+Save-queue presentation is coalesced; raw saving and custody operations remain
+immediate. Reconnecting invalidates displayed server checkpoints until refreshed.
+
+Export diagnostics writes a JSON document through the system file exporter.
+It contains content-free status snapshots, up to 128 connection/queue events and
+128 transfer results, build version and explicitly selected server diagnostics.
+It excludes original audio files, upload bodies, transcript caches, account and
+device identifiers, receipt IDs, and authentication material. Exports remain
+private operational artifacts and require review before public sharing. The
+bounded history records observed transitions; it is not a complete historical
+proof of recording coverage. Export preparation can wait behind durable saves.
+
+
+The Recording catch-up card shows elapsed wall-clock recording lag with an
+explicit recording timestamp, rather than treating summed packet duration as a
+backlog window. The checkpoint route resolves the source ending at the current
+stream's contiguous transcribed page. A newer completed source cannot move that
+boundary across a missing earlier page. An earlier known unfinished server
+source takes precedence; when only that source is known, the screen warns that
+earlier recordings may still exist on the device or phone. Missing or future
+recording timestamps remain unverified. Stale boundary observations stay labeled.
+When no backlog is reported, time since the last confirmed recording is labeled
+as such rather than claimed to be missing audio. Silence and recording gaps can
+be included in elapsed time, and this value is never a completion ETA.

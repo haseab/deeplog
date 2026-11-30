@@ -15,7 +15,7 @@ public struct CollectionControl:Equatable,Sendable {
     public mutating func storageFailure(at now:Date){retryAfter=now.addingTimeInterval(30)}
     public mutating func clearRetry(){retryAfter=nil}
 }
-public struct CollectionDiagnostics:Codable,Sendable {
+public struct CollectionDiagnostics:Codable,Equatable,Sendable {
     public let manuallyPaused:Bool
     public let transferActive:Bool
     public let pendingUploads:Int
@@ -27,4 +27,7 @@ public struct CollectionDiagnostics:Codable,Sendable {
     public let uploadProblem:String?
     public let issue:String
     public let saveFailure:String?
+    public var savingPages:Int?=nil
+    public var peakSavingPages:Int?=nil
+    public var lastPageSaveMilliseconds:Double?=nil
 }

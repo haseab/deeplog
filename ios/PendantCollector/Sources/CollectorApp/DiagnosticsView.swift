@@ -1,0 +1,191 @@
+import SwiftUI
+import UniformTypeIdentifiers
+#if SWIFT_PACKAGE
+import CollectorCore
+#endif
+
+struct PendantRecordingLagView:View {
+    let model:CollectorModel
+    var body:some View {
+        SwiftUI.TimelineView(.periodic(from:.now,by:15)){context in
+            let lag=CollectionFeedback.recordingLag(confirmedThrough:model.processingConfirmedThrough,
+                oldestPending:ArchiveTime.date(model.serverProgress?.diagnostics?.oldestUnprocessedAudioAt),now:context.date)
+            let backlog=(model.progress.pagesToDownload ?? 0)>0 || model.localAudioWaiting || (model.serverProgress?.pending ?? 0)>0
+            let observed=lag?.isPendingStart==true ? model.serverContact:model.checkpointObservedAt
+            let stale=CollectionFeedback.stale(observed,now:context.date)
+            DeepCard {
+                VStack(alignment:.leading,spacing:10) {
+                    Text("Recording catch-up").font(.subheadline.weight(.medium)).foregroundStyle(DeepTheme.muted)
+                    if let lag {
+                        Text(AudioTime.text(lag.seconds)+(backlog ? " behind":" since last confirmed audio"))
+                            .font(.largeTitle.weight(.bold)).monospacedDigit()
+                        Text((lag.isPendingStart ? "Oldest known unprocessed recording: ":"Processing confirmed through: ")+lag.since.formatted(date:.abbreviated,time:.shortened))
+                            .font(.subheadline)
+                        Text("Elapsed recording time, not summed audio duration or an estimate of time to finish. Gaps or silence may be included.")
+                            .font(.caption).foregroundStyle(DeepTheme.muted)
+                        if !backlog {Text("No backlog is currently reported. Time since the last recording does not prove audio is missing.").font(.caption).foregroundStyle(DeepTheme.muted)}
+                        if stale {Label("Last known observation. Waiting for fresh progress.",systemImage:"clock.badge.exclamationmark").font(.caption).foregroundStyle(DeepTheme.warning)}
+                        if lag.isPendingStart,(model.progress.pagesToDownload ?? 0)>0 || model.localAudioWaiting {
+                            Text("Earlier audio may still be waiting on the Pendant or phone; its recording time is unverified.")
+                                .font(.caption).foregroundStyle(DeepTheme.warning)
+                        }
+                    }else{
+                        Text("Catch-up time unverified").font(.title3.weight(.semibold))
+                        Text("Waiting for a recording timestamp tied to unfinished audio or the contiguous processed checkpoint.")
+                            .font(.caption).foregroundStyle(DeepTheme.muted)
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct PendantFeedbackView:View {
+    let model:CollectorModel
+    var body:some View {
+        SwiftUI.TimelineView(.periodic(from:.now,by:5)){context in
+            let fresh = !CollectionFeedback.stale(model.serverContact,now:context.date)
+            let error=model.serverProgress?.diagnostics?.errorCode
+            DeepCard {
+                VStack(alignment:.leading,spacing:12) {
+                    Label(CollectionFeedback.summary(connected:model.isConnected,paused:model.manuallyPaused,
+                        saving:model.savingPages,devicePages:model.progress.pagesToDownload,serverError:error != nil,serverFresh:fresh),
+                        systemImage:"waveform.path.ecg").font(.headline)
+                    if let pages=model.progress.pagesToDownload,pages>0 {
+                        Text("Last observed: \(pages.formatted()) device pages still need saving on this phone.")
+                            .foregroundStyle(DeepTheme.warning)
+                    }
+                    if CollectionFeedback.stale(model.storageObservedAt,now:context.date) {Text("Device storage status needs a fresh observation.").foregroundStyle(DeepTheme.warning)}
+                    if model.savingPages>0 {Text("\(model.savingPages.formatted()) page saves in progress. Peak this session: \(model.saveQueuePeak.formatted()).")}
+                    if let error {
+                        Label((fresh ? "":"Last reported problem: ")+CollectionFeedback.processingProblem(error),systemImage:"exclamationmark.triangle")
+                            .foregroundStyle(DeepTheme.warning)
+                        if let retry=ArchiveTime.date(model.serverProgress?.diagnostics?.retryAt) {
+                            Text(retry>context.date ? "Server retry scheduled for "+retry.formatted(date:.omitted,time:.standard):"Scheduled retry time has passed. Waiting for updated server evidence.")
+                        }
+                    }
+                    if !model.issue.isEmpty {Text(model.issue).foregroundStyle(DeepTheme.warning)}
+                    if let problem=model.serverStatusError {Text(problem).foregroundStyle(DeepTheme.warning)}
+                    else if !fresh {Text("Server status is unverified or out of date.").foregroundStyle(DeepTheme.warning)}
+                    Text("A recent receipt does not prove continuous recording. Missing coverage has not been verified.")
+                        .foregroundStyle(DeepTheme.muted)
+                    if model.priorGap {Label("An earlier recording gap is recorded in the archive.",systemImage:"exclamationmark.circle").foregroundStyle(DeepTheme.warning)}
+                }.font(.subheadline)
+            }
+        }
+    }
+}
+
+struct PendantDiagnosticsView:View {
+    let model:CollectorModel
+    @State private var document:DiagnosticDocument?
+    @State private var exporting=false
+    @State private var preparing=false
+    @State private var exportError:String?
+    var body:some View {
+        DeepCard {
+            VStack(alignment:.leading,spacing:14) {
+                DeepSectionTitle(title:"Recording coverage & diagnostics",icon:"checklist")
+                Text("Recording times and transfer times are different. These latest observations do not certify that earlier audio has no gaps.")
+                    .font(.caption).foregroundStyle(DeepTheme.muted)
+                timestamp("Current stream processed through",model.processingConfirmedThrough)
+                timestamp("Oldest known server audio pending",ArchiveTime.date(model.serverProgress?.diagnostics?.oldestUnprocessedAudioAt))
+                timestamp("Latest uploaded audio ends",ArchiveTime.date(model.serverProgress?.diagnostics?.latestUploadedAudioAt))
+                timestamp("Latest fully processed source ends",ArchiveTime.date(model.serverProgress?.diagnostics?.latestProcessedAudioAt))
+                timestamp("Audio last received on phone",model.lastAudioReceived)
+                timestamp("Last upload confirmed",model.lastUpload)
+                timestamp("Last transcription completed",ArchiveTime.date(model.serverProgress?.lastCompletedAt))
+                timestamp("Server status fetched",model.serverContact)
+                if model.serverProgress?.diagnostics==nil {
+                    Text("Detailed server recording times and processor errors are unavailable. The server may need an update.")
+                        .font(.caption).foregroundStyle(DeepTheme.warning)
+                }
+                DisclosureGroup("Storage, queues & recovery") {
+                    VStack(alignment:.leading,spacing:12) {
+                        fact("Bluetooth",model.isConnected ? "Connected":"Not connected")
+                        fact("Collection intent",model.manuallyPaused ? "Paused by you":"Collect automatically")
+                        fact("Device recording state",model.recordingState.map{String($0)+" (device code)"} ?? "Unverified")
+                        fact("Retained on Pendant",model.progress.retainedPages.map{$0.formatted()+" pages"} ?? "Unverified")
+                        fact("Complete pages awaiting phone save",model.progress.pagesToDownload.map{$0.formatted()} ?? "Unverified")
+                        timestamp("Device storage observed",model.storageObservedAt)
+                        fact("Page saves outstanding",model.savingPages.formatted())
+                        fact("Peak saves this session",model.saveQueuePeak.formatted())
+                        fact("Last page handling including queue wait",model.lastPageSaveMilliseconds.map{String(format:"%.0f ms",$0)} ?? "Not measured")
+                        fact("Durable phone page",page(model.lastDurablePage))
+                        fact("Durable server page",page(model.uploadedThrough))
+                        fact("Transcribed server page",page(model.transcribedThrough))
+                        fact("Release reported to server",page(model.releasedThrough))
+                        timestamp("Page checkpoints fetched",model.checkpointObservedAt)
+                        Text("Page numbers apply to the current recording stream. A later recording time does not certify missing earlier pages.")
+                            .font(.caption).foregroundStyle(DeepTheme.muted)
+                        timestamp("Phone queue observed",model.localQueueObservedAt)
+                        fact("Phone upload bundles",model.pendingAudioKnown ? model.pendingUploads.formatted():"Checking")
+                        fact("Uploads sending",BackgroundUploads.shared.activeTransfers.formatted())
+                        fact("Uploads scheduled by iOS",BackgroundUploads.shared.scheduledTransfers.formatted())
+                        timestamp("Next upload retry",BackgroundUploads.shared.nextRetryAt)
+                        timestamp("Next device retry",model.collectionRetryAt)
+                        if let server=model.serverProgress {
+                            fact("Server jobs","\(server.queued) queued · \(server.processing) processing · \(server.retry) retry · \(server.failed) failed")
+                            fact("No recognized speech",server.needsReview.formatted()+" recordings")
+                            fact("Worker",server.workerAvailable==true ? "Recently seen":server.workerAvailable==false ? "Not recently seen":"Unverified")
+                            if let code=server.diagnostics?.errorCode {fact("Processor error code",code)}
+                            if let attempts=server.diagnostics?.attempts {fact("Processor retry attempts",attempts.formatted())}
+                            timestamp("Worker heartbeat",ArchiveTime.date(server.workerSeenAt))
+                            timestamp("Oldest pending upload created",ArchiveTime.date(server.oldestPendingAt))
+                        }
+                        if let failure=model.saveFailure {fact("Last save error",failure)}
+                        if !model.issue.isEmpty {Text(model.issue).foregroundStyle(DeepTheme.warning)}
+                        if let problem=BackgroundUploads.shared.lastProblem {Text(problem).foregroundStyle(DeepTheme.warning)}
+                    }.padding(.top,12)
+                }.font(.subheadline)
+                Button(preparing ? "Preparing diagnostics…":"Export diagnostics") {
+                    preparing=true;exportError=nil
+                    Task {
+                        do {
+                            let data=try await model.store.diagnosticExport()
+                            var object=(try JSONSerialization.jsonObject(with:data) as? [String:Any]) ?? [:]
+                            object["appVersion"]=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "Unknown"
+                            object["build"]=Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "Unknown"
+                            object["phoneSavedThrough"]=model.lastDurablePage
+                            object["serverUploadedThrough"]=model.uploadedThrough
+                            object["serverTranscribedThrough"]=model.transcribedThrough
+                            object["processingConfirmedThrough"]=model.processingConfirmedThrough.map{ISO8601DateFormatter().string(from:$0)}
+                            object["checkpointObservedAt"]=model.checkpointObservedAt.map{ISO8601DateFormatter().string(from:$0)}
+                            object["serverStatusFetchedAt"]=model.serverContact.map{ISO8601DateFormatter().string(from:$0)}
+                            if let diagnostics=model.serverProgress?.diagnostics {
+                                object["serverDiagnostics"]=try JSONSerialization.jsonObject(with:JSONEncoder().encode(diagnostics))
+                            }
+                            document=DiagnosticDocument(data:try JSONSerialization.data(withJSONObject:object,options:[.prettyPrinted,.sortedKeys]))
+                            exporting=true
+                        }catch{exportError="Could not prepare diagnostics. Your recordings were not changed."}
+                        preparing=false
+                    }
+                }.buttonStyle(DeepButtonStyle(.secondary)).disabled(preparing)
+                Text("Includes recent connection changes, save queues, transfer results and server checkpoints. Excludes audio, transcripts, account tokens and device identifiers.")
+                    .font(.caption).foregroundStyle(DeepTheme.muted)
+                if let exportError {Text(exportError).font(.caption).foregroundStyle(DeepTheme.warning)}
+            }
+        }
+        .fileExporter(isPresented:$exporting,document:document,contentType:.json,defaultFilename:"pendant-diagnostics") {result in
+            if case .failure = result {exportError="Diagnostics were not exported. You can try again."}
+        }
+    }
+    private func page(_ value:UInt64?)->String {value.map{$0.formatted()} ?? "Unverified"}
+    private func fact(_ title:String,_ value:String)->some View {
+        VStack(alignment:.leading,spacing:3) {
+            Text(title).font(.caption).foregroundStyle(DeepTheme.muted)
+            Text(value).font(.subheadline).monospacedDigit().textSelection(.enabled)
+        }.frame(maxWidth:.infinity,alignment:.leading)
+    }
+    private func timestamp(_ title:String,_ value:Date?)->some View {
+        fact(title,value?.formatted(date:.abbreviated,time:.standard) ?? "Unverified")
+    }
+}
+
+struct DiagnosticDocument:FileDocument {
+    static var readableContentTypes:[UTType] {[.json]}
+    var data:Data
+    init(data:Data){self.data=data}
+    init(configuration:ReadConfiguration)throws {data=configuration.file.regularFileContents ?? Data()}
+    func fileWrapper(configuration:WriteConfiguration)throws->FileWrapper {FileWrapper(regularFileWithContents:data)}
+}

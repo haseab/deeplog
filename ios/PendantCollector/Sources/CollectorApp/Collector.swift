@@ -75,6 +75,20 @@ import CollectorCore
     private(set) var downloading=false
     private var bundleThreshold:Int {(progress.pagesToDownload ?? 0)>96 ? 96:8}
     @ObservationIgnored private var saving=0
+    @ObservationIgnored private var peakSaving=0
+    @ObservationIgnored private var saveFeedbackAt=Date.distantPast
+    private(set) var savingPages=0
+    private(set) var saveQueuePeak=0
+    private(set) var lastPageSaveMilliseconds:Double?
+    private(set) var lastDurablePage:UInt64?
+    private(set) var uploadedThrough:UInt64?
+    private(set) var transcribedThrough:UInt64?
+    private(set) var releasedThrough:UInt64?
+    private(set) var processingConfirmedThrough:Date?
+    private(set) var checkpointObservedAt:Date?
+    private(set) var storageObservedAt:Date?
+    private(set) var serverStatusError:String?
+    private(set) var localQueueObservedAt:Date?
     @ObservationIgnored private var readCount=0
     @ObservationIgnored private var flushPartial=false
     @ObservationIgnored private var target:UInt64?
@@ -182,6 +196,7 @@ import CollectorCore
         let generation=transportGeneration
         let through=try? await store.savedThrough(pendant:stream.pendant,stream:stream.id)
         guard generation==transportGeneration,self.stream?.id==stream.id else{return}
+        lastDurablePage=through
         progress=CollectionProgress(oldest:storage.oldest,newest:storage.newest,free:storage.free,total:storage.total,savedThrough:through)
         health.observeRead(lastComplete:downloading ? progress.lastCompletePage:nil,savedThrough:through,at:Date())
     }
@@ -246,7 +261,8 @@ import CollectorCore
         let diagnostic=CollectionDiagnostics(manuallyPaused:manuallyPaused,transferActive:downloading && enabled,
             pendingUploads:pendingUploads,pendingAudioSeconds:pendingAudioSeconds,activeUploads:uploads.activeTransfers,
             scheduledUploads:uploads.scheduledTransfers,nextUploadRetryAt:uploads.nextRetryAt.map{formatter.string(from:$0)},
-            collectionRetryAt:collectionRetryAt.map{formatter.string(from:$0)},uploadProblem:uploads.lastProblem,issue:issue,saveFailure:saveFailure)
+            collectionRetryAt:collectionRetryAt.map{formatter.string(from:$0)},uploadProblem:uploads.lastProblem,issue:issue,saveFailure:saveFailure,
+            savingPages:saving,peakSavingPages:saveQueuePeak,lastPageSaveMilliseconds:lastPageSaveMilliseconds)
         Task{try? await store.observeConnection(radio:radio,authorization:authorization,
             collecting:collecting,connected:connected,lastContact:contact,backgroundRecovery:backgroundRecoveryEnabled,
             setupNeeded:needsAccessorySetup,audioReceivedAt:lastAudioReceived,diagnostics:diagnostic)}
@@ -366,6 +382,7 @@ import CollectorCore
         tailFlush?.cancel();tailFlush=nil;counterCheck?.cancel();counterCheck=nil
         health.resetLink();acknowledgements.resetLink();counters.reset();storageObservations.reset();verifyingCounters=false;storageConfirmedGeneration=nil
         target=nil;completedReadThrough=nil;pendingStorage=nil;coverageObservedAt=Date.distantPast
+        uploadedThrough=nil;transcribedThrough=nil;releasedThrough=nil;processingConfirmedThrough=nil;checkpointObservedAt=nil
     }
     private func lostConnection(_ device:CBPeripheral){
         guard peripheral === device else{return}
@@ -442,12 +459,21 @@ import CollectorCore
         case .page:break
         }
     }
+    private func observeSaveFeedback(milliseconds:Double?=nil,force:Bool=false) {
+        let now=Date()
+        guard force || now.timeIntervalSince(saveFeedbackAt)>=1 else{return}
+        saveFeedbackAt=now;savingPages=saving;saveQueuePeak=peakSaving
+        if let milliseconds {lastPageSaveMilliseconds=milliseconds}
+    }
     private func persistPage(_ payload:Data,index:UInt64) {
         guard downloading,let stream else{return}
         let generation=transportGeneration
         observeBattery(Wire.pageBattery(payload));observeContact()
         if lastPageReceived.map({Date().timeIntervalSince($0)>=1}) ?? true {lastPageReceived=Date()}
+        let saveStarted=Date()
         saving+=1;readCount+=1
+        peakSaving=max(peakSaving,saving)
+        observeSaveFeedback()
         if target.map({index >= $0})==true {target=nil;completedReadThrough=index;flushPartial=true}
         Task {
             do {if try await store.append(payload,index:index,pendant:stream.pendant,stream:stream.id),
@@ -477,6 +503,8 @@ import CollectorCore
                 status="Transfer interrupted. Retrying automatically."
             }
             saving-=1
+            observeSaveFeedback(milliseconds:Date().timeIntervalSince(saveStarted)*1000,force:saving==0)
+            if saving==0,issue=="Saving is falling behind. Collection will retry from retained Pendant pages." {issue=""}
             guard generation==transportGeneration,self.stream?.id==stream.id else {
                 if saving==0 {try? await store.recoverBundles();await sync()}
                 return
@@ -521,7 +549,7 @@ import CollectorCore
             let pendant=device.identifier.uuidString.lowercased()
             try await store.observeDevice(storage)
             guard generation==transportGeneration,storageObservations.isCurrent(observation),peripheral === device else{return}
-            storageSnapshot=storage;observeBattery(storage.battery)
+            storageSnapshot=storage;storageObservedAt=Date();observeBattery(storage.battery)
             recordingState=storage.recordingState;deviceWifiConnected=storage.wifiConnected
             if storage.newest==nil,stream==nil,!freshStreamOnConnect,!(await store.hasStream(pendant:pendant)) {status="Waiting for recorded audio.";BackgroundWork.perform{await self.sync()};return}
             if !freshStreamOnConnect {
@@ -567,6 +595,9 @@ import CollectorCore
             guard generation==transportGeneration,storageObservations.isCurrent(observation),peripheral === device else{return}
             if fresh {freshStreamOnConnect=false;UserDefaults.standard.set(false,forKey:"collector.freshPairing")}
             guard storageObservations.accept(observation) else{return}
+            if stream?.id != state.id {
+                uploadedThrough=nil;transcribedThrough=nil;releasedThrough=nil;processingConfirmedThrough=nil;checkpointObservedAt=nil;lastDurablePage=nil
+            }
             stream=state;storageConfirmedGeneration=generation;priorGap=state.precedingGap != nil;lastDeviceContact=Date()
             if state.resetFrom != nil {
                 recoveryMessage="Pendant recording history restarted. Saved audio is retained; recordings not yet transferred may be missing."
@@ -616,7 +647,7 @@ import CollectorCore
         }
         do {
             let pending=try await store.pending();pendingUploads=pending.count
-            let waiting=try await store.pendingAudio();pendingAudioSeconds=waiting.seconds;localAudioWaiting=waiting.hasRecordings;pendingAudioKnown=true
+            let waiting=try await store.pendingAudio();pendingAudioSeconds=waiting.seconds;localAudioWaiting=waiting.hasRecordings;pendingAudioKnown=true;localQueueObservedAt=Date()
             pagesSaved=try await store.localPageCount()
             guard session.signedIn else{return}
             if !pending.isEmpty {
@@ -626,13 +657,22 @@ import CollectorCore
             if serverContact.map({Date().timeIntervalSince($0)>15}) ?? true {
                 if let data=try? await session.get("api/archive/status"),
                    let value=try? JSONDecoder().decode(ServerProgress.self,from:data) {
-                    serverProgress=value;serverContact=Date();try? await store.saveActivityStatus(data)
+                    serverProgress=value;serverContact=Date();serverStatusError=nil;try? await store.saveActivityStatus(data)
+                }else{
+                    serverStatusError="Server status could not be refreshed. Displayed values may be out of date."
                 }
             }
             if canCollectLocally,!verifyingCounters,storageObservations.validated,storageConfirmedGeneration==transportGeneration,
                health.stage == .ready,acknowledgements.mayBegin(at:Date()),let stream {
                 let context=AcknowledgementContext(transport:transportGeneration,stream:stream.id)
                 let checkpoint=try await session.checkpoint(pendant:stream.pendant,stream:stream.id)
+                if context.transport==transportGeneration,self.stream?.id==stream.id {
+                    uploadedThrough=(checkpoint["durable_through_page"] as? NSNumber)?.uint64Value
+                    transcribedThrough=(checkpoint["transcribed_through_page"] as? NSNumber)?.uint64Value
+                    releasedThrough=(checkpoint["acknowledged_through_page"] as? NSNumber)?.uint64Value
+                    processingConfirmedThrough=ArchiveTime.date(checkpoint["processed_through_recorded_at"] as? String)
+                    checkpointObservedAt=Date()
+                }
                 if let through=(checkpoint["transcribed_through_page"] as? NSNumber)?.uint64Value,
                     let safe=try await store.maximumAcknowledgement(pendant:stream.pendant,stream:stream.id,transcribed:through) {
                     if context.permits(currentTransport:transportGeneration,currentStream:self.stream?.id,

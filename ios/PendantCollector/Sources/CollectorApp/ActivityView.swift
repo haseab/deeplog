@@ -39,12 +39,12 @@ private struct AudioReceptionStatus:View {
             HStack(spacing:9) {
                 Circle().fill(receiving ? DeepTheme.success:DeepTheme.muted.opacity(0.4)).frame(width:8,height:8).accessibilityHidden(true)
                 VStack(alignment:.leading,spacing:3) {
-                    Text(receiving ? "Receiving audio":model.enabled ? (model.isConnected ? "Ready for audio":"Waiting for Pendant"):"Collection paused")
+                    Text(receiving ? "Receiving audio":model.enabled ? (model.isConnected ? "Connected · no recent audio saved":"Waiting for Bluetooth"):"Collection paused")
                         .font(.subheadline.weight(.medium))
                     if let last=model.lastAudioReceived {
-                        HStack(spacing:3) {Text("Last audio saved");Text(last,style:.relative);Text("ago")}
+                        HStack(spacing:3) {Text("Audio last received on phone");Text(last,style:.relative);Text("ago")}
                             .font(.caption).foregroundStyle(DeepTheme.muted)
-                    }else{Text("Lights up when new audio is saved.").font(.caption).foregroundStyle(DeepTheme.muted)}
+                    }else{Text("Receipt time is not the time the audio was recorded. Recording continuity is unverified.").font(.caption).foregroundStyle(DeepTheme.muted)}
                 }
                 Spacer(minLength:0)
             }
@@ -72,7 +72,7 @@ private struct ActivityHistory:View {
                     }.font(.caption).monospacedDigit()
                 }else{ActivityWindowFooter(sampledAt:ArchiveDate.parse(activity.sampledAt))}
             }.frame(height:18)
-            Text("Each bar shows audio finished in one minute. Retries count once.").font(.caption).foregroundStyle(DeepTheme.muted)
+            Text("Each bar shows when processing finished, not when audio was recorded. Retries count once.").font(.caption).foregroundStyle(DeepTheme.muted)
         }
     }
     private var chart:some View {

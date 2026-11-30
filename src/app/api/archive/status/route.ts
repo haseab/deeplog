@@ -6,9 +6,12 @@ export const dynamic = "force-dynamic";
 export async function GET(request: NextRequest) {
   const auth = await archiveAuth(request);
   if (auth.response) return auth.response;
-  const { data, error } = await auth.client.rpc("collection_status");
+  const [{ data, error }, diagnostics] = await Promise.all([
+    auth.client.rpc("collection_status"),
+    auth.client.rpc("collection_diagnostics"),
+  ]);
   if (error) return auth.finish(NextResponse.json({ error: "Processing status unavailable." }, { status: 503 }));
-  return auth.finish(NextResponse.json(data));
+  return auth.finish(NextResponse.json({ ...data, diagnostics: diagnostics.error ? null : diagnostics.data }));
 }
 
 export async function POST(request: NextRequest) {
