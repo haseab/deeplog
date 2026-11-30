@@ -14,6 +14,8 @@ struct PendantDeviceView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     PendantIdentityView(model: model)
+                    PendantRecordingLagView(model:model)
+                    PendantFeedbackView(model:model)
                     PendantActivityView(model:model)
                     if model.needsAccessorySetup {
                         DeepCard {
@@ -28,7 +30,8 @@ struct PendantDeviceView: View {
                     DeepCard {
                         VStack(alignment: .leading, spacing: 16) {
                             DeepSectionTitle(title: "Recording & sync", icon: "arrow.triangle.2.circlepath")
-                            Text(model.status).font(.subheadline).foregroundStyle(DeepTheme.muted)
+                            Text(model.isConnected ? "Bluetooth connected. Each stage below reports its own progress.":model.status)
+                                .font(.subheadline).foregroundStyle(DeepTheme.muted)
                             SwiftUI.TimelineView(.periodic(from:.now,by:3)){context in
                                 let uploads=BackgroundUploads.shared
                                 VStack(alignment:.leading,spacing:14) {
@@ -40,7 +43,11 @@ struct PendantDeviceView: View {
                                     Divider()
                                     pipeline("3",title:"Audio to process",value:processingLabel,
                                         active:model.isServerWorking(at:context.date))
-                                    Text("Times show audio remaining, not a transfer countdown.")
+                                    if let pages=model.progress.pagesToDownload,pages>0 {
+                                        Text("Last observed: \(pages.formatted()) complete device pages await phone saving. Their audio duration is not yet known.")
+                                            .font(.caption).foregroundStyle(DeepTheme.warning)
+                                    }
+                                    Text("Times show audio remaining, not a transfer countdown. An empty upload queue does not mean the Pendant is caught up.")
                                         .font(.caption).foregroundStyle(DeepTheme.muted)
                                     if !model.enabled {
                                         Text("Collection is paused. Saved audio still uploads and processes.")
@@ -61,7 +68,7 @@ struct PendantDeviceView: View {
                                             .font(.caption).foregroundStyle(DeepTheme.warning)
                                     }
                                     if model.serverContact.map({context.date.timeIntervalSince($0)>45}) ?? true {
-                                        Text("Checking the latest server status…").font(.caption).foregroundStyle(DeepTheme.muted)
+                                        Text(model.serverStatusError ?? "Server status is unverified. Waiting for a fresh response…").font(.caption).foregroundStyle(DeepTheme.muted)
                                     }
                                 }
                             }
@@ -135,6 +142,7 @@ struct PendantDeviceView: View {
                             }
                         }
                     }
+                    PendantDiagnosticsView(model:model)
                     if !model.issue.isEmpty {
                         Label(model.issue, systemImage: "exclamationmark.circle").font(.callout).foregroundStyle(DeepTheme.warning)
                     }
@@ -177,20 +185,23 @@ struct PendantDeviceView: View {
     private func transferLabel(at now:Date)->String {
         if !model.enabled {return "Paused"}
         if let retry=model.collectionRetryAt,retry>now{return "Retrying"}
-        guard let remaining=model.progress.pagesToDownload else{return "Checking"}
-        if remaining==0 {return "Up to date"}
         if !model.isConnected {return "Waiting for Bluetooth"}
-        return model.isDeviceTransferActive(at:now) ? "Transferring":"Waiting for Pendant"
+        if CollectionFeedback.stale(model.storageObservedAt,now:now) {return "Device status out of date"}
+        guard let remaining=model.progress.pagesToDownload else{return "Checking"}
+        if remaining==0 {return "No complete pages waiting"}
+        if model.savingPages>0 {return "Saving \(model.savingPages) pages"}
+        return model.isDeviceTransferActive(at:now) ? "Receiving pages":"Connected · transfer waiting"
     }
     private var uploadLabel:String {
         guard model.pendingAudioKnown else{return "Checking"}
-        guard model.localAudioWaiting else{return "Up to date"}
+        guard model.localAudioWaiting else{return "Phone queue empty"}
         guard let seconds=model.pendingAudioSeconds else{return "Measuring"}
         return seconds>0 ? AudioTime.text(seconds)+" audio":"Preparing"
     }
     private var processingLabel:String {
         guard let cloud=model.serverProgress else{return "Checking"}
-        if cloud.pending==0 {return "Up to date"}
+        if cloud.diagnostics?.errorCode != nil {return "Processor retry needed"}
+        if cloud.pending==0 {return CollectionFeedback.stale(model.serverContact,now:Date()) ? "Last known: queue empty":"Server queue empty"}
         return cloud.pendingSeconds.map{AudioTime.text($0)+" audio"} ?? "Measuring"
     }
     private func pipeline(_ number:String,title:String,value:String,active:Bool)->some View {

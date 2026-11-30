@@ -47,6 +47,7 @@ public enum CustodyError: Error {
 public actor PageStore {
     private let root: URL
     private var active: [String:String]
+    private var diagnosticHistory:[DiagnosticEvent]?
     private var observedHigh: [String:UInt64] = [:]
     public init(root: URL) throws {
         self.root = root
@@ -186,6 +187,47 @@ public actor PageStore {
             collecting:collecting,connected:connected,lastDeviceContact:lastContact.map{formatter.string(from:$0)},lastAudioReceived:audioReceivedAt.map{formatter.string(from:$0)},
             backgroundRecoveryEnabled:backgroundRecovery,accessorySetupNeeded:setupNeeded,diagnostics:diagnostics),
             to:root.appendingPathComponent("connection-state.json"))
+        let historyURL=root.appendingPathComponent("diagnostic-events.json")
+        if diagnosticHistory==nil {diagnosticHistory=(try? JSONDecoder().decode([DiagnosticEvent].self,from:Data(contentsOf:historyURL))) ?? []}
+        let event=DiagnosticEvent(at:formatter.string(from:Date()),radio:radio,connected:connected,collecting:collecting,diagnostics:diagnostics)
+        let last=diagnosticHistory?.last
+        // Keep transitions, not periodic copies of unchanged timestamps.
+        if last?.radio != radio || last?.connected != connected || last?.collecting != collecting || last?.diagnostics != diagnostics {
+            diagnosticHistory=Array(((diagnosticHistory ?? [])+[event]).suffix(128))
+            try save(diagnosticHistory,to:historyURL)
+        }
+    }
+    public func diagnosticExport() throws -> Data {
+        var result:[String:Any]=["formatVersion":1,"exportedAt":ISO8601DateFormatter().string(from:Date())]
+        func metadata(_ object:[String:Any])->[String:Any] {
+            var safe=object
+            if let storage=object["storage"] as? [String:Any] {
+                safe["storage"]=storage.filter{["oldest","newest","free","total","recordingState","battery"].contains($0.key)}
+            }
+            if let diagnostic=object["diagnostics"] as? [String:Any] {
+                safe["diagnostics"]=diagnostic.filter{["manuallyPaused","transferActive","pendingUploads","pendingAudioSeconds","activeUploads","scheduledUploads","nextUploadRetryAt","collectionRetryAt","uploadProblem","issue","saveFailure","savingPages","peakSavingPages","lastPageSaveMilliseconds"].contains($0.key)}
+            }
+            return safe
+        }
+        for (name,keys) in [
+            ("connection-state",["observedAt","radio","authorization","collecting","connected","lastDeviceContact","lastAudioReceived","backgroundRecoveryEnabled","accessorySetupNeeded","diagnostics"]),
+            ("device-state",["observedAt","storage"])
+        ] {
+            if let data=try? Data(contentsOf:root.appendingPathComponent(name+".json")),
+               let object=try? JSONSerialization.jsonObject(with:data) as? [String:Any] {
+                result[name]=metadata(object.filter{keys.contains($0.key)})
+            }
+        }
+        for (name,keys) in [
+            ("transfer-events",["observedAt","cellular","httpStatus","stored","transport","inBackground"]),
+            ("diagnostic-events",["at","radio","connected","collecting","diagnostics"])
+        ] {
+            if let data=try? Data(contentsOf:root.appendingPathComponent(name+".json")),
+               let events=try? JSONSerialization.jsonObject(with:data) as? [[String:Any]] {
+                result[name]=events.suffix(128).map{event in metadata(event.filter{keys.contains($0.key)})}
+            }
+        }
+        return try JSONSerialization.data(withJSONObject:result,options:[.prettyPrinted,.sortedKeys])
     }
     public func observeUpload(cellular:Bool?,httpStatus:Int?,stored:Bool,transport:String?=nil,inBackground:Bool?=nil,chunkID:String?=nil) throws {
         struct Observation:Codable {

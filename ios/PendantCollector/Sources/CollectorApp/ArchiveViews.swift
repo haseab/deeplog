@@ -97,11 +97,14 @@ struct CaptureIndicator: View {
         if model.needsAccessorySetup { return "Finish background setup" }
         if !model.enabled { return "Collection paused" }
         if !model.isConnected { return "Reconnecting to Pendant" }
+        if model.savingPages>512 || !model.issue.isEmpty {return "Saving needs attention · view details"}
+        if !CollectionFeedback.stale(model.serverContact,now:Date()),model.serverProgress?.diagnostics?.errorCode != nil {return "Processing needs attention · view details"}
+        if let pages=model.progress.pagesToDownload,pages>0 {return "Catching up · \(pages.formatted()) pages"}
         return model.recordingState == 1 ? "Recording" : model.recordingState == 2 ? "Listening" : "Pendant connected"
     }
     var body: some View {
         HStack(spacing: 10) {
-            Circle().fill(model.enabled && model.isConnected ? DeepTheme.success : DeepTheme.warning).frame(width: 7, height: 7)
+            Circle().fill(model.enabled && model.isConnected && model.issue.isEmpty && (model.progress.pagesToDownload ?? 1)==0 && model.serverProgress?.diagnostics?.errorCode == nil ? DeepTheme.success : DeepTheme.warning).frame(width: 7, height: 7)
             Text(label).font(.caption.weight(.medium))
             Spacer()
             if let battery = model.battery {

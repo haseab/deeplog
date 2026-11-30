@@ -16,7 +16,18 @@ struct ServerProgress: Codable {
     let observedAt: String?
     let activity: ConfirmedActivity?
     let pendingSeconds: Double?
+    let diagnostics: ServerDiagnostics?
     var pending: Int { queued + processing + retry + failed }
+}
+
+struct ServerDiagnostics:Codable {
+    let observedAt:String?
+    let oldestUnprocessedAudioAt:String?
+    let latestUploadedAudioAt:String?
+    let latestProcessedAudioAt:String?
+    let errorCode:String?
+    let retryAt:String?
+    let attempts:Int?
 }
 
 enum ArchiveTime {
