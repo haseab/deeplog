@@ -2,6 +2,28 @@ import XCTest
 @testable import CollectorCore
 
 final class TransportRecoveryTests: XCTestCase {
+ func testVerifiedDuplicateReplayCanOutlastTheStallWindow() {
+  var recovery=TransportRecovery();let start=Date(timeIntervalSince1970:1000)
+  recovery.observeRead(lastComplete:6000,savedThrough:4000,at:start)
+  for step in 1...20 {
+   let instant=start.addingTimeInterval(Double(step)*20)
+   recovery.observeRead(lastComplete:6000,savedThrough:4000,verifiedPage:UInt64(step*100),at:instant)
+   XCTAssertNil(recovery.fault(at:instant))
+  }
+  let stopped=start.addingTimeInterval(436)
+  recovery.observeRead(lastComplete:6000,savedThrough:4000,verifiedPage:2000,at:stopped)
+  XCTAssertEqual(recovery.fault(at:stopped),.recordingTransferStalled)
+ }
+ func testLivePagesCannotMaskAHoleAfterReplayReachesItsGoal() {
+  var recovery=TransportRecovery();let start=Date(timeIntervalSince1970:1000)
+  recovery.observeRead(lastComplete:100,savedThrough:50,at:start)
+  recovery.observeRead(lastComplete:100,savedThrough:50,verifiedPage:100,at:start.addingTimeInterval(20))
+  recovery.observeRead(lastComplete:200,savedThrough:50,verifiedPage:150,at:start.addingTimeInterval(40))
+  XCTAssertEqual(recovery.fault(at:start.addingTimeInterval(56)),.recordingTransferStalled)
+  recovery.resetLink()
+  recovery.observeRead(lastComplete:200,savedThrough:50,verifiedPage:51,at:start.addingTimeInterval(60))
+  XCTAssertNil(recovery.fault(at:start.addingTimeInterval(80)))
+ }
     private let now=Date(timeIntervalSince1970:1000)
     func testGATTCommandsSerializeAndRepeatedPollsDoNotExtendTheWriteDeadline() {
         var queue=BluetoothCommandQueue()
