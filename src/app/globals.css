@@ -209,6 +209,21 @@
     color: white !important;
   }
 
+  /* Table cells keep compact values on one line. The expanded editor must
+     wrap independently, including URLs and other unbroken text. */
+  .description-editor {
+    min-width: 0;
+    max-width: 100%;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .description-editor pre {
+    max-width: 100%;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
   /* Tailwind's reset removes list markers, and the typography plugin is not
      emitted by the current Tailwind v4 setup. Keep TipTap lists visible while
      a description is being edited. */
