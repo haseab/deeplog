@@ -134,7 +134,7 @@ export interface MemoizedActionsCellProps {
   onSplit: (entry: TimeEntry) => void;
   onCombine: (entry: TimeEntry) => void;
   onCombineReverse: (entry: TimeEntry) => void;
-  onStartEntry: (entry: TimeEntry) => void;
+  onStartEntry: (entry: TimeEntry, minutesAgo?: number) => void;
   onStopTimer: (entry: TimeEntry) => void;
   onDelete: (entry: TimeEntry) => void;
   setIsActionsMenuOpen: (open: boolean) => void;
@@ -180,6 +180,7 @@ export interface MemoizedMobileDatePickerRowProps {
 }
 
 export interface MemoizedMobileButtonsRowProps {
+  mobileSettings?: React.ReactNode;
   syncStatus?:
     | "synced"
     | "syncing"

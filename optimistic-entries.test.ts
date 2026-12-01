@@ -36,3 +36,18 @@ it("chains combine and time edits against the latest rows before a render", asyn
     vi.unstubAllGlobals();
   }
 });
+
+
+it("observes the actual synchronous transition once and tolerates diagnostic failures", async () => {
+  let state!: ReturnType<typeof useOptimisticEntries<number>>;
+  const observe = vi.fn((_before: number[], _after: number[]) => { throw new Error("diagnostics unavailable"); });
+  function Probe() { state = useOptimisticEntries<number>(observe); return null; }
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const root = createRoot(document.createElement("div"));
+  try {
+    await React.act(async () => root.render(React.createElement(React.StrictMode, null, React.createElement(Probe))));
+    await React.act(async () => { state[1]([1, 2]); state[1](rows => rows.slice(1)); });
+    expect(observe.mock.calls).toEqual([[[], [1, 2]], [[1, 2], [2]]]);
+    expect(state[0]).toEqual([2]);
+  } finally { await React.act(async () => root.unmount()); vi.unstubAllGlobals(); }
+});

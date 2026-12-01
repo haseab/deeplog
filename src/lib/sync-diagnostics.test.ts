@@ -2,6 +2,8 @@ import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { IDBFactory, IDBDatabase } from "fake-indexeddb";
 import { makeSyncDiagnostic, recordSyncDiagnostic, readSyncDiagnostics, SYNC_LOG_LIMIT } from "./sync-diagnostics";
+import { configureDeepLogFrontend } from "./frontend-runtime";
+import { recordTimelineTransition } from "./timeline-diagnostics";
 import { changeDraft } from "./description-draft-store";
 import { EntryMutations } from "./entry-mutations";
 
@@ -96,4 +98,44 @@ test("diagnostic storage failures do not stop draft persistence or entry mutatio
     await new Promise(resolve => setTimeout(resolve, 0));
   } finally { Object.defineProperty(IDBDatabase.prototype, "transaction", { configurable: true, writable: true, value: original }); }
   assert.equal((await readSyncDiagnostics("failure-test")).storageFailed, true);
+});
+
+
+test("timeline diagnostics distinguish refresh removal, range exclusion and a stopped running row without retaining content", async () => {
+  const start = "2026-01-02T00:10:00Z";
+  const row = { id: 7301, start, stop: null, duration: -1, description: "private row content" };
+  const context = { source: "refresh" as const, requestId: crypto.randomUUID(),
+    from: "2026-01-01", to: "2026-01-01", timeZone: "UTC", rolling: false,
+    serverEntryIds: [], rangeStart: Date.parse("2026-01-01T00:00:00Z"), rangeEnd: Date.parse("2026-01-02T00:00:00Z") };
+  recordTimelineTransition([row], [], context);
+  recordTimelineTransition([row], [{ ...row, stop: "2026-01-02T00:11:00Z", duration: 60 }], { ...context, source: "local" });
+  const report = await readSyncDiagnostics("");
+  const events = report.events.filter(e => e.requestId === context.requestId);
+  assert.equal(events.find(e => e.event === "timeline.row-removed")?.fields?.outsideRange, true);
+  assert.equal(events.find(e => e.event === "timeline.rows-changed")?.fields?.beforeRunning, 1);
+  assert.ok(events.some(e => e.event === "timeline.row-stopped"));
+  assert.equal(events.find(e => e.event === "timeline.row-removed")?.fields?.returnedByServer, false);
+  assert.ok(!JSON.stringify(events).includes(row.description));
+  assert.ok(!JSON.stringify(events).includes(start));
+});
+
+test("large removals report truthful totals with bounded per-row details", async () => {
+  const rows = Array.from({ length: 40 }, (_, id) => ({ id: id + 8000, start: "2026-01-01T12:00:00Z", stop: "2026-01-01T12:01:00Z", duration: 60 }));
+  const requestId = crypto.randomUUID();
+  recordTimelineTransition(rows, [], { source: "refresh", requestId, timeZone: "UTC", rolling: true });
+  const events = (await readSyncDiagnostics("")).events.filter(e => e.requestId === requestId);
+  assert.equal(events[0].fields?.removedCount, 40);
+  assert.equal(events.filter(e => e.event === "timeline.row-removed").length, 12);
+});
+
+
+test("automatically reports to the configured host and isolates host failure from local persistence", async () => {
+  const reports: unknown[] = [];
+  configureDeepLogFrontend({ reportSyncDiagnostic: value => { reports.push(value); throw new Error("host offline"); } });
+  try {
+    recordSyncDiagnostic({ event: "timeline.create-request", account: "automatic-test", entryId: -15 });
+    const saved = await readSyncDiagnostics("automatic-test");
+    assert.equal(reports.length, 1);
+    assert.equal(saved.events[0].event, "timeline.create-request");
+  } finally { configureDeepLogFrontend({}); }
 });

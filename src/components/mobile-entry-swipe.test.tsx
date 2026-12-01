@@ -1,0 +1,77 @@
+// @vitest-environment jsdom
+import * as React from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { MobileEntrySwipe } from "./mobile-entry-swipe";
+let root:ReturnType<typeof createRoot>,host:HTMLDivElement;
+beforeEach(()=>{vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT",true);host=document.createElement("div");document.body.append(host);root=createRoot(host);});
+afterEach(async()=>{await React.act(async()=>root.unmount());host.remove();vi.unstubAllGlobals();});
+const pointer=async(el:Element,type:string,x:number,y=0)=>React.act(async()=>{
+ const event=new MouseEvent(type,{bubbles:true,clientX:x,clientY:y,button:0});Object.defineProperties(event,{pointerId:{value:1},isPrimary:{value:true}});el.dispatchEvent(event);
+});
+it("reveals explicit start offsets without starting or opening the editor after a swipe",async()=>{
+ const start=vi.fn(),edit=vi.fn();await React.act(async()=>root.render(<MobileEntrySwipe disabled={false} onStart={start}><button onClick={edit}>Edit</button></MobileEntrySwipe>));
+ const row=host.querySelector('[style] button')!;
+ const surface=host.querySelector('[style]')!;
+ await pointer(surface,"pointerdown",20);await pointer(surface,"pointermove",150);await pointer(surface,"pointerup",150);
+ await React.act(async()=>row.dispatchEvent(new MouseEvent("click",{bubbles:true})));
+ expect(host.querySelector('[data-open="true"]')).not.toBeNull();expect(start).not.toHaveBeenCalled();expect(edit).not.toHaveBeenCalled();
+ await React.act(async()=>host.querySelector<HTMLButtonElement>('[aria-label="Continue 1 minute ago"]')!.click());
+ expect(start).toHaveBeenCalledExactlyOnceWith(1);expect(host.querySelector('[data-open="false"]')).not.toBeNull();
+});
+it("preserves vertical scrolling, cancels incomplete gestures and disables selection-mode swipes",async()=>{
+ const start=vi.fn();const render=async(disabled=false)=>React.act(async()=>root.render(<MobileEntrySwipe disabled={disabled} onStart={start}><button>Edit</button></MobileEntrySwipe>));await render();
+ const surface=host.querySelector('[style]')!;
+ await pointer(surface,"pointerdown",20,20);await pointer(surface,"pointermove",35,120);await pointer(surface,"pointerup",35,120);
+ expect(host.querySelector('[data-open="true"]')).toBeNull();
+ await pointer(surface,"pointerdown",20);await pointer(surface,"pointermove",150);await pointer(surface,"pointercancel",150);
+ expect(host.querySelector('[data-open="true"]')).toBeNull();
+ await render(true);await pointer(surface,"pointerdown",20);await pointer(surface,"pointermove",150);await pointer(surface,"pointerup",150);
+ expect(host.querySelector('[data-open="true"]')).toBeNull();expect(start).not.toHaveBeenCalled();
+});
+it("offers all three offsets and closes other rows and outside taps",async()=>{
+ const start=vi.fn();await React.act(async()=>root.render(<><MobileEntrySwipe disabled={false} onStart={start}><button>A</button></MobileEntrySwipe><MobileEntrySwipe disabled={false} onStart={start}><button>B</button></MobileEntrySwipe></>));
+ for(const row of host.querySelectorAll('[data-mobile-entry-swipe]')){const surface=row.querySelector('[style]')!;await pointer(surface,"pointerdown",20);await pointer(surface,"pointermove",150);await pointer(surface,"pointerup",150);}
+ expect(host.querySelectorAll('[data-open="true"]')).toHaveLength(1);
+ await React.act(async()=>host.querySelector('[data-open="true"] [aria-label="Continue 5 minutes ago"]')!.dispatchEvent(new MouseEvent("click",{bubbles:true})));
+ expect(start).toHaveBeenLastCalledWith(5);
+ const surface=host.querySelector('[style]')!;await pointer(surface,"pointerdown",20);await pointer(surface,"pointermove",150);await pointer(surface,"pointerup",150);
+ await pointer(document.body,"pointerdown",0);expect(host.querySelectorAll('[data-open="true"]')).toHaveLength(0);
+});
+
+it("keeps a touch swipe active when implicit capture transfers from the row button",async()=>{
+ const start=vi.fn();await React.act(async()=>root.render(<MobileEntrySwipe disabled={false} onStart={start}><button>Edit</button></MobileEntrySwipe>));
+ const surface=host.querySelector('[style]')!,row=surface.querySelector('button')!;
+ await pointer(row,"pointerdown",20);await pointer(row,"pointermove",100);
+ // Touch browsers implicitly capture on the pressed descendant before the
+ // swipe container takes capture. The descendant's loss bubbles to it.
+ await pointer(row,"lostpointercapture",100);
+ await pointer(surface,"pointermove",160);await pointer(surface,"pointerup",160);
+ expect(host.querySelector('[data-open="true"]')).not.toBeNull();expect(start).not.toHaveBeenCalled();
+});
+
+it("plays once on full right-swipe release and snaps closed without opening the editor",async()=>{
+ const start=vi.fn(),edit=vi.fn();await React.act(async()=>root.render(<MobileEntrySwipe disabled={false} onStart={start}><button onClick={edit}>Edit</button></MobileEntrySwipe>));
+ const surface=host.querySelector('[style]')!,row=surface.querySelector('button')!;
+ await pointer(row,"pointerdown",20);await pointer(surface,"pointermove",330);
+ expect(host.querySelector('[data-full-swipe-ready="true"]')).not.toBeNull();expect(host.textContent).toContain("Release to start");expect(start).not.toHaveBeenCalled();
+ await pointer(surface,"pointerup",330);await pointer(surface,"lostpointercapture",330);
+ await React.act(async()=>row.dispatchEvent(new MouseEvent("click",{bubbles:true})));
+ expect(start).toHaveBeenCalledExactlyOnceWith(0);expect(edit).not.toHaveBeenCalled();
+ expect(host.querySelector('[data-open="false"]')).not.toBeNull();expect(surface.getAttribute("style")).toContain("translate3d(0px,0,0)");
+});
+it("does not play after cancellation or retreating from the full-swipe threshold",async()=>{
+ const start=vi.fn();await React.act(async()=>root.render(<MobileEntrySwipe disabled={false} onStart={start}><button>Edit</button></MobileEntrySwipe>));
+ const surface=host.querySelector('[style]')!;
+ await pointer(surface,"pointerdown",20);await pointer(surface,"pointermove",330);await pointer(surface,"pointercancel",330);
+ expect(start).not.toHaveBeenCalled();expect(host.querySelector('[data-open="false"]')).not.toBeNull();
+ await pointer(surface,"pointerdown",20);await pointer(surface,"pointermove",330);await pointer(surface,"pointermove",150);await pointer(surface,"pointerup",150);
+ expect(start).not.toHaveBeenCalled();expect(host.querySelector('[data-open="true"]')).not.toBeNull();
+});
+it("can finish a full swipe from an already revealed row",async()=>{
+ const start=vi.fn();await React.act(async()=>root.render(<MobileEntrySwipe disabled={false} onStart={start}><button>Edit</button></MobileEntrySwipe>));
+ const surface=host.querySelector('[style]')!;
+ await pointer(surface,"pointerdown",20);await pointer(surface,"pointermove",150);await pointer(surface,"pointerup",150);
+ await pointer(surface,"pointerdown",210);await pointer(surface,"pointermove",330);await pointer(surface,"pointerup",330);
+ expect(start).toHaveBeenCalledExactlyOnceWith(0);expect(host.querySelector('[data-open="false"]')).not.toBeNull();
+});

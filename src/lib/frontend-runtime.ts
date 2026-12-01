@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { AnalyticsEntry } from "./bb-analytics-range";
+import type { SyncDiagnostic } from "./sync-diagnostics";
 import type { RefreshTimingReport } from "./refresh-timing-data";
 
 export type FrontendConnection = {
@@ -10,10 +11,15 @@ export type FrontendConnection = {
   reconnect: (token: string) => Promise<void>;
 };
 export type DeepLogFrontendHost = {
+  hideAppTitle?: boolean;
+  isActive?: () => boolean;
+  getPortalContainer?: () => HTMLElement | undefined;
+  enterMobileEditor?: () => (() => void);
   saveTogglSession?: (token: string) => Promise<string>;
   useTogglConnection?: (enabled: boolean) => FrontendConnection;
   openAnalytics?: (entry: AnalyticsEntry) => Promise<void>;
   renderAnalyticsSettings?: () => ReactNode;
+  reportSyncDiagnostic?: (value: SyncDiagnostic) => void;
   reportRefreshTiming?: (value: RefreshTimingReport) => void;
   timelineUrl?: (at: number) => string;
   dashboardUrl?: (start: string, end: string) => string;

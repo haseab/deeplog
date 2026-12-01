@@ -1,3 +1,4 @@
+import { deepLogFrontendHost } from "./frontend-runtime";
 export const SHORTCUT_STORAGE_KEY = "deeplog_keyboard_shortcuts";
 export const shortcuts = [
   ["settings", "Open settings", "Mod+Shift+,", "Application"],
@@ -63,6 +64,7 @@ export function installShortcutBindings() {
   let overrides = readShortcuts();
   const reload = () => { overrides = readShortcuts(); };
   const handle = (event: KeyboardEvent) => {
+    if (deepLogFrontendHost().isActive?.() === false) return;
     if (event.isComposing || event.defaultPrevented || document.documentElement.hasAttribute("data-shortcut-recording")) return;
     if (document.documentElement.hasAttribute("data-settings-open")) return;
     const pressed = bindingFromEvent(event);

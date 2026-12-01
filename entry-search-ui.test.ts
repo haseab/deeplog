@@ -103,13 +103,13 @@ it("keeps the search field and filters together inline, with a separate date pic
   } finally { await React.act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); }
 });
 
-it("uses the shared toolbar calendar without creating a second date picker", async () => {
+it.each([true, false])("uses the shared toolbar calendar without a duplicate date picker (compact=%s)", async (compact) => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const host = document.createElement("div"); document.body.append(host);
   const root = createRoot(host), submit = vi.fn();
   const props = {
     initial: { text: "Planning", match: "phrase" as const, projects: [], tags: [], from: "2026-01-01", to: "2026-01-31" },
-    projects: [], tags: [], busy: false, encrypted: false, compact: true, hideDate: true, onSearch: submit,
+    projects: [], tags: [], busy: false, encrypted: false, compact, hideDate: true, onSearch: submit,
   };
   try {
     await React.act(async () => root.render(React.createElement(EntrySearchControls, { ...props, dateRange: { from: "2026-01-01", to: "2026-01-31" } })));

@@ -7,7 +7,7 @@ import { TogglRateLimitError } from "@/lib/toggl-rate-limit";
 
 import * as React from "react";
 import { entryMutations } from "@/lib/entry-mutations";
-import { AlertTriangle, HardDrive, Loader2, History, Check, X, Download } from "lucide-react";
+import { AlertTriangle, HardDrive, Loader2, History, Check, X } from "lucide-react";
 import { toast } from "@/lib/toast";
 import { Button } from "@/components/ui/button";
 import { useEncryptionContext } from "./encryption-context";
@@ -16,7 +16,7 @@ import { isEncryptedDescription } from "@/lib/ai-summary";
 import { needsDescriptionUpload, acknowledgeDraft, refreshDescriptionConflict, resolveEditedDescription, type DescriptionDraft, type DescriptionHistory } from "@/lib/description-sync";
 import { changeDraft, listDrafts, listHistory } from "@/lib/description-draft-store";
 import { bindingFromEvent } from "@/lib/keyboard-shortcuts";
-import { downloadSyncDiagnostics, draftDiagnostic, recordSyncDiagnostic, setSyncDiagnosticAccount } from "@/lib/sync-diagnostics";
+import { draftDiagnostic, recordSyncDiagnostic, setSyncDiagnosticAccount } from "@/lib/sync-diagnostics";
 
 type DraftContext = {
   drafts: Map<number, DescriptionDraft>;
@@ -553,7 +553,6 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
         <AlertTriangle aria-hidden="true" className="mr-2 h-4 w-4 text-amber-500" />
         Review {pending.length} {pending.length === 1 ? "description" : "descriptions"}
       </Button>}
-      <button aria-label="Download sync diagnostics" title="Download sync diagnostics" disabled={!account} className="p-1 text-muted-foreground" onClick={() => void downloadSyncDiagnostics(account).catch(() => toast.error("Could not export sync diagnostics"))}><Download className="h-4 w-4" /></button>
       <button aria-label="Description recovery history" title="Description recovery history" className="p-1 text-muted-foreground" onClick={() => void listHistory(account).then(items => { setSelected(null); setHistoryIndex(0); setHistory(items); if (items[0]) void navigateToEntry(items[0].entryId); }).catch(() => toast.error("Could not read recovery history"))}><History className="h-4 w-4" /></button>
     </div>
     {selected !== null && <section ref={reviewRef} tabIndex={-1} role="dialog" aria-labelledby="description-review-title" aria-describedby="description-review-explanation" className="fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-xl max-h-[65vh] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-xl border bg-background p-5 shadow-xl" onKeyDown={event => {
@@ -580,7 +579,6 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
             if (located) { setSelected(current => current === selected ? null : current); setMerge(null); }
           });
         }}>{selectedDraft?.deleted ? "Look in timeline" : "Go to time entry"}</Button>
-        <Button variant="ghost" size="sm" className="mb-3 ml-2" disabled={!account} onClick={() => void downloadSyncDiagnostics(account, selected).catch(() => toast.error("Could not export sync diagnostics"))}>Download entry logs</Button>
         {reviewMode === "queue" && <div className="mb-4 flex items-center justify-between gap-2">
           <Button variant="outline" size="sm" disabled={busy || pending.findIndex(d => d.entryId === selected) <= 0} onClick={() => void openDraft(pending[pending.findIndex(d => d.entryId === selected) - 1].entryId, "queue")}>Previous</Button>
           <span className="text-xs text-muted-foreground">{Math.max(0, pending.findIndex(d => d.entryId === selected) + 1)} of {pending.length} to review</span>
@@ -662,7 +660,8 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
   </Context.Provider>;
 }
 
-export function DescriptionDraftIcon({ entryId, rowStatus, onRetry, onOpen }: {
+export function DescriptionDraftIcon({ entryId, rowStatus, onRetry, onOpen, showLabel = false }: {
+  showLabel?: boolean;
   entryId: number;
   rowStatus?: "pending" | "syncing" | "synced" | "error";
   onRetry?: (id: number) => void;
@@ -716,6 +715,8 @@ export function DescriptionDraftIcon({ entryId, rowStatus, onRetry, onOpen }: {
   } else {
     return null;
   }
-  return action ? <button type="button" title={title} aria-label={title} onClick={e => { e.stopPropagation(); action(); }} className="inline-flex shrink-0 items-center p-0.5">{icon}</button> :
-    <span title={title} aria-label={title} className="inline-flex shrink-0 items-center p-0.5">{icon}</span>;
+  const label = warning || rowStatus === "error" ? "Not saved · Retry" : syncing || rowStatus === "syncing" ? "Saving…" : descriptionPending || rowStatus === "pending" ? "Pending" : "Saved";
+  const content = <>{icon}{showLabel && <span className="text-xs">{label}</span>}</>;
+  return action ? <button type="button" title={title} aria-label={title} onClick={e => { e.stopPropagation(); action(); }} className={`inline-flex shrink-0 items-center gap-1 p-0.5 ${showLabel ? "min-h-11 px-2" : ""}`}>{content}</button> :
+    <span title={title} aria-label={title} className="inline-flex shrink-0 items-center gap-1 p-0.5">{content}</span>;
 }

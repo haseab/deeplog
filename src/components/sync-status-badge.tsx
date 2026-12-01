@@ -15,6 +15,8 @@ import {
   WifiOff,
 } from "lucide-react";
 import React from "react";
+import { offlineWriteCount, subscribeOfflineWrites } from "@/lib/offline-writes";
+import { SyncActivityContext } from "@/contexts/sync-activity-context";
 
 type SyncStatus =
   | "synced"
@@ -30,6 +32,7 @@ interface SyncStatusBadgeProps {
   onRetry?: () => void;
   onCancelSync?: () => void;
   className?: string;
+  compact?: boolean;
 }
 
 export function SyncStatusBadge({
@@ -39,9 +42,30 @@ export function SyncStatusBadge({
   onRetry,
   onCancelSync,
   className,
+  compact = false,
 }: SyncStatusBadgeProps) {
+  const activity = React.useContext(SyncActivityContext);
+  const waitingWrites = React.useSyncExternalStore(subscribeOfflineWrites, offlineWriteCount, () => 0);
+  const [online, setOnline] = React.useState(true);
+  React.useEffect(() => {
+    const update = () => setOnline(navigator.onLine);
+    update(); window.addEventListener("online", update); window.addEventListener("offline", update);
+    return () => { window.removeEventListener("online", update); window.removeEventListener("offline", update); };
+  }, []);
   const [isHovered, setIsHovered] = React.useState(false);
   const getStatusConfig = () => {
+    if (!online || waitingWrites) return {
+      icon: WifiOff, text: waitingWrites ? "Waiting to sync" : "Offline",
+      color: "text-amber-700 dark:text-amber-400", bgColor: "bg-amber-50 dark:bg-amber-900/20", borderColor: "border-amber-200 dark:border-amber-800",
+      description: "Local changes are kept in this open tab and sync when the connection returns. Keep the tab open until saved.", animate: false,
+    };
+    if (activity) return {
+      icon: activity === "failed" ? AlertCircle : RefreshCw,
+      text: activity === "failed" ? "Not saved" : activity === "saving" ? "Saving…" : "Pending changes",
+      color: "text-amber-700 dark:text-amber-400", bgColor: "bg-amber-50 dark:bg-amber-900/20", borderColor: "border-amber-200 dark:border-amber-800",
+      description: activity === "failed" ? "An entry could not be saved. Use its Retry control." : activity === "saving" ? "Waiting for server confirmation" : "Local changes are waiting to be saved. Undo is available.",
+      animate: activity === "saving",
+    };
     switch (status) {
       case "synced":
         return {
@@ -109,6 +133,7 @@ export function SyncStatusBadge({
   const Icon = config.icon;
 
   const handleClick = () => {
+    if (activity) return;
     if (status === "syncing" && onCancelSync) {
       onCancelSync();
     } else if (status === "session_expired" && onReauthenticate) {
@@ -120,8 +145,8 @@ export function SyncStatusBadge({
     }
   };
 
-  const showRefreshOnHover = status === "synced";
-  const showStopOnHover = status === "syncing" && Boolean(onCancelSync);
+  const showRefreshOnHover = !activity && status === "synced";
+  const showStopOnHover = !activity && status === "syncing" && Boolean(onCancelSync);
   const isClickable = config.actionable || showRefreshOnHover || showStopOnHover;
 
   const badge = (
@@ -135,6 +160,7 @@ export function SyncStatusBadge({
         showRefreshOnHover &&
           isHovered &&
           "bg-blue-50 dark:bg-blue-900/20 border-blue-200 dark:border-blue-800 text-blue-600 dark:text-blue-400",
+        compact && !activity && status === "synced" && "min-w-0 h-11 w-11 p-0 border-0 bg-transparent",
         className
       )}
       onClick={isClickable ? handleClick : undefined}
@@ -150,7 +176,7 @@ export function SyncStatusBadge({
         )}
       >
         <Icon className={cn("w-4 h-4", config.animate && "animate-spin")} />
-        <span>{config.text}</span>
+        <span className={compact && !activity && status === "synced" ? "sr-only" : undefined}>{config.text}</span>
       </div>
 
       {showRefreshOnHover && (
@@ -161,7 +187,7 @@ export function SyncStatusBadge({
           )}
         >
           <RefreshCw className="w-4 h-4" />
-          <span>Refresh (R)</span>
+          {!compact && <span>Refresh (R)</span>}
         </div>
       )}
 

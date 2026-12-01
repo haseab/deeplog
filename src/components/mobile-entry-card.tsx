@@ -1,16 +1,21 @@
 "use client";
 
 import * as React from "react";
+import { MobileEntryComposer } from "./mobile-entry-composer";
+import { MobileEntrySwipe } from "./mobile-entry-swipe";
+import { MobileDrawerContent } from "@/components/ui/mobile-drawer";
+import { useMobileDrawerViewport } from "@/hooks/use-mobile-drawer-viewport";
 import { Play, Square } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
-  DialogContent,
   DialogHeader,
   DialogTitle,
   DialogDescription,
 } from "@/components/ui/dialog";
 import { useDescriptionDrafts } from "@/contexts/description-drafts-context";
+import { humanDuration, parseHumanDuration } from "@/lib/human-duration";
+import { MobileProjectChoices, MobileTagChoices } from "./mobile-entry-pickers";
 import { isRunningTimeEntry } from "@/lib/time-entry-state";
 import {
   formatDateInTimeZone,
@@ -20,7 +25,7 @@ import {
 } from "@/lib/timezone";
 import type { TimeEntry, Project, Tag } from "@/types";
 
-type Field = "description" | "time" | "duration" | "project" | "tags";
+type Field = "entry" | "description" | "time" | "duration" | "project" | "tags";
 type Props = {
   entry: TimeEntry;
   projects: Project[];
@@ -35,7 +40,7 @@ type Props = {
   onDuration: (seconds: number) => void;
   onProject: (name: string) => void;
   onTags: (names: string[]) => void;
-  onStart: () => void;
+  onStart: (minutesAgo?: number) => void;
   onStop: () => void;
   onEditing: (field: Field, open: boolean, instance: string) => void;
   actions: React.ReactNode;
@@ -102,6 +107,9 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
     const text =
       drafts?.getDescription(entry.id, entry.description || "") ?? entry.description ?? "";
     const [field, setField] = React.useState<Field | null>(null);
+    const lastField = React.useRef<Field>("entry");
+    if (field !== null) lastField.current = field;
+    const displayedField = field ?? lastField.current;
     const [description, setDescription] = React.useState("");
     const [start, setStart] = React.useState(""),
       [stop, setStop] = React.useState("");
@@ -112,6 +120,8 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
     const [tagNames, setTagNames] = React.useState<string[]>([]),
       [error, setError] = React.useState("");
     const baseline = React.useRef(text);
+    const initialDuration = React.useRef("");
+    const descriptionInput = React.useRef<HTMLTextAreaElement>(null);
     const title = React.useRef<HTMLHeadingElement>(null),
       trigger = React.useRef<HTMLElement | null>(null);
     const instance = React.useId();
@@ -119,7 +129,7 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
     editingRef.current = onEditing;
     const zone = React.useRef(timeZone);
     const show = (next: Field) => {
-      if (entry.bulkLocked || (descriptionLocked && next === "description")) return;
+      if (entry.bulkLocked || (descriptionLocked && (next === "description" || next === "entry"))) return;
       trigger.current = document.activeElement as HTMLElement;
       baseline.current = text;
       zone.current = timeZone;
@@ -130,13 +140,13 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
       setStopChoice("");
       setProject(entry.project_name || "No Project");
       setTagNames(entry.tags || []);
+      const initialSeconds = isRunningTimeEntry(entry) ? (Date.now() - Date.parse(entry.start)) / 1000 : entry.duration;
       setDuration(
-        durationText(
-          isRunningTimeEntry(entry)
-            ? (Date.now() - Date.parse(entry.start)) / 1000
-            : entry.duration,
+        humanDuration(
+          initialSeconds,
         ),
       );
+      initialDuration.current = humanDuration(initialSeconds);
       setError("");
       setField(next);
     };
@@ -146,42 +156,22 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
       editingRef.current(field, true, instance);
       return () => editingRef.current(field, false, instance);
     }, [field, instance]);
-    const [viewport, setViewport] = React.useState<
-      { maxHeight: number; bottom: number } | undefined
-    >();
-    React.useEffect(() => {
-      const view = window.visualViewport;
-      if (!field || !view) return;
-      const update = () =>
-        setViewport({
-          maxHeight: Math.max(180, view.height - 12),
-          bottom: Math.max(0, window.innerHeight - view.height - view.offsetTop),
-        });
-      update();
-      view.addEventListener("resize", update);
-      view.addEventListener("scroll", update);
-      return () => {
-        view.removeEventListener("resize", update);
-        view.removeEventListener("scroll", update);
-      };
-    }, [field]);
+    const viewport = useMobileDrawerViewport(field !== null, true);
     const save = (event: React.FormEvent) => {
       event.preventDefault();
-      if (entry.bulkLocked || (field === "description" && descriptionLocked)) return;
+      if (entry.bulkLocked || ((field === "description" || field === "entry") && descriptionLocked)) return;
       try {
-        if (field === "description" && description !== baseline.current)
-          onDescription(description, true, baseline.current);
-        if (field === "time") {
+        const changedTimes = start !== localValue(entry.start, zone.current) || stop !== (entry.stop ? localValue(entry.stop, zone.current) : "");
+        if (field === "time" || (field === "entry" && changedTimes)) {
           const a = resolveTime(start, zone.current, entry.start, startChoice);
           const b = stop ? resolveTime(stop, zone.current, entry.stop, stopChoice) : null;
           if (b && Date.parse(b) < Date.parse(a))
             throw Error("End time must be at or after start time.");
           if (a !== entry.start || (b ?? "") !== (entry.stop ?? "")) onTime(a, b);
         }
-        if (field === "duration") {
-          const match = /^(\d+):([0-5]\d):([0-5]\d)$/.exec(duration.trim());
-          if (!match) throw Error("Enter a duration as hours:minutes:seconds, such as 1:30:00.");
-          const seconds = Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]);
+        if (field === "duration" || (field === "entry" && !changedTimes)) {
+          const seconds = parseHumanDuration(duration);
+          if (seconds === null) throw Error("Enter a duration such as 30m, 1h 15m or 1:30:00. Bare numbers are minutes.");
           if (
             !Number.isSafeInteger(seconds) ||
             !Number.isFinite(
@@ -193,11 +183,13 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
             )
           )
             throw Error("Enter a valid duration.");
-          onDuration(seconds);
+          if (field === "duration" || duration !== initialDuration.current) onDuration(seconds);
         }
-        if (field === "project" && project !== (entry.project_name || "No Project"))
+        if ((field === "description" || field === "entry" || field === "time") && description !== baseline.current)
+          onDescription(description, true, baseline.current);
+        if ((field === "project" || field === "entry" || field === "time") && project !== (entry.project_name || "No Project"))
           onProject(project);
-        if (field === "tags") onTags(tagNames);
+        if ((field === "tags" || field === "entry" || field === "time") && JSON.stringify(tagNames) !== JSON.stringify(entry.tags || [])) onTags(tagNames);
         setField(null);
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : "Could not save changes.");
@@ -252,250 +244,128 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
     };
     const running = isRunningTimeEntry(entry);
     const fieldTitle =
-      field === "description"
+      displayedField === "entry" ? "Edit entry" : displayedField === "description"
         ? "Edit description"
-        : field === "duration"
+        : displayedField === "duration"
           ? "Edit duration"
-          : field === "project"
+          : displayedField === "project"
             ? "Choose project"
-            : field === "tags"
+            : displayedField === "tags"
               ? "Choose tags"
               : "Edit times";
+    const compactEditor = displayedField === "entry" || displayedField === "description";
+    const detailFields = <>
+              {displayedField === "time" && (
+                <>
+                  {!descriptionLocked && <Button type="button" variant="ghost" className="h-9 px-0 text-sm" onClick={() => setField("entry")}>Entry details</Button>}
+                  {timeField("Start", start, setStart, startChoice, setStartChoice)}
+                  {timeField("End", stop, setStop, stopChoice, setStopChoice)}
+                </>
+              )}
+              {(displayedField === "duration" || displayedField === "entry") && (
+                <label className="block space-y-2 text-sm font-medium">
+                  <span>Duration · e.g. 30m or 1h 15m</span>
+                  <input
+                    name="duration"
+                    aria-label="Duration"
+                    value={duration}
+                    onChange={(e) => setDuration(e.target.value)}
+                    placeholder="30m"
+                    onFocus={e => e.currentTarget.select()}
+                    className="h-14 w-full rounded-xl border bg-background px-3 font-mono text-xl"
+                  />
+                  <span className="block text-xs font-normal text-muted-foreground">Bare numbers are minutes. {running ? "Keeps this timer running and adjusts its start." : "Keeps the start and adjusts the end."}</span>
+                </label>
+              )}
+              {displayedField === "entry" && <Button type="button" variant="ghost" className="h-9 px-0 text-sm" onClick={() => setField("time")}>Edit times</Button>}
+              {displayedField === "entry" && !running && !descriptionLocked && <div role="group" aria-label="Continue activity" className="flex gap-2">{[0,1,5].map(minutes => <Button key={minutes} type="button" variant="outline" size="sm" className="flex-1" disabled={!!entry.bulkLocked} onClick={() => { setField(null); onStart(minutes); }}><Play className="size-3 fill-current" />{minutes ? `−${minutes} min` : "Start now"}</Button>)}</div>}
+              {displayedField === "entry" && <details><summary className="cursor-pointer py-2 text-sm text-muted-foreground">More actions</summary><div className="flex flex-wrap gap-2 py-2"><Button type="button" variant="outline" className="h-11" onClick={() => { setField(null); onSelect(); }}>Select entry</Button><Button type="button" variant="outline" className="h-11 gap-2" disabled={!!entry.bulkLocked || (descriptionLocked && !running)} onClick={() => { setField(null); if (running) onStop(); else onStart(); }}>{running ? <Square className="h-4 w-4" /> : <Play className="h-4 w-4" />}{running ? "Stop this timer" : "Continue this activity"}</Button>{actions}</div></details>}
+              {displayedField === "project" && <MobileProjectChoices projects={projects} value={project} onChange={name => { if (name !== (entry.project_name || "No Project")) onProject(name); setField(null); }} />}
+              {displayedField === "tags" && <details open={displayedField === "tags" ? true : undefined} className="rounded-xl border p-3"><summary className="min-h-11 cursor-pointer text-sm font-medium">Tags · {tagNames.length} selected</summary><MobileTagChoices names={[...tags.map(t => t.name), ...(entry.tags || [])]} value={tagNames} onChange={setTagNames} /></details>}
+    </>;
     return (
       <>
-        <div className="flex gap-1 py-2" data-testid="mobile-entry-card">
-          <button
-            type="button"
-            className="flex h-11 w-8 shrink-0 items-center justify-center rounded-lg"
-            data-entry-selection
-            aria-label={selected ? "Deselect entry" : "Select entry"}
-            aria-pressed={selected}
-            onClick={onSelect}
-          >
-            {selectionMode ? (
-              <span
-                className={`grid h-5 w-5 place-items-center rounded border ${selected ? "bg-primary text-primary-foreground" : "border-muted-foreground"}`}
-              >
-                {selected ? "✓" : ""}
-              </span>
-            ) : (
-              <span
-                className="h-3 w-3 rounded-full"
-                style={{ backgroundColor: entry.project_color || "#6b7280" }}
-              />
-            )}
+        <MobileEntrySwipe disabled={selectionMode || descriptionLocked || !!entry.bulkLocked || running} onStart={onStart}>
+        <div className="flex items-center gap-2" data-testid="mobile-entry-card">
+          {selectionMode && <button type="button" className="grid h-11 w-9 shrink-0 place-items-center rounded-lg" data-entry-selection aria-label={selected ? "Deselect entry" : "Select entry"} aria-pressed={selected} onClick={onSelect}><span className={`grid h-5 w-5 place-items-center rounded border ${selected ? "bg-primary text-primary-foreground" : "border-muted-foreground"}`}>{selected ? "✓" : ""}</span></button>}
+          <button type="button" aria-label="Edit entry" onClick={() => show(descriptionLocked ? "time" : "entry")} className="flex min-h-14 min-w-0 flex-1 items-center gap-2.5 rounded-lg py-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+            {!selectionMode && <span aria-hidden className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: entry.project_color || "#6b7280" }} />}
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-sm font-semibold" style={{ color: entry.project_color || undefined }}>{entry.project_name || "No Project"}</span>
+              <span className="mt-0.5 line-clamp-2 whitespace-normal break-words text-sm leading-5">{text || "No description"}</span>
+            </span>
+            <span className="shrink-0 self-center text-right">
+              <span className="block font-mono text-sm tabular-nums"><EntryDuration entry={entry} /></span>
+              <span className="mt-0.5 block text-[11px] text-muted-foreground">{formatTimeInTimeZone(entry.start, timeZone, { compact: true })}{entry.stop ? ` – ${formatTimeInTimeZone(entry.stop, timeZone, { compact: true })}` : " · Running"}</span>
+            </span>
           </button>
-          <div className="min-w-0 flex-1">
-            <div className="flex items-start gap-2">
-              <div className="min-w-0 flex-1">
-                <button
-                  type="button"
-                  onClick={() => show("project")}
-                  className="min-h-11 max-w-full truncate text-left text-base font-semibold"
-                  style={{ color: entry.project_color || undefined }}
-                >
-                  {entry.project_name || "No Project"}
-                </button>
-                <button
-                  type="button"
-                  disabled={descriptionLocked}
-                  onClick={() => show("description")}
-                  aria-label="Edit description"
-                  className="block min-h-11 w-full whitespace-pre-wrap break-words py-1 text-left text-base leading-relaxed disabled:opacity-60"
-                >
-                  <span className="line-clamp-3">{text || "No description"}</span>
-                </button>
-              </div>
-              <div className="flex w-[7rem] shrink-0 flex-col items-end">
-                <button
-                  type="button"
-                  onClick={() => show("duration")}
-                  aria-label="Edit duration"
-                  className="min-h-11 font-mono text-lg tabular-nums"
-                >
-                  <EntryDuration entry={entry} />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => show("time")}
-                  aria-label="Edit times"
-                  className="min-h-11 text-right text-xs tabular-nums text-muted-foreground"
-                >
-                  {formatTimeInTimeZone(entry.start, timeZone, { compact: true })}
-                  <br />
-                  {entry.stop
-                    ? formatTimeInTimeZone(entry.stop, timeZone, { compact: true })
-                    : "Running"}
-                </button>
-              </div>
-            </div>
-            <div className="mt-1 flex min-h-11 items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={() => show("tags")}
-                className="min-h-11 min-w-0 truncate text-left text-xs text-muted-foreground"
-              >
-                {entry.tags?.length ? entry.tags.join(" · ") : "Add tags"}
-              </button>
-              <div className="flex shrink-0 items-center gap-1">
-                {status}
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  disabled={!!entry.bulkLocked || (descriptionLocked && !running)}
-                  className="h-11 w-11 rounded-full"
-                  aria-label={running ? "Stop this timer" : "Continue this activity"}
-                  onClick={running ? onStop : onStart}
-                >
-                  {running ? (
-                    <Square className="h-4 w-4 fill-current" />
-                  ) : (
-                    <Play className="h-4 w-4" />
-                  )}
-                </Button>
-                {actions}
-              </div>
-            </div>
-          </div>
+          {status}
         </div>
+        </MobileEntrySwipe>
         <Dialog
           open={field !== null}
           onOpenChange={(open) => {
             if (!open) setField(null);
           }}
         >
-          <DialogContent
+          <MobileDrawerContent open={field !== null} onDismiss={() => setField(null)}
             aria-modal="true"
+            data-keyboard-composer={compactEditor || undefined}
             data-mobile-entry-drawer
             style={viewport}
             onOpenAutoFocus={(e) => {
               e.preventDefault();
-              title.current?.focus();
+              if (compactEditor) {
+                const input = descriptionInput.current;
+                input?.focus({ preventScroll: true });
+                input?.setSelectionRange(input.value.length, input.value.length);
+              }
+              else title.current?.focus();
             }}
             onCloseAutoFocus={(e) => {
               e.preventDefault();
               trigger.current?.focus();
             }}
-            className="data-[state=open]:animate-none data-[state=closed]:animate-none left-0 top-auto bottom-0 w-full max-w-none translate-x-0 translate-y-0 rounded-t-3xl border-x-0 border-b-0 p-0 max-h-[92dvh] overflow-y-auto [&>button]:right-3 [&>button]:top-3 [&>button]:grid [&>button]:h-11 [&>button]:w-11 [&>button]:place-items-center"
+            className="left-0 top-auto bottom-0 w-full max-w-none translate-x-0 translate-y-0 rounded-none border-0 p-0 max-h-none flex min-h-0 flex-col gap-0 overflow-hidden [&>[data-mobile-drawer-handle]]:h-6 [&>button[aria-label=Close]]:top-6 [&>button[aria-label=Close]]:h-9 [&>button[aria-label=Close]]:w-9"
           >
-            <div
-              className="mx-auto mt-3 h-1 w-10 rounded-full bg-muted-foreground/30"
-              aria-hidden="true"
-            />
-            <DialogHeader className="px-5 pt-1 text-left">
-              <DialogTitle ref={title} tabIndex={-1} className="outline-none">
-                {fieldTitle}
-              </DialogTitle>
-              <DialogDescription>
-                {field === "description"
-                  ? "Save when you’re finished. Cancel leaves the entry unchanged."
-                  : field === "time"
-                    ? `Times shown in ${zone.current}. Leave End empty for a running timer.`
-                    : field === "duration"
-                      ? running
-                        ? "Adjusts the start time while this timer keeps running."
-                        : "Keeps the start time and adjusts the end time."
-                      : "Choose the details for this entry."}
-              </DialogDescription>
+            <DialogHeader className="shrink-0 px-3 py-1 pr-12 text-left">
+              <div className="flex min-h-8 items-center justify-between gap-2">
+                <DialogTitle ref={title} tabIndex={-1} className="text-base outline-none">{fieldTitle}</DialogTitle>
+              </div>
+              <DialogDescription className="sr-only">Edit this entry, then save or cancel. Times shown in {zone.current}.</DialogDescription>
             </DialogHeader>
             <form
               onSubmit={save}
-              className="space-y-4 px-5 pb-[max(1.25rem,env(safe-area-inset-bottom))]"
+              className="flex min-h-0 flex-1 flex-col overflow-hidden"
+              data-mobile-entry-form
             >
-              {field === "description" && (
-                <textarea
-                  name="description"
-                  aria-label="Activity description"
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  rows={8}
-                  className="block min-h-48 w-full resize-y rounded-xl border bg-background p-3 text-base leading-relaxed"
-                />
-              )}
-              {field === "time" && (
-                <>
-                  {timeField("Start", start, setStart, startChoice, setStartChoice)}
-                  {timeField("End", stop, setStop, stopChoice, setStopChoice)}
-                </>
-              )}
-              {field === "duration" && (
-                <label className="block space-y-2 text-sm font-medium">
-                  <span>Hours:minutes:seconds</span>
-                  <input
-                    name="duration"
-                    aria-label="Duration"
-                    value={duration}
-                    onChange={(e) => setDuration(e.target.value)}
-                    placeholder="1:30:00"
-                    className="h-14 w-full rounded-xl border bg-background px-3 font-mono text-xl"
-                  />
-                </label>
-              )}
-              {field === "project" && (
-                <select
-                  name="project"
-                  aria-label="Project"
-                  value={project}
-                  onChange={(e) => setProject(e.target.value)}
-                  className="h-14 w-full rounded-xl border bg-background px-3 text-base"
-                >
-                  <option>No Project</option>
-                  {entry.project_name &&
-                    entry.project_name !== "No Project" &&
-                    !projects.some((p) => p.name === entry.project_name) && (
-                      <option>{entry.project_name}</option>
-                    )}
-                  {projects.map((p) => (
-                    <option key={p.id}>{p.name}</option>
-                  ))}
-                </select>
-              )}
-              {field === "tags" && (
-                <div className="max-h-64 overflow-y-auto">
-                  {[...new Set([...tags.map((t) => t.name), ...(entry.tags || [])])].map((name) => (
-                    <label key={name} className="flex min-h-12 items-center gap-3">
-                      <input
-                        type="checkbox"
-                        name="tags"
-                        value={name}
-                        checked={tagNames.includes(name)}
-                        onChange={(e) =>
-                          setTagNames((v) =>
-                            e.target.checked ? [...v, name] : v.filter((n) => n !== name),
-                          )
-                        }
-                        className="h-5 w-5"
-                      />
-                      {name}
-                    </label>
-                  ))}
-                </div>
-              )}
+              <div className={compactEditor ? "flex min-h-0 flex-1 flex-col px-3 pb-2" : "min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 pb-4"} data-mobile-entry-fields>
+                {compactEditor ? <MobileEntryComposer inputRef={descriptionInput} description={description} onDescription={setDescription} project={project} onProject={setProject} tagNames={tagNames} onTags={setTagNames} projects={projects} tags={tags} entry={entry}>{detailFields}</MobileEntryComposer> : detailFields}
               {error && (
                 <p role="alert" className="text-sm text-destructive">
                   {error}
                 </p>
               )}
-              <div className="sticky bottom-0 grid grid-cols-2 gap-3 bg-background pt-3">
+              </div>
+              {displayedField !== "project" && <div className="grid shrink-0 grid-cols-2 gap-2 border-t bg-background px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]" data-mobile-entry-footer style={{ paddingBottom: "var(--mobile-editor-footer-padding, 8px)" }}>
                 <Button
                   type="button"
                   variant="outline"
-                  className="h-12 rounded-xl"
+                  className="h-9 rounded-lg"
                   onClick={() => setField(null)}
                 >
                   Cancel
                 </Button>
                 <Button
                   type="submit"
-                  disabled={!!entry.bulkLocked || (field === "description" && descriptionLocked)}
-                  className="h-12 rounded-xl"
+                  disabled={!!entry.bulkLocked || (displayedField === "description" && descriptionLocked)}
+                  className="h-9 rounded-lg"
                 >
                   Save changes
                 </Button>
-              </div>
+              </div>}
             </form>
-          </DialogContent>
+          </MobileDrawerContent>
         </Dialog>
       </>
     );

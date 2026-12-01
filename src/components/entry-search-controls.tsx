@@ -114,7 +114,7 @@ export function EntrySearchControls({ initial, projects, tags, busy, encrypted, 
           </PopoverContent>
         </Popover>
       </div>;
-  const submitButton = <Button type="submit" aria-label={busy ? "Searching" : "Search"} className={cn("h-10 shrink-0 gap-2 rounded-lg shadow-none", compact ? "px-2 sm:px-3" : "px-4 sm:px-5")} disabled={busy || !draft.from || !draft.to || draft.from > draft.to || !rulesValid || !textValid}>{busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}<span className={compact ? "hidden sm:inline" : undefined}>{busy ? "Searching" : "Search"}</span>{compact && !busy && <ArrowRight className="h-4 w-4 sm:hidden" />}</Button>;
+  const submitButton = <Button type="submit" aria-label={busy ? "Searching" : "Search"} className={cn("h-11 shrink-0 gap-2 rounded-lg shadow-none", compact ? "px-2 sm:px-3" : "px-4 sm:px-5")} disabled={busy || !draft.from || !draft.to || draft.from > draft.to || !rulesValid || !textValid}>{busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}<span className={compact ? "hidden sm:inline" : undefined}>{busy ? "Searching" : "Search"}</span>{compact && !busy && <ArrowRight className="h-4 w-4 sm:hidden" />}</Button>;
   const details = <><EntrySearchRules search={draft} onChange={setDraft} encrypted={encrypted} />{selectedFilters.length > 0 && <div className="flex flex-wrap gap-1.5">{selectedFilters.map(filter => <Button key={`${filter.key}-${filter.id}`} type="button" variant="ghost" size="sm" className="h-7 gap-1 text-xs" onClick={() => setDraft(current => ({ ...current, [filter.key]: current[filter.key].filter(id => id !== filter.id) }))}>{filter.name}<X className="h-3 w-3" /></Button>)}</div>}{encrypted && <p className="text-xs text-muted-foreground">Encrypted descriptions cannot be searched. Use dates, projects, or tags.</p>}</>;
   return <form data-entry-search-controls data-compact={compact || undefined} className={cn("w-full", compact ? "flex h-9 min-w-0 items-center gap-2 [&_input]:h-8 [&_button]:h-8 [&_[data-filter-label]]:hidden xl:[&_[data-filter-label]]:inline max-lg:[&_[data-matching-label]]:hidden max-lg:[&_[aria-label^=Filter]_svg:last-child]:hidden [&_[aria-label^=Filter]]:px-2 xl:[&_[aria-label^=Filter]]:px-3" : "space-y-3")} onKeyDown={event => {
     if (event.altKey && !event.metaKey && !event.ctrlKey) {
@@ -137,13 +137,13 @@ export function EntrySearchControls({ initial, projects, tags, busy, encrypted, 
     </> : <>
     <div className="max-w-full pb-1">
       <div className="flex min-w-0 flex-col items-start gap-3 lg:flex-row lg:items-center">
-        {dateControl}
+        {!hideDate && dateControl}
         <div role="search" aria-label="Entry search" className="flex w-full min-w-0 max-w-[40rem] flex-wrap items-center gap-0.5 rounded-xl border border-border/60 bg-muted/20 p-1 focus-within:border-border focus-within:ring-2 focus-within:ring-ring/10 sm:flex-nowrap">
           <div className="min-w-0 basis-full sm:flex-1 sm:basis-0">{searchField}</div><span className="mx-1 hidden h-5 w-px shrink-0 bg-border/60 sm:block" />{filters}<div className="ml-auto shrink-0">{submitButton}</div>
         </div>
       </div>
     </div>
-    <EntrySearchRules search={draft} onChange={setDraft} encrypted={encrypted} />
+    <details className="rounded-lg border border-border/50 px-3"><summary className="flex min-h-11 cursor-pointer items-center gap-2 text-sm text-muted-foreground">Advanced rules{draft.conditions?.length ? ` · ${draft.conditions.length}` : ""}</summary><div className="pb-3"><EntrySearchRules search={draft} onChange={setDraft} encrypted={encrypted} /></div></details>
     {selectedFilters.length > 0 && <div className="flex flex-wrap items-center gap-1.5">
       {selectedFilters.map(filter => <button key={`${filter.key}-${filter.id}`} type="button" aria-label={`Remove ${filter.name} ${filter.key === "projects" ? "project" : "tag"} filter`} onClick={() => setDraft(current => ({ ...current, [filter.key]: current[filter.key].filter(id => id !== filter.id) }))} className="inline-flex max-w-60 items-center gap-1.5 rounded-md bg-accent/60 px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground">{filter.key === "projects" ? <Folder className="h-3 w-3 shrink-0" /> : <TagIcon className="h-3 w-3 shrink-0" />}<span className="truncate">{filter.name}</span><X className="h-3 w-3 shrink-0" /></button>)}
       <Button type="button" variant="ghost" className="h-6 px-2 text-xs font-normal text-muted-foreground" onClick={() => setDraft(current => ({ ...current, projects: [], tags: [] }))}>Clear filters</Button>

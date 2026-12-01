@@ -1,17 +1,23 @@
 "use client";
 import * as React from "react";
+import { deepLogFrontendHost } from "@/lib/frontend-runtime";
+import { useMobileInputScroll } from "@/hooks/use-mobile-input-scroll";
+import { MobileDrawerContent } from "@/components/ui/mobile-drawer";
+import { useMobileDrawerViewport } from "@/hooks/use-mobile-drawer-viewport";
 import { createPortal } from "react-dom";
-import { Play, Square, Plus, Clock3, ChevronRight, Timer, Check } from "lucide-react";
+import { Play, Square, Plus, Clock3, Check, Folder, Tags } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
-  DialogContent,
   DialogHeader,
   DialogTitle,
   DialogDescription,
 } from "@/components/ui/dialog";
 import type { TimeEntry, Project, Tag } from "@/types";
-import { isRunningTimeEntry } from "@/lib/time-entry-state";
+import { parseHumanDuration } from "@/lib/human-duration";
+import { MobileProjectChoices, MobileTagChoices } from "./mobile-entry-pickers";
+import { mobileTimerSuggestions } from "@/lib/mobile-timer-suggestions";
+import type { RecentTimerEntry } from "@/lib/recent-timers-cache";
 export type MobileTimerInput = {
   description: string;
   projectId: number | null;
@@ -27,9 +33,13 @@ type Props = {
   persistDraft: boolean;
   locked: boolean;
   unavailable: boolean;
+  searchOpen?: boolean;
+  checking?: boolean;
+  onRetryCurrent?: () => void;
   onStart: (input: MobileTimerInput, onSaved?: () => void) => boolean;
   onStop: (entry: TimeEntry) => Promise<boolean>;
   onToday: () => void;
+  onEditCurrent?: () => void;
 };
 function elapsed(start: string, now: number) {
   const seconds = Math.max(0, Math.floor((now - Date.parse(start)) / 1000));
@@ -44,7 +54,7 @@ function RunningClock({ start, compact = false }: { start: string; compact?: boo
     return () => clearInterval(timer);
   }, []);
   return (
-    <span className={compact ? "font-mono text-xl font-medium tabular-nums" : "font-mono text-4xl font-medium tracking-tight tabular-nums"}>
+    <span className={compact ? "font-mono text-sm font-medium tabular-nums" : "font-mono text-4xl font-medium tracking-tight tabular-nums"}>
       {elapsed(start, now)}
     </span>
   );
@@ -58,9 +68,11 @@ export function MobileTimeTracker({
   persistDraft,
   locked,
   unavailable,
+  checking = false,
+  onRetryCurrent,
   onStart,
   onStop,
-  onToday,
+  onEditCurrent,
 }: Props) {
   const [open, setOpen] = React.useState(false),
     [manual, setManual] = React.useState(false),
@@ -68,7 +80,8 @@ export function MobileTimeTracker({
   const [description, setDescription] = React.useState(""),
     [projectId, setProjectId] = React.useState<number | null>(null),
     [tagIds, setTagIds] = React.useState<number[]>([]),
-    [minutes, setMinutes] = React.useState("30");
+    [minutes, setMinutes] = React.useState("30m");
+  const [error, setError] = React.useState("");
   const key = account ? "deeplog.mobile-draft.v1:" + account : null;
   const mounted = React.useRef(true);
   const latestDraft = React.useRef({ key, description, projectId, tagIds, open });
@@ -86,7 +99,30 @@ export function MobileTimeTracker({
     },
     [],
   );
-  const titleRef = React.useRef<HTMLHeadingElement>(null);
+  const descriptionRef = React.useRef<HTMLTextAreaElement>(null);
+  useMobileInputScroll(descriptionRef, description);
+  const [caret, setCaret] = React.useState(0);
+  const [picker, setPicker] = React.useState<"project" | "tags" | null>(null);
+  const [highlighted, setHighlighted] = React.useState(0);
+  React.useEffect(() => { if (open) { setPicker(null); setCaret(descriptionRef.current?.selectionStart ?? 0); setHighlighted(0); } }, [open]);
+  const { completion, suggestions } = React.useMemo(
+    () => open && !locked ? mobileTimerSuggestions(description, caret, entries) : { completion: null, suggestions: [] },
+    [description, caret, entries, open, locked],
+  );
+  const selectSuggestion = (suggestion: RecentTimerEntry) => {
+    if (!completion) return;
+    const sectionOnly = completion.section !== "activity";
+    const next = sectionOnly
+      ? description.slice(0, completion.from) + suggestion.description + description.slice(completion.to)
+      : suggestion.description;
+    const position = sectionOnly ? completion.from + suggestion.description.length : next.length;
+    setDescription(next); setCaret(position); setHighlighted(0);
+    if (!sectionOnly) { setProjectId(suggestion.projectId); setTagIds(suggestion.tagIds); }
+    else if (completion.section === "context" && projects.some(project => project.id === suggestion.projectId)) setProjectId(suggestion.projectId);
+    // Keep the keyboard and caret in the composer when selecting a touch suggestion.
+    descriptionRef.current?.focus({ preventScroll: true });
+    requestAnimationFrame(() => descriptionRef.current?.setSelectionRange(position, position));
+  };
   const loadedKey = React.useRef<string | null>(null),
     skipSave = React.useRef(true),
     stopping = React.useRef(false),
@@ -125,38 +161,7 @@ export function MobileTimeTracker({
       }
     }
   }, [key, persistDraft, description, projectId, tagIds, minutes]);
-  const recent = React.useMemo(() => {
-    const seen = new Set<string>();
-    return entries
-      .filter((entry) => {
-        if (isRunningTimeEntry(entry) || entry.bulkLocked || !entry.description.trim())
-          return false;
-        const key = JSON.stringify([entry.description, entry.project_id, entry.tag_ids]);
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      })
-      .slice(0, 5);
-  }, [entries]);
-  const [viewport, setViewport] = React.useState<{ maxHeight: number; bottom: number } | null>(
-    null,
-  );
-  React.useEffect(() => {
-    if (!open || !window.visualViewport) return;
-    const view = window.visualViewport;
-    const update = () =>
-      setViewport({
-        maxHeight: Math.max(180, view.height - 16),
-        bottom: Math.max(0, window.innerHeight - view.height - view.offsetTop),
-      });
-    update();
-    view.addEventListener("resize", update);
-    view.addEventListener("scroll", update);
-    return () => {
-      view.removeEventListener("resize", update);
-      view.removeEventListener("scroll", update);
-    };
-  }, [open]);
+  const viewport = useMobileDrawerViewport(open);
   const start = (input: MobileTimerInput, clearDraft = false) => {
     if (launching.current || locked || !account) return;
     launching.current = true;
@@ -206,152 +211,60 @@ export function MobileTimeTracker({
   };
   return (
     <section className="md:hidden" aria-label="Mobile time tracking">
-      <div className={current ? "hidden" : "rounded-2xl border border-border/70 bg-gradient-to-br from-primary/[0.07] via-card to-card p-5 shadow-sm"}>
-        <div className="mb-3 flex items-center justify-between">
-          <span className="flex items-center gap-2 text-xs font-medium uppercase tracking-widest text-muted-foreground">
-            {current ? (
-              <>
-                <span className="h-2 w-2 rounded-full bg-emerald-500" />
-                Tracking now
-              </>
-            ) : (
-              <>
-                <Timer className="h-4 w-4" />
-                Make time count
-              </>
-            )}
-          </span>
-          <Button variant="ghost" className="h-11 px-3 text-sm" onClick={onToday}>
-            Today <ChevronRight className="ml-1 h-4 w-4" />
-          </Button>
-        </div>
-        {current ? (
-          <>
-            <RunningClock start={current.start} />
-            <p className="mt-3 line-clamp-3 break-words text-base font-medium leading-relaxed">
-              {current.description || "Untitled activity"}
-            </p>
-            <div className="mt-2 flex items-center gap-2 text-sm text-muted-foreground">
-              <span
-                className="h-2 w-2 rounded-full"
-                style={{ backgroundColor: current.project_color }}
-              />
-              <span className="min-w-0 truncate">{current.project_name || "No Project"}</span>
-            </div>
-          </>
-        ) : (
-          <>
-            <h2 className="text-2xl font-semibold tracking-tight">What are you working on?</h2>
-            <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
-              Start something new, or pick up where you left off.
-            </p>
-          </>
-        )}
-        {unavailable && (
-          <p role="status" className="mt-3 text-xs text-amber-600 dark:text-amber-400">
-            Couldn’t check the current timer. Your saved entries are still here.
-          </p>
-        )}
-        {!account && (
-          <p role="status" className="mt-3 text-sm text-muted-foreground">
-            Loading your workspace…
-          </p>
-        )}
-        {locked && (
-          <p className="mt-3 text-sm text-muted-foreground">
-            Unlock encrypted descriptions to start a timer.
-          </p>
-        )}
-      </div>
-      {!locked && recent.length > 0 && (
-        <div className="mt-5">
-          <h3 className="mb-2 px-1 text-xs font-medium uppercase tracking-widest text-muted-foreground">
-            Pick up again
-          </h3>
-          <div className="space-y-2">
-            {recent.slice(0, 3).map((entry) => (
-              <button
-                key={entry.id}
-                type="button"
-                disabled={locked || !account || busy}
-                onClick={() =>
-                  start({
-                    description: entry.description,
-                    projectId: entry.project_id,
-                    tagIds: entry.tag_ids ?? [],
-                    minutes: null,
-                  })
-                }
-                className="flex min-h-16 w-full items-center gap-3 rounded-2xl border border-border/40 bg-muted/40 px-4 py-4 text-left transition-colors active:bg-accent disabled:opacity-50"
-              >
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm font-medium">{entry.description}</span>
-                  <span className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
-                    <span
-                      className="h-1.5 w-1.5 rounded-full"
-                      style={{ backgroundColor: entry.project_color }}
-                    />
-                    {entry.project_name || "No Project"}
-                  </span>
-                </span>
-                <Play className="h-4 w-4 shrink-0 text-primary" />
-                <span className="sr-only">Continue {entry.description}</span>
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
       {typeof document !== "undefined" &&
         createPortal(
           <div
-            className="fixed inset-x-0 bottom-0 z-30 rounded-t-3xl border-t border-border/70 bg-background/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-6px_24px_rgba(0,0,0,0.06)] backdrop-blur-xl"
+            className="fixed inset-x-2 bottom-[max(0.5rem,env(safe-area-inset-bottom))] z-30 mx-auto max-w-2xl rounded-2xl border border-border/70 bg-background/90 px-3 py-2 shadow-lg backdrop-blur-xl"
             data-testid="mobile-timer-dock"
           >
-            {current && <div className="mx-auto mb-3 flex max-w-2xl items-center gap-3 px-1">
-              <div className="min-w-0 flex-1"><p className="truncate text-base font-semibold" style={{color: current.project_color}}>{current.project_name || "No Project"}</p><p className="truncate text-sm">{current.description || "Untitled activity"}</p></div>
-              <div className="shrink-0 text-right"><span className="block text-[10px] uppercase tracking-widest text-muted-foreground">Tracking now</span><RunningClock start={current.start} compact/></div>
-            </div>}
-            <div className="mx-auto flex max-w-2xl gap-3">
+            <div className="mx-auto flex max-w-2xl items-center gap-2">
+              {current && <button type="button" aria-label="Edit running timer" onClick={onEditCurrent} className="min-h-11 min-w-0 flex-1 pr-1 text-left"><p className="truncate text-sm font-medium">{current.description || "Untitled activity"}</p><div className="flex items-center gap-2 text-xs text-muted-foreground"><span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" /><RunningClock start={current.start} compact /></div></button>}
               {current ? (
                 <>
                   <Button
-                    disabled={busy}
-                    onClick={() => void stop()}
-                    className="h-14 flex-1 gap-2 rounded-xl bg-foreground text-background hover:bg-foreground/90"
-                  >
-                    <Square className="h-4 w-4 fill-current" />
-                    {busy ? "Stopping…" : "Stop timer"}
-                  </Button>
-                  <Button
                     disabled={locked || !account || busy}
-                    variant="outline"
-                    className="h-14 gap-2 rounded-xl px-5"
+                    variant="ghost"
+                    size="sm"
+                    className="h-8 shrink-0 gap-1 rounded-lg px-2"
                     onClick={() => {
                       setManual(false);
                       setOpen(true);
                     }}
                   >
-                    <Plus className="h-5 w-5" />
+                    <Plus className="size-3.5" />
                     New
+                  </Button>
+                  <Button
+                    disabled={busy}
+                    onClick={() => void stop()}
+                    size="icon"
+                    aria-label={busy ? "Stopping timer" : "Stop timer"}
+                    title="Stop timer"
+                    className="size-8 shrink-0 rounded-lg bg-foreground p-0 text-background hover:bg-foreground/90"
+                  >
+                    <Square className="size-3 fill-current" />
                   </Button>
                 </>
               ) : (
                 <>
+                  <span className="min-w-0 flex-1 truncate text-sm text-muted-foreground">{checking ? "Checking timer…" : "No timer running"}</span>
                   <Button
-                    disabled={locked || !account || busy}
-                    className="h-14 flex-1 gap-2 rounded-xl text-base"
+                    aria-label={checking ? unavailable ? "Retry timer check" : "Checking timer…" : "Start timer"}
+                    disabled={locked || !account || busy || (checking && !unavailable)}
+                    className="h-8 gap-1 rounded-lg px-2 text-xs"
                     onClick={() => {
+                      if (checking) { onRetryCurrent?.(); return; }
                       setManual(false);
                       setOpen(true);
                     }}
                   >
                     <Play className="h-5 w-5 fill-current" />
-                    Start timer
+                    {checking ? unavailable ? "Retry" : "…" : "New"}
                   </Button>
                   <Button
                     disabled={locked || !account || busy}
                     variant="outline"
-                    className="h-14 gap-2 rounded-xl px-4"
+                    className="size-8 rounded-lg p-0"
                     aria-label="Add past time"
                     onClick={() => {
                       setManual(true);
@@ -359,160 +272,93 @@ export function MobileTimeTracker({
                     }}
                   >
                     <Clock3 className="h-5 w-5" />
-                    <span>Add time</span>
+
                   </Button>
                 </>
               )}
             </div>
           </div>,
-          document.body,
+          deepLogFrontendHost().getPortalContainer?.() ?? document.body,
         )}
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent
+        <MobileDrawerContent data-keyboard-composer open={open} onDismiss={() => setOpen(false)}
             aria-modal="true"
-          style={viewport ?? undefined}
-          className="mobile-tracker-sheet data-[state=open]:animate-none data-[state=closed]:animate-none [&>button]:grid [&>button]:h-11 [&>button]:w-11 [&>button]:place-items-center [&>button]:rounded-full [&>button]:right-2 [&>button]:top-2 left-0 top-auto bottom-0 w-full max-w-none translate-x-0 translate-y-0 rounded-t-3xl border-x-0 border-b-0 p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] max-h-[90dvh] overflow-y-auto"
+          style={viewport ? { height: Math.min(Number(viewport.height), manual ? 420 : 360), maxHeight: viewport.maxHeight, bottom: viewport.bottom } : { height: manual ? 420 : 360 }}
+          className="mobile-tracker-sheet max-h-[90dvh] overflow-hidden px-3 pt-0 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
           onOpenAutoFocus={(event) => {
             event.preventDefault();
-            titleRef.current?.focus();
+            descriptionRef.current?.focus({ preventScroll: true });
           }}
         >
-          <DialogHeader className="text-left">
-            <DialogTitle ref={titleRef} tabIndex={-1} className="outline-none">
-              {manual ? "Add past time" : "Start a timer"}
-            </DialogTitle>
-            <DialogDescription>
-              {current && !manual
-                ? "Starting a new timer stops the current one."
-                : manual
-                  ? "Log time you’ve already spent. Your running timer stays on."
-                  : "Give this moment a little context."}
-            </DialogDescription>
+          <DialogHeader className="shrink-0 pb-2 pr-11 text-left">
+            <DialogTitle className="text-base">{manual ? "Add past time" : "New timer"}</DialogTitle>
+            <DialogDescription className="sr-only">{current && !manual ? "Starting a new timer stops the current one." : "Describe your activity or choose a suggestion."}</DialogDescription>
           </DialogHeader>
-          <div
-            className="grid grid-cols-2 gap-1 rounded-xl bg-muted p-1"
-            role="group"
-            aria-label="Entry type"
-          >
-            <Button
-              type="button"
-              variant={!manual ? "secondary" : "ghost"}
-              className="h-11 rounded-lg"
-              aria-pressed={!manual}
-              onClick={() => setManual(false)}
-            >
-              Timer
-            </Button>
-            <Button
-              type="button"
-              variant={manual ? "secondary" : "ghost"}
-              className="h-11 rounded-lg"
-              aria-pressed={manual}
-              onClick={() => setManual(true)}
-            >
-              Past time
-            </Button>
-          </div>
           <form
             onSubmit={(event) => {
               event.preventDefault();
-              if (
-                manual &&
-                (!Number.isFinite(Number(minutes)) ||
-                  Number(minutes) <= 0 ||
-                  Number(minutes) > 10080)
-              )
+              const seconds = parseHumanDuration(minutes);
+              if (!manual && checking) { setError("Wait for the current timer check before starting a new timer."); return; }
+              if (manual && (seconds === null || seconds <= 0 || seconds > 604800)) {
+                setError("Enter a duration above zero and up to 7 days, such as 30m or 1h 15m.");
                 return;
+              }
+              setError("");
               start(
-                { description, projectId, tagIds, minutes: manual ? Number(minutes) : null },
+                { description, projectId, tagIds, minutes: manual ? seconds! / 60 : null },
                 true,
               );
             }}
-            className="space-y-4"
+            className="flex min-h-0 flex-1 flex-col gap-2"
           >
-            <label className="block space-y-2 text-sm font-medium">
-              <span>What are you working on?</span>
-              <textarea
-                name="description"
-                aria-label="Activity description"
-                value={description}
-                onChange={(event) => setDescription(event.target.value)}
-                rows={3}
-                placeholder="Describe your activity…"
-                className="w-full resize-none rounded-xl border bg-background p-3 text-base font-normal outline-none focus:ring-2 focus:ring-ring"
-              />
-            </label>
-            <label className="block space-y-2 text-sm font-medium">
-              <span>Project</span>
-              <select
-                name="project"
-                aria-label="Timer project"
-                value={projectId ?? ""}
-                onChange={(event) =>
-                  setProjectId(event.target.value ? Number(event.target.value) : null)
+            <textarea
+              ref={descriptionRef}
+              name="description"
+              aria-label="Activity description"
+              aria-autocomplete="list"
+              aria-controls={!picker && suggestions.length ? "mobile-timer-suggestions" : undefined}
+              value={description}
+              onChange={(event) => { setDescription(event.target.value); setCaret(event.target.selectionStart); setHighlighted(0); }}
+              onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
+              onKeyDown={event => {
+                if (picker || !suggestions.length || event.nativeEvent.isComposing) return;
+                if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                  event.preventDefault();
+                  setHighlighted(index => (index + (event.key === "ArrowDown" ? 1 : -1) + suggestions.length) % suggestions.length);
+                } else if (event.key === "Enter" && !event.shiftKey) {
+                  event.preventDefault(); selectSuggestion(suggestions[Math.min(highlighted, suggestions.length - 1)]);
                 }
-                className="h-12 w-full rounded-xl border bg-background px-3 text-base font-normal"
-              >
-                <option value="">No Project</option>
-                {projects.map((project) => (
-                  <option key={project.id} value={project.id}>
-                    {project.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {manual && (
-              <label className="block space-y-2 text-sm font-medium">
-                <span>Minutes, ending now</span>
-                <input
-                  name="minutes"
-                  aria-label="Minutes to add"
-                  type="number"
-                  inputMode="decimal"
-                  min="0.1"
-                  max="10080"
-                  step="any"
-                  required
-                  value={minutes}
-                  onChange={(event) => setMinutes(event.target.value)}
-                  className="h-12 w-full rounded-xl border bg-background px-3 text-base"
-                />
-              </label>
-            )}
-            {tags.length > 0 && (
-              <details className="rounded-xl border p-3">
-                <summary className="min-h-6 cursor-pointer text-sm font-medium">
-                  Tags {tagIds.length > 0 && `· ${tagIds.length} selected`}
-                </summary>
-                <div className="mt-2 max-h-40 overflow-y-auto">
-                  {tags.map((tag) => (
-                    <label key={tag.id} className="flex min-h-11 items-center gap-3 text-sm">
-                      <input
-                        type="checkbox"
-                        name="tags"
-                        value={tag.id}
-                        checked={tagIds.includes(tag.id)}
-                        onChange={() =>
-                          setTagIds((values) =>
-                            values.includes(tag.id)
-                              ? values.filter((id) => id !== tag.id)
-                              : [...values, tag.id],
-                          )
-                        }
-                        className="h-5 w-5 accent-primary"
-                      />
-                      {tag.name}
-                    </label>
-                  ))}
-                </div>
-              </details>
-            )}
-            <Button type="submit" className="h-14 w-full gap-2 rounded-xl text-base">
+              }}
+              rows={2}
+              placeholder="What are you working on?"
+              className="max-h-20 min-h-14 w-full shrink-0 resize-none rounded-xl border bg-background px-3 py-2 text-base outline-none focus:ring-2 focus:ring-ring"
+            />
+            <div className="flex shrink-0 items-center gap-1">
+              <Button type="button" variant="ghost" size="sm" aria-label="Choose project" onPointerDown={event => event.preventDefault()} aria-expanded={picker === "project"} onClick={() => setPicker(picker === "project" ? null : "project")} className="min-w-0 max-w-[60%] gap-1 px-2"><Folder className="size-3.5" /><span className="truncate">{projects.find(p => p.id === projectId)?.name || "Project"}</span></Button>
+              <Button type="button" variant="ghost" size="sm" aria-label="Choose tags" onPointerDown={event => event.preventDefault()} aria-expanded={picker === "tags"} onClick={() => setPicker(picker === "tags" ? null : "tags")} className="gap-1 px-2"><Tags className="size-3.5" />Tags{tagIds.length ? ` · ${tagIds.length}` : ""}</Button>
+              <Button type="button" variant="ghost" size="sm" aria-label={manual ? "Timer" : "Past time"} aria-pressed={manual} onClick={() => setManual(!manual)} className="ml-auto px-2 text-xs">{manual ? "Timer" : "Past time"}</Button>
+            </div>
+            <div data-mobile-timer-choices className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+              {picker === "project" ? <MobileProjectChoices projects={projects} value={projects.find(p => p.id === projectId)?.name || "No Project"} onChange={name => { setProjectId(projects.find(p => p.name === name)?.id ?? null); setPicker(null); descriptionRef.current?.focus({ preventScroll: true }); }} />
+                : picker === "tags" ? <><div className="flex items-center justify-between"><span className="text-xs text-muted-foreground">Choose tags</span><Button type="button" variant="ghost" size="sm" onClick={() => { setPicker(null); descriptionRef.current?.focus({ preventScroll: true }); }}>Done</Button></div><MobileTagChoices names={tags.map(t => t.name)} value={tags.filter(t => tagIds.includes(t.id)).map(t => t.name)} onChange={names => setTagIds(tags.filter(t => names.includes(t.name)).map(t => t.id))} /></>
+                : <>
+                  <p className="px-2 py-1 text-xs text-muted-foreground">{completion?.section === "item" ? "Description items" : completion?.section === "context" ? "Contexts" : description.trim() ? "Suggestions" : "Frequently used"}</p>
+                  <div id="mobile-timer-suggestions" role="group" aria-label="Activity suggestions">
+                    {suggestions.map((suggestion, index) => <button key={JSON.stringify([suggestion.description, suggestion.projectId, suggestion.tagIds])} type="button" onPointerDown={event => event.preventDefault()} onMouseDown={event => event.preventDefault()} onClick={() => selectSuggestion(suggestion)} className={`flex min-h-11 w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left ${index === highlighted ? "bg-accent/60" : "hover:bg-accent/40"}`}>
+                      <span className="min-w-0 flex-1"><span className="block truncate text-sm">{suggestion.description}</span>{(completion?.section === "activity" || (completion?.section === "context" && projects.some(project => project.id === suggestion.projectId))) && <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"><span aria-hidden="true" className="size-2 shrink-0 rounded-full" style={{ backgroundColor: projects.find(p => p.id === suggestion.projectId)?.color || "#6b7280" }}/><span className="truncate">{projects.find(p => p.id === suggestion.projectId)?.name || "No Project"}</span></span>}</span>
+                    </button>)}
+                    {!suggestions.length && <p className="px-2 py-2 text-xs text-muted-foreground">{description.trim() ? "New activity. Ready to start." : "Type an activity to get started."}</p>}
+                  </div>
+                </>}
+              {manual && <label className="mt-2 block space-y-1 text-sm"><span>Duration · ending now</span><input name="duration" aria-label="Duration" type="text" required value={minutes} onFocus={e => e.currentTarget.select()} onChange={e => setMinutes(e.target.value)} placeholder="30m or 1h 15m" className="h-10 w-full rounded-lg border bg-background px-3 text-base" /></label>}
+            </div>
+            {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+            <Button type="submit" disabled={!manual && checking} className="h-9 w-full shrink-0 gap-2 rounded-lg text-sm">
               {manual ? <Check className="h-5 w-5" /> : <Play className="h-5 w-5 fill-current" />}
-              {manual ? "Save time" : current ? "Switch timer" : "Start timer"}
+              {manual ? "Add entry" : current ? "Switch timer" : "Start timer"}
             </Button>
           </form>
-        </DialogContent>
+        </MobileDrawerContent>
       </Dialog>
     </section>
   );

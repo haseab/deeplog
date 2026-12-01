@@ -20,11 +20,23 @@ function HomeContent() {
   const [hasCredentials, setHasCredentials] = React.useState<boolean>(false);
   const [isTransitioning, setIsTransitioning] = React.useState(false);
   const [isFullscreen, setIsFullscreen] = React.useState(false);
+  const [isMobile, setIsMobile] = React.useState(false);
+  React.useEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
+    const media = window.matchMedia("(max-width: 767px)");
+    const update = () => setIsMobile(media.matches);
+    update();
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
 
   // An authenticated owner uses native storage; everyone else keeps the public Toggl flow.
   React.useEffect(() => {
     let disposed = false;
     const controller = new AbortController();
+    const savedSession = !!localStorage.getItem("toggl_session_token");
+    setHasCredentials(savedSession);
+    setMounted(true);
     void (async () => {
       try {
         const response = await apiFetch("/api/tracking/status", {
@@ -41,8 +53,8 @@ function HomeContent() {
         } else setHasCredentials(!!activateTogglTracking());
       } catch {
         if (disposed) return;
-        if (browserTrackingBackend() === "deeplog") setConnectionError("Your DeepLog connection is temporarily unavailable. Try again.");
-        else setHasCredentials(!!activateTogglTracking());
+        if (browserTrackingBackend() === "deeplog" && !savedSession) setConnectionError("Your DeepLog connection is temporarily unavailable. Try again.");
+        else if (!savedSession) setHasCredentials(!!activateTogglTracking());
       } finally { if (!disposed) setMounted(true); }
     })();
     return () => { disposed = true; controller.abort(); };
@@ -124,14 +136,14 @@ function HomeContent() {
   return (
     <EncryptionProvider>
       <main
-        className={`min-h-screen bg-background transition-all duration-500 ${
+        className={`flex h-dvh flex-col bg-background md:block md:h-auto md:min-h-screen transition-all duration-500 ${
           isTransitioning ? "opacity-0 scale-95" : "opacity-100 scale-100"
         }`}
       >
-        <div className="container mx-auto px-3 pt-3 pb-0 md:py-8 md:px-4 max-w-7xl">
+        <div className="container mx-auto flex min-h-0 flex-1 flex-col px-3 pt-2 pb-0 md:block md:py-8 md:px-4 max-w-7xl">
         {!isFullscreen && (
-          <div className="flex flex-wrap justify-between items-center gap-2 mb-3 md:mb-4">
-            <div className="flex items-center space-x-2 mx-auto">
+          <div className="hidden md:flex flex-wrap justify-between items-center gap-2 mb-4">
+            <div className={deepLogFrontendHost().hideAppTitle ? "hidden md:flex items-center space-x-2 mx-auto" : "flex items-center space-x-2 mx-auto"}>
               <Image
                 src="/deeplog.svg"
                 alt="deeplog Logo"
@@ -145,12 +157,12 @@ function HomeContent() {
             </div>
             <div className="flex items-center space-x-2">
               <TrackingSyncStatus />
-              <AppSettings showTogglKey={true} showLimitlessKey={true} onResetCredentials={handleCredentialsReset} />
+              {!isMobile && <AppSettings showTogglKey={true} showLimitlessKey={true} onResetCredentials={handleCredentialsReset} />}
             </div>
           </div>
         )}
 
-        <DescriptionDraftsProvider><TimeTrackerTable key={browserTrackingBackend() + ":" + (searchParams.get("context") ?? "timeline")} onFullscreenChange={handleFullscreenChange} /></DescriptionDraftsProvider>
+        <DescriptionDraftsProvider><TimeTrackerTable key={browserTrackingBackend() + ":" + (searchParams.get("context") ?? "timeline")} onFullscreenChange={handleFullscreenChange} mobileSettings={isMobile && <AppSettings showTogglKey={true} showLimitlessKey={true} onResetCredentials={handleCredentialsReset} />} /></DescriptionDraftsProvider>
       </div>
     </main>
     </EncryptionProvider>
