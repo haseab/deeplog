@@ -61,10 +61,10 @@ export function SyncStatusBadge({
       description: "Local changes are kept in this open tab and sync when the connection returns. Keep the tab open until saved.", animate: false,
     };
     if (activity) return {
-      icon: activity === "failed" || activity === "conflict" ? AlertCircle : RefreshCw,
-      text: activity === "failed" ? "Not saved" : activity === "conflict" ? "Review conflict" : activity === "saving" ? "Saving…" : "Pending changes",
+      icon: activity === "failed" ? AlertCircle : RefreshCw,
+      text: activity === "failed" ? "Not saved" : activity === "saving" ? "Saving…" : "Pending changes",
       color: "text-amber-700 dark:text-amber-400", bgColor: "bg-amber-50 dark:bg-amber-900/20", borderColor: "border-amber-200 dark:border-amber-800",
-      description: activity === "failed" ? "An entry change could not be saved. Click to retry or review the affected change, which may be outside this date range." : activity === "conflict" ? "A local description differs from Toggl. Click to review it, even if it is outside this date range." : activity === "saving" ? "Waiting for server confirmation" : "Local changes are waiting to be saved.",
+      description: activity === "failed" ? "An entry change could not be saved. Click to retry it." : activity === "saving" ? "Waiting for server confirmation" : "Local changes are waiting to be saved.",
       actionable: Boolean(activityAction),
       animate: activity === "saving",
     };
