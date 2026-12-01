@@ -811,14 +811,14 @@ export function ExpandableDescription({
       >
         <div
           ref={editorContainerRef}
-          className="w-full editor-container"
+          className="w-full min-w-0 max-w-full editor-container"
           data-row-editor-content="true"
           data-testid={dataTestId}
         >
-          <div className="relative">
+          <div className="relative min-w-0 max-w-full">
             <EditorContent
               editor={editor}
-              className="w-full"
+              className="w-full min-w-0 max-w-full"
             />
 
           {/* Character Counter */}
