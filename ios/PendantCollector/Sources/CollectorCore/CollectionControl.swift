@@ -34,4 +34,7 @@ public struct CollectionDiagnostics:Codable,Equatable,Sendable {
     public var lastPageQueueMilliseconds:Double?=nil
     public var duplicatePages:Int?=nil
     public var uploadHandoffs:Int?=nil
+    public var missingPages:UInt64?=nil
+    public var firstMissingPage:UInt64?=nil
+    public var firstMissingRangePages:UInt64?=nil
 }

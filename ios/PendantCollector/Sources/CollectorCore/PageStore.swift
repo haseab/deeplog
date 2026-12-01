@@ -60,6 +60,8 @@ public actor PageStore {
     // publishing a new value must follow the successful synchronized write.
     private var streams:[String:CollectorStream]=[:]
     private var observedHigh: [String:UInt64] = [:]
+    private var rawCoverage:[String:PageCoverage]=[:]
+    private var packagedCoverage:[String:PageCoverage]=[:]
     public init(root: URL) throws {
         let history=(try? Data(contentsOf:root.appendingPathComponent("transfer-history.json")))
             .flatMap{try? JSONDecoder().decode(TransferActivity.self,from:$0)}
@@ -117,6 +119,7 @@ public actor PageStore {
     private func write(_ stream:CollectorStream) throws {
         try save(stream,to:directory(stream.pendant,stream.id).appendingPathComponent("stream.json"))
         streams[stream.id]=stream
+        packagedCoverage[stream.id]=nil
     }
     public func prepare(pendant:String,first:UInt64,allowGapRecovery:Bool=true) throws -> CollectorStream {
         guard first<UInt32.max else {throw CustodyError.conflictingPage}
@@ -133,7 +136,7 @@ public actor PageStore {
         return stream
     }
     private func gapStart(_ state:CollectorStream,deviceOldest:UInt64) -> UInt64? {
-        let next=state.chunks.map(\.last).max().map{$0+1} ?? state.first
+        let next=packaged(state).missing(in:state.first...UInt64(UInt32.max-1)).first?.lowerBound ?? UInt64(UInt32.max)
         guard deviceOldest>next,state.chunks.allSatisfy({$0.uploaded}),
               !FileManager.default.fileExists(atPath:directory(state.pendant,state.id).appendingPathComponent(String(next)+".bin").path) else {return nil}
         return next
@@ -232,7 +235,7 @@ public actor PageStore {
                 safe["storage"]=storage.filter{["oldest","newest","free","total","recordingState","battery"].contains($0.key)}
             }
             if let diagnostic=object["diagnostics"] as? [String:Any] {
-                safe["diagnostics"]=diagnostic.filter{["manuallyPaused","transferActive","pendingUploads","pendingAudioSeconds","activeUploads","scheduledUploads","nextUploadRetryAt","collectionRetryAt","uploadProblem","issue","saveFailure","savingPages","peakSavingPages","lastPageSaveMilliseconds","lastPageStoreMilliseconds","lastPageQueueMilliseconds","duplicatePages","uploadHandoffs"].contains($0.key)}
+                safe["diagnostics"]=diagnostic.filter{["manuallyPaused","transferActive","pendingUploads","pendingAudioSeconds","activeUploads","scheduledUploads","nextUploadRetryAt","collectionRetryAt","uploadProblem","issue","saveFailure","savingPages","peakSavingPages","lastPageSaveMilliseconds","lastPageStoreMilliseconds","lastPageQueueMilliseconds","duplicatePages","uploadHandoffs","missingPages","firstMissingPage","firstMissingRangePages"].contains($0.key)}
             }
             return safe
         }
@@ -340,6 +343,41 @@ public actor PageStore {
         }
         return states
     }
+    private func rawPages(_ state:CollectorStream) throws -> PageCoverage {
+        if let cached=rawCoverage[state.id] {return cached}
+        let names=try FileManager.default.contentsOfDirectory(atPath:directory(state.pendant,state.id).path)
+        let coverage=PageCoverage(indices:names.filter{$0.hasSuffix(".bin")}.compactMap{UInt64(String($0.dropLast(4)))})
+        rawCoverage[state.id]=coverage;return coverage
+    }
+    private func packaged(_ state:CollectorStream)->PageCoverage {
+        if let cached=packagedCoverage[state.id] {return cached}
+        var coverage=PageCoverage()
+        for chunk in state.chunks {coverage.insert(chunk.first...chunk.last)}
+        if let ack=state.acknowledged,ack>=state.first {coverage.insert(state.first...ack)}
+        packagedCoverage[state.id]=coverage;return coverage
+    }
+    private func nextUnbundled(_ state:CollectorStream,minimumPages:Int=1) throws -> ClosedRange<UInt64>? {
+        let stored=try rawPages(state),covered=packaged(state)
+        if state.first==0,state.acknowledged==nil,state.chunks.isEmpty,!stored.ranges.contains(where:{$0.contains(0)}) {return nil}
+        let prefix=covered.missing(in:state.first...UInt64(UInt32.max-1)).first?.lowerBound
+        let activeStream=active[state.pendant]==state.id
+        for range in stored.ranges where range.upperBound>=state.first {
+            if let first=covered.missing(in:max(state.first,range.lowerBound)...range.upperBound).first(where:{
+                (activeStream || $0.lowerBound==prefix) && $0.upperBound-$0.lowerBound+1>=UInt64(max(1,minimumPages))
+            }) {return first}
+        }
+        return nil
+    }
+    public func missingPages(pendant:String,stream:String,oldest:UInt64,lastComplete:UInt64) throws -> MissingPages {
+        guard lastComplete>=oldest,lastComplete<UInt32.max else{return MissingPages(count:0,saved:0,first:nil,leadingGap:0)}
+        let state=try read(pendant,stream)
+        var stored=try rawPages(state)
+        if let ack=state.acknowledged,ack>=oldest {stored.insert(oldest...ack)}
+        let ranges=stored.missing(in:oldest...lastComplete)
+        let missing=ranges.reduce(UInt64(0)){$0+$1.upperBound-$1.lowerBound+1}
+        return MissingPages(count:missing,saved:lastComplete-oldest+1-missing,first:ranges.first?.lowerBound,
+            leadingGap:ranges.first.map{$0.upperBound-$0.lowerBound+1} ?? 0)
+    }
     public func append(_ payload:Data,index:UInt64,pendant:String,stream:String) throws -> Bool {
         let state=try read(pendant,stream)
         if let ack=state.acknowledged,index<=ack {return false}
@@ -356,6 +394,7 @@ public actor PageStore {
             return false
         }
         try durable(payload,to:file)
+        if rawCoverage[stream] != nil {rawCoverage[stream]!.insert(index...index)}
         observedHigh[stream] = max(observedHigh[stream] ?? index,index)
         return true
     }
@@ -365,22 +404,19 @@ public actor PageStore {
     public func appendForCollection(_ payload:Data,index:UInt64,pendant:String,stream:String,minimumPages:Int=96) throws -> PageSaveResult {
         let started=Date()
         let inserted=try append(payload,index:index,pendant:pendant,stream:stream)
-        let state=try read(pendant,stream)
-        let next=state.chunks.map(\.last).max().map{$0+1} ?? state.first
         let threshold=max(1,min(96,minimumPages))
-        var bundled=false
-        let highest=max(index,observedHigh[stream] ?? index)
-        if highest>=next, highest-next>=UInt64(threshold-1) {
-            bundled=try bundle(pendant:pendant,stream:stream,minimumPages:threshold) != nil
-        }
+        let state=try read(pendant,stream)
+        let ready=try nextUnbundled(state,minimumPages:threshold) != nil
+        let bundled=ready ? try bundle(pendant:pendant,stream:stream,minimumPages:threshold) != nil:false
         return PageSaveResult(inserted:inserted,bundled:bundled,serviceMilliseconds:Date().timeIntervalSince(started)*1000)
     }
     public func bundle(pendant:String,stream:String,minimumPages:Int=1) throws -> PendingUpload? {
         var state=try read(pendant,stream)
-        let start=state.chunks.map(\.last).max().map{$0+1} ?? state.first
+        guard let available=try nextUnbundled(state,minimumPages:minimumPages) else{return nil}
+        let start=available.lowerBound
         let folder=directory(pendant,stream)
         var pages=[String]();var last=start;var seconds:Double?=0
-        for index in start..<(start+96) {
+        for index in start...min(available.upperBound,start+95) {
             let file=folder.appendingPathComponent(String(index)+".bin")
             guard FileManager.default.fileExists(atPath:file.path) else {break}
             let bytes=try Data(contentsOf:file)
@@ -394,7 +430,9 @@ public actor PageStore {
         let id=UUID().uuidString.lowercased(),file=folder.appendingPathComponent(id+".upload.json")
         try save(UploadBundle(pendantId:pendant,streamId:stream,firstPage:state.first,pages:pages,precedingGap:state.precedingGap),to:file)
         let upload=PendingUpload(id:id,file:file,pendant:pendant,stream:stream,first:start,last:last,durationSeconds:seconds,uploaded:false)
+        var coverage=packaged(state)
         state.chunks.append(upload);try write(state)
+        coverage.insert(start...last);packagedCoverage[state.id]=coverage
         return upload
     }
     public func resolveInitialOrigin(pendant:String,stream:String,readThrough:UInt64) throws -> CollectorStream {

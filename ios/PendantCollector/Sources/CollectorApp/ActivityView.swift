@@ -5,8 +5,6 @@ struct PendantActivityView:View {
     var body:some View {
         DeepCard {
             VStack(alignment:.leading,spacing:16) {
-                AudioReceptionStatus(model:model)
-                Rectangle().fill(DeepTheme.line).frame(height:1)
                 if let activity=model.serverProgress?.activity {
                     HStack(alignment:.firstTextBaseline) {
                         VStack(alignment:.leading,spacing:5) {
@@ -27,27 +25,6 @@ struct PendantActivityView:View {
                         Text("Checking confirmed audio time…").font(.subheadline).foregroundStyle(DeepTheme.muted)
                     }
                 }
-            }
-        }
-    }
-}
-private struct AudioReceptionStatus:View {
-    let model:CollectorModel
-    var body:some View {
-        SwiftUI.TimelineView(.periodic(from:.now,by:2)) { context in
-            let replaying=model.enabled && model.isConnected && !CollectionFeedback.stale(model.transferActivity.lastReceivedAt,now:context.date,after:10) && CollectionFeedback.stale(model.transferActivity.lastSavedAt,now:context.date,after:10)
-            let receiving=model.enabled && model.isConnected && AudioTime.isReceiving(last:model.lastAudioReceived,now:context.date)
-            HStack(spacing:9) {
-                Circle().fill(receiving || replaying ? DeepTheme.success:DeepTheme.muted.opacity(0.4)).frame(width:8,height:8).accessibilityHidden(true)
-                VStack(alignment:.leading,spacing:3) {
-                    Text(replaying ? "Replaying saved pages":receiving ? "Receiving audio":model.enabled ? (model.isConnected ? "Connected · no recent audio saved":"Waiting for Bluetooth"):"Collection paused")
-                        .font(.subheadline.weight(.medium))
-                    if let last=model.lastAudioReceived {
-                        HStack(spacing:3) {Text("New audio last saved on phone");Text(last,style:.relative);Text("ago")}
-                            .font(.caption).foregroundStyle(DeepTheme.muted)
-                    }else{Text("Receipt time is not the time the audio was recorded. Recording continuity is unverified.").font(.caption).foregroundStyle(DeepTheme.muted)}
-                }
-                Spacer(minLength:0)
             }
         }
     }
@@ -73,7 +50,7 @@ private struct ActivityHistory:View {
                     }.font(.caption).monospacedDigit()
                 }else{ActivityWindowFooter(sampledAt:ArchiveDate.parse(activity.sampledAt))}
             }.frame(height:18)
-            Text("Each bar shows when processing finished, not when audio was recorded. Retries count once.").font(.caption).foregroundStyle(DeepTheme.muted)
+            Text("Completed audio per minute.").font(.caption).foregroundStyle(DeepTheme.muted)
         }
     }
     private var chart:some View {

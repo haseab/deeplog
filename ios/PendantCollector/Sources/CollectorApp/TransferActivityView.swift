@@ -4,42 +4,46 @@ struct PendantTransferActivityView:View {
     let model:CollectorModel
     @State private var selectedMinute:Int64?
     var body:some View {
-        SwiftUI.TimelineView(.periodic(from:.now,by:2)){context in
-            let history=model.transferActivity,buckets=history.buckets(now:context.date)
+        SwiftUI.TimelineView(.periodic(from:.now,by:2)){_ in
+            let now=Date()
+            let history=model.transferActivity,buckets=history.buckets(now:now)
             let saved=buckets.reduce(0){$0+$1.saved},replayed=buckets.reduce(0){$0+$1.replayed}
-            let recent = !CollectionFeedback.stale(history.lastReceivedAt,now:context.date,after:10)
-            let newPages = !CollectionFeedback.stale(history.lastSavedAt,now:context.date,after:10)
+            let recent = !CollectionFeedback.stale(history.lastReceivedAt,now:now,after:10)
+            let newPages = !CollectionFeedback.stale(history.lastSavedAt,now:now,after:10)
             DeepCard {
                 VStack(alignment:.leading,spacing:14) {
                     DeepSectionTitle(title:"Pendant → phone",icon:"arrow.down.to.line")
                     HStack(spacing:8) {
                         Circle().fill(model.enabled && model.isConnected && recent ? DeepTheme.success:DeepTheme.muted).frame(width:7,height:7)
-                        Text(!model.enabled ? "Collection paused":!model.isConnected ? "Waiting for Bluetooth":recent ? (newPages ? "Saving new pages":"Replaying saved pages"):"Waiting for pages")
+                        Text(!model.enabled ? "Collection paused":!model.isConnected ? "Waiting for Bluetooth":recent ? (newPages ? "Saving pages":"Checking existing pages"):"Waiting for pages")
                             .font(.subheadline.weight(.medium))
                     }
                     HStack {
                         Label("\(saved.formatted()) new",systemImage:"square.fill").foregroundStyle(DeepTheme.accent)
                         Spacer()
-                        Label("\(replayed.formatted()) replayed",systemImage:"square.fill").foregroundStyle(DeepTheme.muted)
+                        Label("\(replayed.formatted()) duplicates",systemImage:"square.fill").foregroundStyle(DeepTheme.muted)
                     }.font(.caption).monospacedDigit()
                     chart(buckets:buckets,history:history).frame(height:80)
                     if let selected=buckets.first(where:{$0.id==selectedMinute}) {
                         HStack(alignment:.firstTextBaseline) {
                             Text(selected.date,format:.dateTime.hour().minute())
                             Spacer()
-                            Text(history.isTracked(selected) ? "\(selected.saved) new · \(selected.replayed) replayed":"Not tracked")
+                            Text(history.isTracked(selected) ? "\(selected.saved) new · \(selected.replayed) duplicates":"Not tracked")
                         }.font(.caption).monospacedDigit()
                     }else{
                         HStack {
-                            Text(context.date.timeIntervalSince(history.startedAt)>=3600 ? "60 min ago":"Tracking since "+history.startedAt.formatted(date:.omitted,time:.shortened))
+                            Text(now.timeIntervalSince(history.startedAt)>=3600 ? "60 min ago":"Tracking since "+history.startedAt.formatted(date:.omitted,time:.shortened))
                             Spacer();Text("Now")
                         }.font(.caption2).foregroundStyle(DeepTheme.muted)
                     }
-                    Text("Pages received per minute. Replay shows Bluetooth activity, not additional saved audio.")
-                        .font(.caption).foregroundStyle(DeepTheme.muted)
-                    if let last=history.lastReceivedAt {
-                        HStack(spacing:3){Text("Last page");Text(last,style:.relative);Text("ago")}
-                            .font(.caption2).foregroundStyle(DeepTheme.muted)
+                    HStack {
+                        Text(model.savedPageCount.map{$0.formatted()+" on phone"} ?? "Checking inventory")
+                            .foregroundStyle(DeepTheme.muted)
+                        Spacer()
+                        Text(model.missingPageCount.map{$0.formatted()+" missing"} ?? "—").monospacedDigit()
+                    }.font(.subheadline)
+                    if CollectionFeedback.stale(model.storageObservedAt,now:now) {
+                        Text("Device status out of date").font(.caption2).foregroundStyle(DeepTheme.warning)
                     }
                     if model.transferHistorySaveFailed {
                         Text("History could not be saved. Live counts are still shown.").font(.caption).foregroundStyle(DeepTheme.warning)
@@ -99,8 +103,8 @@ struct PendantTransferActivityView:View {
     }
     private func accessibilitySummary(buckets:[TransferMinute],history:TransferActivity)->String {
         if let selected=buckets.first(where:{$0.id==selectedMinute}) {
-            return selected.date.formatted(date:.omitted,time:.shortened)+", "+(history.isTracked(selected) ? "\(selected.saved) new, \(selected.replayed) replayed pages":"not tracked")
+            return selected.date.formatted(date:.omitted,time:.shortened)+", "+(history.isTracked(selected) ? "\(selected.saved) new, \(selected.replayed) duplicate pages":"not tracked")
         }
-        return "\(buckets.reduce(0){$0+$1.saved}) new and \(buckets.reduce(0){$0+$1.replayed}) replayed pages in the displayed hour"
+        return "\(buckets.reduce(0){$0+$1.saved}) new and \(buckets.reduce(0){$0+$1.replayed}) duplicate pages in the displayed hour"
     }
 }

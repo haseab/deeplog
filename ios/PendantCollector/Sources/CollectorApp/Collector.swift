@@ -91,6 +91,10 @@ import CollectorCore
     private(set) var uploadHandoffs=0
     @ObservationIgnored private var duplicatePageCount=0
     @ObservationIgnored private var uploadHandoffCount=0
+    private(set) var savedPageCount:UInt64?
+    private(set) var missingPageCount:UInt64?
+    private(set) var missingPage:UInt64?
+    private(set) var missingGapPages:UInt64=0
     private(set) var lastDurablePage:UInt64?
     private(set) var uploadedThrough:UInt64?
     private(set) var transcribedThrough:UInt64?
@@ -209,7 +213,15 @@ import CollectorCore
         let through=try? await store.savedThrough(pendant:stream.pendant,stream:stream.id)
         guard generation==transportGeneration,self.stream?.id==stream.id else{return}
         lastDurablePage=through
-        progress=CollectionProgress(oldest:storage.oldest,newest:storage.newest,free:storage.free,total:storage.total,savedThrough:through)
+        var missing:MissingPages?
+        if let newest=storage.newest,newest>storage.oldest {
+            missing=try? await store.missingPages(pendant:stream.pendant,stream:stream.id,oldest:storage.oldest,lastComplete:newest-1)
+        }
+        guard generation==transportGeneration,self.stream?.id==stream.id else{return}
+        savedPageCount=missing?.saved ?? (storage.newest==storage.oldest ? 0:nil)
+        missingPageCount=missing?.count ?? (storage.newest==storage.oldest ? 0:nil)
+        missingPage=missing?.first;missingGapPages=missing?.leadingGap ?? 0
+        progress=CollectionProgress(oldest:storage.oldest,newest:storage.newest,free:storage.free,total:storage.total,savedThrough:through,missingPages:missing?.count)
         health.observeRead(lastComplete:downloading ? progress.lastCompletePage:nil,savedThrough:through,at:Date())
     }
     private func observeContact() {
@@ -276,7 +288,8 @@ import CollectorCore
             collectionRetryAt:collectionRetryAt.map{formatter.string(from:$0)},uploadProblem:uploads.lastProblem,issue:issue,saveFailure:saveFailure,
             savingPages:saving,peakSavingPages:saveQueuePeak,lastPageSaveMilliseconds:lastPageSaveMilliseconds,
             lastPageStoreMilliseconds:lastPageStoreMilliseconds,lastPageQueueMilliseconds:lastPageQueueMilliseconds,
-            duplicatePages:duplicatePages,uploadHandoffs:uploadHandoffs)
+            duplicatePages:duplicatePages,uploadHandoffs:uploadHandoffs,missingPages:missingPageCount,
+            firstMissingPage:missingPage,firstMissingRangePages:missingGapPages)
         Task{try? await store.observeConnection(radio:radio,authorization:authorization,
             collecting:collecting,connected:connected,lastContact:contact,backgroundRecovery:backgroundRecoveryEnabled,
             setupNeeded:needsAccessorySetup,audioReceivedAt:lastAudioReceived,diagnostics:diagnostic)}

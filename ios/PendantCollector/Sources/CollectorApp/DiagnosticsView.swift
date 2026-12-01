@@ -52,7 +52,7 @@ struct PendantFeedbackView:View {
                         saving:model.savingPages,devicePages:model.progress.pagesToDownload,serverError:error != nil,serverFresh:fresh),
                         systemImage:"waveform.path.ecg").font(.headline)
                     if let pages=model.progress.pagesToDownload,pages>0 {
-                        Text("Last observed: \(pages.formatted()) device pages still need saving on this phone.")
+                        Text("Last observed range beyond the saved checkpoint: \(pages.formatted()) pages.")
                             .foregroundStyle(DeepTheme.warning)
                     }
                     if CollectionFeedback.stale(model.storageObservedAt,now:context.date) {Text("Device storage status needs a fresh observation.").foregroundStyle(DeepTheme.warning)}
@@ -91,7 +91,7 @@ struct PendantDiagnosticsView:View {
         DeepCard {
             VStack(alignment:.leading,spacing:14) {
                 DeepSectionTitle(title:"Recording coverage & diagnostics",icon:"checklist")
-                Text("Recording times and transfer times are different. These latest observations do not certify that earlier audio has no gaps.")
+                Text("Duplicates are repeat receipts of pages already saved. Missing counts exclude saved pages beyond gaps. Uploads can continue around a gap; storage release still requires contiguous confirmed coverage.")
                     .font(.caption).foregroundStyle(DeepTheme.muted)
                 timestamp("Current stream processed through",model.processingConfirmedThrough)
                 timestamp("Oldest known server audio pending",ArchiveTime.date(model.serverProgress?.diagnostics?.oldestUnprocessedAudioAt))
@@ -111,7 +111,9 @@ struct PendantDiagnosticsView:View {
                         fact("Collection intent",model.manuallyPaused ? "Paused by you":"Collect automatically")
                         fact("Device recording state",model.recordingState.map{String($0)+" (device code)"} ?? "Unverified")
                         fact("Retained on Pendant",model.progress.retainedPages.map{$0.formatted()+" pages"} ?? "Unverified")
-                        fact("Complete pages awaiting phone save",model.progress.pagesToDownload.map{$0.formatted()} ?? "Unverified")
+                        fact("Missing pages on phone",model.missingPageCount.map{$0.formatted()} ?? "Unverified")
+                        fact("First missing page",page(model.missingPage))
+                        fact("First gap size",model.missingGapPages.formatted()+" pages")
                         timestamp("Device storage observed",model.storageObservedAt)
                         fact("Page saves outstanding",model.savingPages.formatted())
                         fact("Peak saves this session",model.saveQueuePeak.formatted())
