@@ -41,7 +41,7 @@ public struct PendingAcknowledgement: Sendable {
     public let through: UInt64
 }
 public enum CustodyError: Error {
-    case conflictingPage, missingPage, checkpointBeyondLocalCopy, unknownStream
+    case conflictingPage, missingPage, checkpointBeyondLocalCopy, unknownStream, invalidPage
 }
 public struct PageSaveResult: Sendable {
     public let inserted:Bool
@@ -51,6 +51,8 @@ public struct PageSaveResult: Sendable {
 }
 
 public actor PageStore {
+    public nonisolated let initialGapRecovery:GapRecovery
+    private var gapRecoveryRevision:UInt64
     public nonisolated let initialTransferActivity:TransferActivity
     private var transferActivityRevision:UInt64
     private let root: URL
@@ -63,6 +65,9 @@ public actor PageStore {
     private var rawCoverage:[String:PageCoverage]=[:]
     private var packagedCoverage:[String:PageCoverage]=[:]
     public init(root: URL) throws {
+        let gap=(try? Data(contentsOf:root.appendingPathComponent("gap-recovery.json")))
+            .flatMap{try? JSONDecoder().decode(GapRecovery.self,from:$0)} ?? GapRecovery()
+        self.initialGapRecovery=gap;self.gapRecoveryRevision=gap.revision
         let history=(try? Data(contentsOf:root.appendingPathComponent("transfer-history.json")))
             .flatMap{try? JSONDecoder().decode(TransferActivity.self,from:$0)}
         let initial=history.flatMap{$0.valid ? $0:nil} ?? TransferActivity()
@@ -76,6 +81,11 @@ public actor PageStore {
         guard activity.valid,activity.revision>=transferActivityRevision else{return}
         try save(activity,to:root.appendingPathComponent("transfer-history.json"))
         transferActivityRevision=activity.revision
+    }
+    public func saveGapRecovery(_ recovery:GapRecovery) throws {
+        guard recovery.revision>=gapRecoveryRevision else{return}
+        try save(recovery,to:root.appendingPathComponent("gap-recovery.json"))
+        gapRecoveryRevision=recovery.revision
     }
     private func directory(_ pendant: String, _ stream: String) -> URL {
         root.appendingPathComponent(pendant, isDirectory:true).appendingPathComponent(stream, isDirectory:true)
@@ -379,6 +389,7 @@ public actor PageStore {
             leadingGap:ranges.first.map{$0.upperBound-$0.lowerBound+1} ?? 0)
     }
     public func append(_ payload:Data,index:UInt64,pendant:String,stream:String) throws -> Bool {
+        if case .rejected = Wire.storageReceipt(payload) {throw CustodyError.invalidPage}
         let state=try read(pendant,stream)
         if let ack=state.acknowledged,index<=ack {return false}
         guard index>=state.first else {throw CustodyError.conflictingPage}

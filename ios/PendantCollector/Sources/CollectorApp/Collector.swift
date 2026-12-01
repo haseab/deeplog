@@ -18,6 +18,10 @@ import CollectorCore
     @ObservationIgnored private var transferReceipts=TransferActivity()
     @ObservationIgnored private var transferHistorySavedAt=Date.distantPast
     @ObservationIgnored private var transferFeedbackTask:Task<Void,Never>?
+    private(set) var gapRecovery=GapRecovery()
+    private(set) var gapRecoverySaveFailed=false
+    @ObservationIgnored private var gapReplay=GapRecovery()
+    @ObservationIgnored private var gapHistorySavedAt=Date.distantPast
     var pendingUploads=0
     var pendingAudioSeconds:Double?=0
     private var control=CollectionControl()
@@ -125,6 +129,7 @@ import CollectorCore
         do {store=try PageStore(root:folder)}catch{fatalError("Could not open the durable collection queue. Existing files were preserved.")}
         super.init()
         transferReceipts=store.initialTransferActivity;transferActivity=transferReceipts
+        gapReplay=store.initialGapRecovery;gapReplay.resumeAfterLaunch(at:Date());persistGapRecovery(force:true)
         if let at=UserDefaults.standard.object(forKey:"collector.lastAudioReceived") as? Double {lastAudioReceived=Date(timeIntervalSince1970:at)}
         BackgroundUploads.shared.store=store
         BackgroundUploads.shared.onResult={ [weak self] success,httpStatus in
@@ -184,6 +189,8 @@ import CollectorCore
     }
     func backgroundWake()async {
         session.restoreStoredSession()
+        stopGapReplayIfNeeded()
+        persistGapRecovery()
         checkTransportHealth()
         if canCollectLocally,central?.state == .poweredOn {discover()}
         if saving==0 {
@@ -221,6 +228,17 @@ import CollectorCore
         savedPageCount=missing?.saved ?? (storage.newest==storage.oldest ? 0:nil)
         missingPageCount=missing?.count ?? (storage.newest==storage.oldest ? 0:nil)
         missingPage=missing?.first;missingGapPages=missing?.leadingGap ?? 0
+        if let missing {
+            // Only holes followed by saved pages need recovery. A normal live
+            // tail should keep streaming without replay limits or cooldowns.
+            let hole=missing.first.flatMap { first -> UInt64? in
+                guard let newest=storage.newest,newest>first,newest-1-first>=missing.leadingGap else{return nil}
+                return first
+            }
+            gapReplay.observeGap(stream:stream.id,first:hole,count:hole == nil ? 0:missing.leadingGap,at:Date())
+            if downloading,gapReplay.active==nil,let goal=progress.lastCompletePage {gapReplay.begin(goal:goal,at:Date())}
+            persistGapRecovery()
+        }
         progress=CollectionProgress(oldest:storage.oldest,newest:storage.newest,free:storage.free,total:storage.total,savedThrough:through,missingPages:missing?.count)
         health.observeRead(lastComplete:downloading ? progress.lastCompletePage:nil,savedThrough:through,at:Date())
     }
@@ -404,6 +422,7 @@ import CollectorCore
     }
     func centralManager(_ central:CBCentralManager,didDisconnectPeripheral device:CBPeripheral,error:Error?){guard central === self.central else{return};lostConnection(device)}
     private func resetTransport(){
+        gapReplay.finish(outcome:"connection_interrupted",at:Date());persistGapRecovery(force:true)
         transportGeneration &+= 1
         tx=nil;writes.reset();counter=0;assembler=Wire.Reassembler();downloading=false
         tailFlush?.cancel();tailFlush=nil;counterCheck?.cancel();counterCheck=nil
@@ -471,7 +490,16 @@ import CollectorCore
         guard peripheral === device,device.state == .connected,characteristic.uuid==Self.notifyID else{return}
         if error != nil {recoverConnection("Bluetooth data could not be read.");return}
         guard let data=characteristic.value,let payload=assembler.accept(data) else{return}
-        if downloading,let index=Wire.storagePageIndex(payload) {persistPage(payload,index:index);return}
+        if downloading,let receipt=Wire.storageReceipt(payload) {
+            switch receipt {
+            case .page(let index):persistPage(payload,index:index)
+            case .rejected(let page,let reason,let code):
+                observeContact()
+                gapReplay.rejected(page:page,reason:reason,firmwareCode:code)
+                persistGapRecovery()
+            }
+            return
+        }
         guard let reply=Wire.Reply(payload) else{return}
         observeContact()
         switch reply {
@@ -532,6 +560,9 @@ import CollectorCore
             var serviceMilliseconds:Double?
             do {
                 let result=try await store.appendForCollection(payload,index:index,pendant:stream.pendant,stream:stream.id,minimumPages:bundleThreshold)
+                if generation==transportGeneration,self.stream?.id==stream.id {
+                    gapReplay.received(page:index,inserted:result.inserted)
+                }
                 transferReceipts.record(inserted:result.inserted)
                 publishTransferActivity()
                 serviceMilliseconds=result.serviceMilliseconds
@@ -555,13 +586,16 @@ import CollectorCore
             catch {
                 if let custody=error as? CustodyError {
                     switch custody {
+                    case .invalidPage:saveFailure="invalid_page"
                     case .conflictingPage:saveFailure="source_conflict"
                     case .missingPage:saveFailure="source_missing"
                     case .unknownStream:saveFailure="stream_unavailable"
                     case .checkpointBeyondLocalCopy:saveFailure="checkpoint_conflict"
                     }
                 }else{saveFailure="file_error_"+String((error as NSError).code)}
-                if generation==transportGeneration {
+                if generation==transportGeneration,self.stream?.id==stream.id {
+                    gapReplay.rejected(page:index,reason:"save_error")
+                    gapReplay.finish(outcome:"save_failed",at:Date());persistGapRecovery(force:true)
                     control.storageFailure(at:Date());downloading=false;health.observeRead(lastComplete:nil,savedThrough:nil,at:Date());send(.recordOnly)
                 }
                 issue="A recording could not be saved. Originals are retained; transfer will retry automatically."
@@ -577,6 +611,11 @@ import CollectorCore
             }
             if Date().timeIntervalSince(coverageObservedAt)>=2 {
                 coverageObservedAt=Date();await updateProgress()
+            }
+            if gapReplay.stopReason(at:Date(),savesDrained:saving==0) != nil {
+                await updateProgress()
+                guard generation==transportGeneration,self.stream?.id==stream.id else{return}
+                stopGapReplayIfNeeded()
             }
             if handedOff {BackgroundWork.perform{await self.sync()}}
             // Capture the drain before yielding above. A new Bluetooth burst must
@@ -675,7 +714,9 @@ import CollectorCore
             try await confirmAcknowledgement(storage:storage,state:state,generation:generation)
             guard generation==transportGeneration,storageObservations.isCurrent(observation),peripheral === device else{return}
             await updateProgress()
-            if control.mayTransfer(at:Date()),!downloading,storage.newest != nil {
+            guard generation==transportGeneration,storageObservations.isCurrent(observation),peripheral === device else{return}
+            if control.mayTransfer(at:Date()),gapReplay.mayBegin(at:Date()),!downloading,saving==0,storage.newest != nil {
+                if let goal=progress.lastCompletePage {gapReplay.begin(goal:goal,at:Date());persistGapRecovery(force:true)}
                 downloading=true;readCount=0;target=progress.lastCompletePage;status="Syncing recordings…";send(.download)
                 await updateProgress()
             }
@@ -768,12 +809,33 @@ import CollectorCore
         if let manager=central,manager.state == .poweredOn,
            status=="Bluetooth is off. Collection will reconnect when it is on." {applyBluetoothState(manager)}
         await updateProgress()
+        stopGapReplayIfNeeded()
+        persistGapRecovery()
         checkTransportHealth()
         if canCollectLocally {
             if peripheral==nil {discover()}
             else if health.stage == .ready {send(.status)}
         }
         await sync()
+    }
+    private func persistGapRecovery(force:Bool=false) {
+        let now=Date()
+        guard gapReplay.revision != gapRecovery.revision,force || now.timeIntervalSince(gapHistorySavedAt)>=5 else{return}
+        gapHistorySavedAt=now;gapRecovery=gapReplay
+        let snapshot=gapReplay
+        BackgroundWork.perform {
+            do {try await self.store.saveGapRecovery(snapshot);self.gapRecoverySaveFailed=false}
+            catch {self.gapRecoverySaveFailed=true}
+        }
+    }
+    private func stopGapReplayIfNeeded() {
+        guard downloading,let reason=gapReplay.stopReason(at:Date(),savesDrained:saving==0) else{return}
+        gapReplay.finish(outcome:reason,at:Date());persistGapRecovery(force:true)
+        let through=completedReadThrough
+        downloading=false;target=nil;completedReadThrough=nil
+        health.observeRead(lastComplete:nil,savedThrough:nil,at:Date());send(.recordOnly)
+        status=gapReplay.retryAt == nil ? "Retrying missing recordings…":"Recovery waiting to retry. Originals retained."
+        BackgroundWork.perform{await self.flush(readThrough:through)}
     }
     private func checkTransportHealth() {
         guard canCollectLocally else{return}

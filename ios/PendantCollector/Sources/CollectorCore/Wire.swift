@@ -177,6 +177,20 @@ public enum Wire {
         public let hadAudioFields: Bool
     }
 
+    public enum StorageReceipt: Equatable, Sendable {
+        case page(UInt64)
+        case rejected(page: UInt64?, reason: String, firmwareCode: UInt64?)
+    }
+    public static func storageReceipt(_ payload: Data) -> StorageReceipt? {
+        guard let envelope=fields(payload),let raw=blob(2,envelope),let page=fields(raw),
+              value(5,page) != nil || blob(6,page) != nil || value(7,page) != nil else { return nil }
+        let index=value(5,page).flatMap { $0 < UInt32.max ? $0 : nil }
+        if let code=value(7,page),code != 0 { return .rejected(page:index,reason:"firmware_read_error",firmwareCode:code) }
+        guard let index,let body=blob(6,page),fields(body) != nil else {
+            return .rejected(page:index,reason:"malformed_page",firmwareCode:nil)
+        }
+        return .page(index)
+    }
     public static func storagePageIndex(_ payload:Data)->UInt64? {
         guard let envelope=fields(payload),let raw=blob(2,envelope),let page=fields(raw),blob(6,page) != nil,let index=value(5,page),index<UInt32.max else{return nil}
         return index

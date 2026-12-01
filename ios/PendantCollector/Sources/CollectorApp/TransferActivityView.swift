@@ -15,7 +15,7 @@ struct PendantTransferActivityView:View {
                     DeepSectionTitle(title:"Pendant → phone",icon:"arrow.down.to.line")
                     HStack(spacing:8) {
                         Circle().fill(model.enabled && model.isConnected && recent ? DeepTheme.success:DeepTheme.muted).frame(width:7,height:7)
-                        Text(!model.enabled ? "Collection paused":!model.isConnected ? "Waiting for Bluetooth":recent ? (newPages ? "Saving pages":"Checking existing pages"):"Waiting for pages")
+                        Text(!model.enabled ? "Collection paused":!model.isConnected ? "Waiting for Bluetooth":(model.gapRecovery.retryAt.map{now<$0} ?? false) ? "Recovery retry scheduled":recent ? (newPages ? "Saving pages":"Checking existing pages"):"Waiting for pages")
                             .font(.subheadline.weight(.medium))
                     }
                     HStack {
@@ -42,6 +42,9 @@ struct PendantTransferActivityView:View {
                         Spacer()
                         Text(model.missingPageCount.map{$0.formatted()+" missing"} ?? "—").monospacedDigit()
                     }.font(.subheadline)
+                    if let retry=model.gapRecovery.retryAt,retry>now {
+                        Text("Retry at "+retry.formatted(date:.omitted,time:.shortened)).font(.caption).foregroundStyle(DeepTheme.warning)
+                    }
                     if CollectionFeedback.stale(model.storageObservedAt,now:now) {
                         Text("Device status out of date").font(.caption2).foregroundStyle(DeepTheme.warning)
                     }

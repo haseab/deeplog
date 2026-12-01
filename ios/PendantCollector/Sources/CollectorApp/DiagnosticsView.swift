@@ -106,6 +106,15 @@ struct PendantDiagnosticsView:View {
                         .font(.caption).foregroundStyle(DeepTheme.warning)
                 }
                 DisclosureGroup("Storage, queues & recovery") {
+                    fact("Unsuccessful replay passes",String(model.gapRecovery.unsuccessfulPasses))
+                    timestamp("Next recovery retry",model.gapRecovery.retryAt)
+                    if let pass=model.gapRecovery.active ?? model.gapRecovery.last {
+                        fact("Replay result",pass.outcome ?? "In progress")
+                        fact("Missing range",String(pass.firstMissing)+" · "+String(pass.missingCount)+" pages")
+                        fact("First / highest received",(pass.firstReceived.map{String($0)} ?? "—")+" / "+(pass.highestReceived.map{String($0)} ?? "—"))
+                        fact("Firmware / rejected / save errors","\(pass.firmwareErrors) / \(pass.rejected) / \(pass.saveErrors)")
+                    }
+                    if model.gapRecoverySaveFailed {Text("Recovery log could not be saved.").foregroundStyle(DeepTheme.warning)}
                     VStack(alignment:.leading,spacing:12) {
                         fact("Bluetooth",model.isConnected ? "Connected":"Not connected")
                         fact("Collection intent",model.manuallyPaused ? "Paused by you":"Collect automatically")
@@ -164,6 +173,9 @@ struct PendantDiagnosticsView:View {
                         do {
                             let data=try await model.store.diagnosticExport()
                             var object=(try JSONSerialization.jsonObject(with:data) as? [String:Any]) ?? [:]
+                            var recovery=try JSONSerialization.jsonObject(with:JSONEncoder().encode(model.gapRecovery)) as? [String:Any] ?? [:]
+                            recovery.removeValue(forKey:"stream")
+                            object["gapRecovery"]=recovery
                             object["phoneTransferHistory"]=try JSONSerialization.jsonObject(with:JSONEncoder().encode(model.transferActivity))
                             object["appVersion"]=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "Unknown"
                             object["build"]=Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "Unknown"
