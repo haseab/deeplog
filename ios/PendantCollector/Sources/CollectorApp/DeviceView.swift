@@ -4,9 +4,7 @@ import UIKit
 struct PendantDeviceView: View {
     let model: CollectorModel
     @ObservedObject var session: CollectorSession
-    @Bindable private var state:CollectorModel
-    init(model:CollectorModel,session:CollectorSession){self.model=model;self.session=session;self.state=model}
-    @AppStorage("collector.cellular") private var cellular = true
+    init(model:CollectorModel,session:CollectorSession){self.model=model;self.session=session}
     @State private var reviewing = false
     @State private var reviewMessage = ""
     var body: some View {
@@ -104,9 +102,6 @@ struct PendantDeviceView: View {
                                     .font(.subheadline).foregroundStyle(DeepTheme.warning)
                             }
                             row("Network", value: model.networkName)
-                            Toggle("Use mobile data", isOn: $cellular).font(.subheadline)
-                            Text(cellular ? "Recordings can upload over Wi-Fi or mobile data." : "Uploads wait for an unmetered Wi-Fi connection.")
-                                .font(.caption).foregroundStyle(DeepTheme.muted)
                             Divider()
                             row("Background recovery", value: model.backgroundRecoveryEnabled ? "Enabled" : "Setup required")
                             row("Background refresh", value: UIApplication.shared.backgroundRefreshStatus == .available ? "Available" : "Restricted by iOS")
@@ -167,10 +162,7 @@ struct PendantDeviceView: View {
             }
             .modifier(DeepNavigationStyle()).navigationTitle("Pendant").navigationBarTitleDisplayMode(.inline)
             .refreshable { model.refresh(); await model.sync() }
-            .alert("Finish background recovery",isPresented:$state.setupNeedsRelaunch) {
-                Button("OK",role:.cancel){}
-            } message:{Text("Close Pendant from the app switcher, then reopen it and tap Enable background recovery. Your recordings and pairing stay intact.")}
-            .onChange(of: cellular) { _, _ in model.cellularPolicyChanged() }
+
         }
     }
     private var collectionButton: some View {
