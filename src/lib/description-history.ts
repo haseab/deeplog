@@ -2,7 +2,7 @@ import { descriptionSuggestions, isDescriptionSuggestion, type DescriptionComple
 
 const HISTORY_KEY = "deeplog_description_history_v1";
 const MAX_HISTORY = 10000;
-type Evidence = DescriptionParts & { id: number };
+type Evidence = DescriptionParts & { id: number; projectId?: number };
 const normalize = (text: string) => text.trim().toLocaleLowerCase();
 
 export function readDescriptionHistory(): Evidence[] {
@@ -13,6 +13,7 @@ export function readDescriptionHistory(): Evidence[] {
       && typeof entry.activity === "string" && typeof entry.context === "string"
       && Array.isArray(entry.items) && entry.items.every((item: unknown) => typeof item === "string"))
       .map((entry) => ({ ...entry,
+        projectId: typeof entry.projectId === "number" && Number.isSafeInteger(entry.projectId) && entry.projectId > 0 ? entry.projectId : undefined,
         activity: isDescriptionSuggestion(entry.activity) ? entry.activity : "",
         items: entry.items.filter(isDescriptionSuggestion),
         context: isDescriptionSuggestion(entry.context) ? entry.context : "",
@@ -20,14 +21,15 @@ export function readDescriptionHistory(): Evidence[] {
   } catch { return []; }
 }
 
-export function rememberDescriptionHistory(entries: Array<{ id: number; description: string }>): void {
+export function rememberDescriptionHistory(entries: Array<{ id: number; description: string; project_id?: number | null }>): void {
   try {
     const existing = readDescriptionHistory();
     const byId = new Map(existing.map((entry) => [entry.id, entry]));
     for (const entry of entries) {
       // Replacing by source entry ID prevents reloads from adding evidence and
       // removes the old relationship when a description is edited.
-      byId.set(entry.id, { id: entry.id, ...descriptionSuggestions(entry.description) });
+      byId.set(entry.id, { id: entry.id, ...descriptionSuggestions(entry.description),
+        projectId: typeof entry.project_id === "number" && Number.isSafeInteger(entry.project_id) && entry.project_id > 0 ? entry.project_id : undefined });
     }
     localStorage.setItem(HISTORY_KEY, JSON.stringify([...byId.values()].slice(-MAX_HISTORY)));
   } catch {
@@ -61,4 +63,26 @@ export function descriptionEvidence(completion: DescriptionCompletion): Map<stri
     }
   }
   return scores;
+}
+
+/** Keep distinct context/project choices, ranked by the current description. */
+export function contextProjectSuggestions(completion: DescriptionCompletion): Map<string, number[]> {
+  const choices = new Map<string, Map<number, { specificity: number; count: number }>>();
+  const activity = normalize(completion.activity);
+  const items = new Set(completion.items.map(normalize).filter(Boolean));
+  for (const past of readDescriptionHistory()) {
+    if (past.projectId === undefined || !past.context) continue;
+    const key = normalize(past.context);
+    const projects = choices.get(key) ?? new Map<number, { specificity: number; count: number }>();
+    choices.set(key, projects);
+    const sameActivity = !!activity && normalize(past.activity) === activity;
+    const sharedItem = past.items.some(item => items.has(normalize(item)));
+    const specificity = sharedItem ? (sameActivity ? 3 : 2) : sameActivity ? 1 : 0;
+    const current = projects.get(past.projectId);
+    if (!current || specificity > current.specificity) projects.set(past.projectId, { specificity, count: 1 });
+    else if (specificity === current.specificity) current.count++;
+  }
+  return new Map([...choices].map(([context, projects]) => [context, [...projects]
+    .sort((a, b) => b[1].specificity - a[1].specificity || b[1].count - a[1].count)
+    .map(([projectId]) => projectId)]));
 }

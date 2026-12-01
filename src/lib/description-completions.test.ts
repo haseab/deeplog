@@ -248,3 +248,30 @@ it("filters previously cached overlong suggestions even when they were selected"
     expect(readDescriptionItems(section)).toEqual([]);
   }
 });
+
+
+it("offers distinct projects for a context and ranks the matching description first", async () => {
+  const { descriptionCompletion } = await import("./description-sections");
+  const { searchDescriptionSections } = await import("./description-completions");
+  updateRecentTimersCache([
+    { id: 11, description: "Writing - Release notes - alpha", project_id: 7, tag_ids: [8] },
+    { id: 12, description: "Planning - Roadmap - ALPHA", project_id: 9, tag_ids: [] },
+    { id: 13, description: "Planning - Roadmap - alpha", project_id: 9, tag_ids: [] },
+  ]);
+  const text = "Writing - Release notes - al";
+  const search = () => searchDescriptionSections(descriptionCompletion(text, text.length)!);
+  expect(search().map(item => item.projectId)).toEqual([7, 9]);
+  expect(search().every(item => item.tagIds.length === 0)).toBe(true);
+  // Editing a source entry replaces its old project association.
+  updateRecentTimersCache([{ id: 11, description: "Writing - Release notes - alpha", project_id: 10, tag_ids: [] }]);
+  expect(search().map(item => item.projectId)).toEqual([10, 9]);
+});
+
+it("keeps the project for newly remembered timers and full descriptions with long items", async () => {
+  const { addToRecentTimers } = await import("./recent-timers-cache");
+  const { descriptionCompletion } = await import("./description-sections");
+  const { searchDescriptionSections } = await import("./description-completions");
+  addToRecentTimers({ id: 51, description: `Writing - ${"Detailed task ".repeat(8)} - alpha`, projectId: 7, tagIds: [], usageCount: 1 });
+  const text = "Writing - Task - al";
+  expect(searchDescriptionSections(descriptionCompletion(text, text.length)!)[0].projectId).toBe(7);
+});

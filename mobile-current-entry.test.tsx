@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import * as React from "react";
+import { trackerCacheScope, writeTrackerCache } from "./src/lib/local-tracker-cache";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const request = vi.hoisted(() => vi.fn());
@@ -34,9 +35,10 @@ function Harness({ entries = [] }: { entries?: TimeEntry[] }) {
     generation,
     "example-account",
   );
-  return <div data-current={state.current?.id ?? "none"}>{state.current?.description}</div>;
+  return <div data-checking={String(state.checking)} data-current={state.current?.id ?? "none"}>{state.current?.description}</div>;
 }
 beforeEach(() => {
+  localStorage.clear();
   generation.current = 0;
   mobile = true;
   request.mockReset();
@@ -88,4 +90,25 @@ it("does not add current-entry polling requests on desktop", async () => {
   mobile = false;
   await React.act(async () => root.render(<Harness />));
   expect(request).not.toHaveBeenCalled();
+});
+
+it("distinguishes an unchecked current timer from a confirmed idle state", async () => {
+  let resolve!: (response: Response) => void;
+  request.mockReturnValue(new Promise<Response>(done => {resolve=done;}));
+  await React.act(async () => root.render(<Harness />));
+  expect(host.querySelector('[data-checking]')?.getAttribute('data-checking')).toBe("true");
+  await React.act(async () => resolve(Response.json({entry:null})));
+  expect(host.querySelector('[data-checking]')?.getAttribute('data-checking')).toBe("false");
+});
+
+it("restores the saved current timer while the network read remains pending", async () => {
+  localStorage.setItem("toggl_session_token", "invented-cached-session");
+  writeTrackerCache(await trackerCacheScope(), "current", { entry: remote });
+  request.mockReturnValue(new Promise(() => {}));
+  await React.act(async () => root.render(<Harness />));
+  await vi.waitFor(async () => {
+    await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(host.querySelector("[data-current]")?.getAttribute("data-current")).toBe("41");
+  });
+  expect(host.textContent).toContain("Example running entry");
 });

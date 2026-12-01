@@ -438,7 +438,7 @@ export function AppSettings({
       <Tooltip>
         <TooltipTrigger asChild>
           <DialogTrigger asChild>
-            <Button variant="ghost" size="icon" className="h-8 w-8">
+            <Button variant="ghost" size="icon" aria-label="Settings" className="h-8 w-8">
               <Settings className="h-4 w-4" />
             </Button>
           </DialogTrigger>
@@ -458,21 +458,22 @@ export function AppSettings({
                 Manage your preferences
               </p>
             </div>
-            <nav className="flex md:flex-col gap-2 md:gap-1 overflow-x-auto md:overflow-x-visible">
+            <nav aria-label="Settings sections" className="grid grid-cols-2 md:flex md:flex-col gap-2 md:gap-1">
               {menuItems.map((item) => {
                 const Icon = item.icon;
                 return (
                   <button
                     key={item.id}
+                    aria-current={activeSection === item.id ? "page" : undefined}
                     onClick={() => setActiveSection(item.id)}
-                    className={`flex items-center gap-2 md:gap-3 px-3 py-2 rounded-lg text-sm transition-colors whitespace-nowrap md:w-full ${
+                    className={`flex min-h-11 min-w-0 items-center gap-2 md:gap-3 px-3 py-2 rounded-lg text-left text-sm transition-colors md:w-full ${
                       activeSection === item.id
                         ? "bg-background text-foreground shadow-sm font-medium"
                         : "text-muted-foreground hover:text-foreground hover:bg-background/50"
                     }`}
                   >
                     <Icon className="h-4 w-4 shrink-0" />
-                    <span className="hidden md:inline">{item.label}</span>
+                    <span>{item.label}</span>
                   </button>
                 );
               })}

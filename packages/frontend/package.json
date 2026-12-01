@@ -1,11 +1,12 @@
 {
   "name": "@deeplog/frontend",
-  "version": "0.1.14",
+  "version": "0.1.26",
   "type": "module",
   "description": "Canonical DeepLog browser components with optional embedding adapters.",
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "shared-react.mjs"
   ],
   "exports": {
     ".": {
@@ -19,7 +20,8 @@
     "./embedded.css": "./dist/embedded.css",
     "./icon.svg": "./dist/icon.svg",
     "./source.json": "./dist/source.json",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./build/shared-react": "./shared-react.mjs"
   },
   "peerDependencies": {
     "react": "^19.0.0",

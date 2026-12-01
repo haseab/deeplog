@@ -1,3 +1,4 @@
+import { connectedWrite } from "./offline-writes";
 import { browserTrackingBackend, TRACKING_BACKEND_HEADER } from "./tracking-backend";
 import { toast } from "./toast";
 import { TOGGL_RATE_LIMIT_CODE, TOGGL_QUOTA_LIMIT_CODE, TogglRateLimitError, retryAfterSeconds } from "./toggl-rate-limit";
@@ -20,7 +21,16 @@ export async function apiFetch(input: string | URL | Request, init?: RequestInit
     if(!headers.has("x-deeplog-request-id"))headers.set("x-deeplog-request-id",headers.get("x-deeplog-sync-request-id")??crypto.randomUUID());
     init={...init,headers};
   }
-  const response = await fetch(input, init);
+  const isEntryWrite = !["GET", "HEAD", "OPTIONS"].includes(method) && /^(?:https?:\/\/[^/]+)?\/api\/time-entries(?:[/?]|$)/.test(url);
+  const writeHeaders = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+  const backend = browserTrackingBackend();
+  const queuedToken = typeof localStorage === "undefined" ? null : localStorage.getItem("toggl_session_token");
+  const send = () => fetch(input instanceof Request ? input.clone() : input, init);
+  const response = isEntryWrite && typeof navigator !== "undefined" && typeof window !== "undefined"
+    ? await connectedWrite(send, { native: writeHeaders.get(TRACKING_BACKEND_HEADER) === "deeplog", signal: init?.signal ?? (input instanceof Request ? input.signal : undefined), validate: () => {
+      if (browserTrackingBackend() !== backend || localStorage.getItem("toggl_session_token") !== queuedToken) throw new Error("Your tracking account changed. Review the pending entry before retrying.");
+    } })
+    : await send();
   if(response.status===401){
     const data=await response.clone().json().catch(()=>null);
     if(data?.code==="DEEPLOG_SIGN_IN_REQUIRED")toast.error("Sign in to DeepLog to access your saved history.",{id:"deeplog-sign-in"});

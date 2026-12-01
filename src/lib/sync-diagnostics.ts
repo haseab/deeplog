@@ -1,3 +1,4 @@
+import { deepLogFrontendHost } from "./frontend-runtime";
 import type { DescriptionDraft } from "./description-sync";
 
 export const SYNC_LOG_LIMIT = 3000;
@@ -101,7 +102,10 @@ export function recordSyncDiagnostic(input: SyncDiagnosticInput): void {
       // Bound hash work as well as disk writes; rapid typing must not flood
       // the crypto worker pool or change event timestamps/order.
       const event = await describe(snapshot, header);
-      await persist({ ...event, pageId });
+      const report = { ...event, pageId };
+      // Host reporting is independent of browser storage availability.
+      try { deepLogFrontendHost().reportSyncDiagnostic?.(report); } catch { /* Best effort. */ }
+      await persist(report);
     }).catch(() => { dropped++; storageFailed = true; }).finally(() => { queued--; });
   } catch { dropped++; storageFailed = true; }
 }

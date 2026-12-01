@@ -1,4 +1,5 @@
 "use client";
+import { trackerCacheScope, readTrackerCache, writeTrackerCache } from "@/lib/local-tracker-cache";
 import { MobileEntryCard } from "./mobile-entry-card";
 import { MobileTimeTracker } from "./mobile-time-tracker";
 import { useMobileCurrentEntry } from "@/hooks/use-mobile-current-entry";
@@ -25,6 +26,7 @@ import { entryMutations } from "@/lib/entry-mutations";
 import { createRowEditorState, updateRowEditorState, remapRowEditorEntry } from "@/lib/row-editor-state";
 import { getCombineEntryPair } from "@/lib/combine-entry-pair";
 import { parseTimeEntryRange } from "@/lib/time-entry-range";
+import { recordTimelineTransition, type TimelineDiagnosticContext } from "@/lib/timeline-diagnostics";
 import { recordSyncDiagnostic } from "@/lib/sync-diagnostics";
 import { recordToastDiagnostic } from "@/lib/toast-diagnostics";
 import { formatTimeEntryRangeLabel } from "@/lib/time-entry-range-label";
@@ -41,6 +43,7 @@ import {
   getLatestUndoToastId,
   hasActiveToast,
   toast,
+  markToastSaving,
   triggerToastSubmit,
   triggerUndo,
 } from "@/lib/toast";
@@ -68,6 +71,9 @@ import {
 } from "@/lib/refresh-timing";
 import { DateRange } from "react-day-picker";
 import { PinnedTimeEntries } from "./pinned-time-entries";
+import { commitEntryDeletion } from "@/lib/entry-deletion";
+import { SyncActivityContext, type SyncActivity } from "@/contexts/sync-activity-context";
+import { MobileUndo } from "./mobile-undo";
 import { SyncStatusBadge } from "./sync-status-badge";
 
 import { Button } from "@/components/ui/button";
@@ -101,6 +107,7 @@ import {
 import {
   incrementTimerUsage,
   updateRecentTimersCache,
+  forgetRecentTimerEntry,
 } from "@/lib/recent-timers-cache";
 import {
   enforceSingleRunningTimeEntry,
@@ -436,7 +443,7 @@ const MemoizedDescriptionCell = React.memo(
               {
                 description: selected.description,
                 projectName: project?.name,
-                tags: tagNames,
+                ...(selected.section === "context" ? {} : { tags: tagNames }),
               },
               () =>
                 incrementTimerUsage(
@@ -1132,29 +1139,30 @@ const MemoizedMobileDatePickerRow = React.memo(
           <PopoverTrigger asChild>
             <Button
               id="date-mobile"
+              aria-label={exactRangeTitle || (date?.from ? `${format(date.from, "PPP")}${date.to ? ` to ${format(date.to, "PPP")}` : ""}` : "Pick a date range")}
               variant={"outline"}
               className={cn(
-                "w-full h-auto min-h-11 rounded-xl py-3 justify-start text-left font-normal border-border/60 hover:border-border transition-all duration-200",
+                "w-full h-10 min-w-0 rounded-lg px-2 py-1 text-xs justify-start text-left font-normal border-border/60 hover:border-border transition-all duration-200",
                 !date && "text-muted-foreground"
               )}
             >
-              <CalendarIcon className="mr-2 h-4 w-4 text-muted-foreground transition-colors group-hover:text-foreground" />
-              {exactRangeLabel ? (
-                <span className="min-w-0 whitespace-normal leading-tight" data-testid="datetime-range" title={exactRangeTitle}>
+              <CalendarIcon className="mr-1.5 h-3.5 w-3.5 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground" />
+              <span className="min-w-0 truncate">{exactRangeLabel ? (
+                <span className="min-w-0 truncate leading-tight" data-testid="datetime-range" title={exactRangeTitle}>
                   {exactRangeLabel}
                 </span>
               ) : date?.from ? (
-                date.to ? (
+                date.to && date.from.getTime() !== date.to.getTime() ? (
                   <>
-                    {format(date.from, "MMM dd")} -{" "}
-                    {format(date.to, "MMM dd, y")}
+                    {format(date.from, date.from.getFullYear() === date.to.getFullYear() ? "MMM d" : "MMM d, yy")} -{" "}
+                    {format(date.to, date.to.getFullYear() === new Date().getFullYear() ? "MMM d" : "MMM d, yy")}
                   </>
                 ) : (
-                  format(date.from, "LLL dd, y")
+                  format(date.from, date.from.getFullYear() === new Date().getFullYear() ? "MMM d" : "MMM d, yy")
                 )
               ) : (
                 <span>Pick a date range</span>
-              )}
+              )}</span>
             </Button>
           </PopoverTrigger>
           <PopoverContent className="w-auto p-0 border-border/60" align="start">
@@ -1210,18 +1218,21 @@ const MemoizedMobileButtonsRow = React.memo(
     handleSearchClick,
     searchOpen,
     searchControls,
+    mobileSettings,
   }: MemoizedMobileButtonsRowProps) {
     return (
-      <div className="space-y-3">
-        <div className="flex min-h-11 items-center gap-2">
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-            <SyncStatusBadge status={syncStatus || "synced"} lastSyncTime={lastSyncTime} onReauthenticate={handleReauthenticate} onRetry={() => fetchData()} onCancelSync={handleCancelSync}/>
+      <div className="contents">
+        <div className="flex min-h-10 flex-wrap justify-end items-center gap-1">
+          <div className="flex min-w-0 items-center gap-1">
+            <SyncStatusBadge compact className="h-10 w-10" status={syncStatus || "synced"} lastSyncTime={lastSyncTime} onReauthenticate={handleReauthenticate} onRetry={() => fetchData()} onCancelSync={handleCancelSync}/>
+            <MobileUndo />
             <EncryptionStatus isE2EEEnabled={encryption.isE2EEEnabled} isUnlocked={encryption.isUnlocked} onLock={handleLockEncryption} onUnlock={handleUnlockEncryption}/>
           </div>
-          <Button variant="outline" size="icon" className="h-11 w-11 shrink-0 rounded-xl" aria-label="Refresh time entries" onClick={() => fetchData()}><RotateCcw className="h-4 w-4"/></Button>
-          <div className="[&_button]:h-11 [&_button]:w-11 [&_button]:rounded-xl"><TimelineSearchButton active={searchOpen} onClick={handleSearchClick}/></div>
+
+          <div className="[&_button]:h-10 [&_button]:w-10 [&_button]:rounded-xl"><TimelineSearchButton active={searchOpen} onClick={handleSearchClick}/></div>
+          {mobileSettings && <div className="[&_button]:h-10 [&_button]:w-10">{mobileSettings}</div>}
         </div>
-        {searchOpen && <div className="min-w-0">{searchControls}</div>}
+        {searchOpen && <div className="col-span-2 min-w-0">{searchControls}</div>}
       </div>
     );
   },
@@ -1230,6 +1241,7 @@ const MemoizedMobileButtonsRow = React.memo(
     nextProps: MemoizedMobileButtonsRowProps
   ) => {
     return (
+      prevProps.mobileSettings === nextProps.mobileSettings &&
       prevProps.syncStatus === nextProps.syncStatus &&
       prevProps.lastSyncTime?.getTime() === nextProps.lastSyncTime?.getTime() &&
       prevProps.encryption.isE2EEEnabled ===
@@ -1496,7 +1508,7 @@ const MemoizedTableRow = React.memo(
     onSplit: (entry: TimeEntry) => void;
     onCombine: (entry: TimeEntry) => void;
     onCombineReverse: (entry: TimeEntry) => void;
-    onStartEntry: (entry: TimeEntry) => void;
+    onStartEntry: (entry: TimeEntry, minutesAgo?: number) => void;
     onStopTimer: (entry: TimeEntry) => void;
     isPinned: boolean;
     projects: Project[];
@@ -1564,7 +1576,7 @@ const MemoizedTableRow = React.memo(
           onKeyDownCapture={reviewPending}
           title={entry.bulkPendingDelete ? "Pending deletion. Review bulk edits to undo." : entry.bulkLocked ? "Pending bulk edit. Click to review." : undefined}
           className={cn(
-            "md:hidden hover:bg-accent/20 border-border/40 group",
+            isRunningTimeEntry(entry) ? "hidden" : "md:hidden hover:bg-accent/20 border-border/40 group",
             entry.bulkPendingDelete && "opacity-50 [&_td]:line-through",
             isNewlyLoaded && "bg-blue-100 dark:bg-blue-900/50",
             isInSelectedRange &&
@@ -1583,14 +1595,14 @@ const MemoizedTableRow = React.memo(
               onDescription={onDescriptionSave(entry.id)}
               onTime={onTimeChange(entry.id)} onDuration={onDurationChange(entry.id)}
               onProject={onProjectChange(entry.id)} onTags={onTagsChange(entry.id)}
-              onStart={() => onStartEntry(entry)} onStop={() => onStopTimer(entry)}
+              onStart={minutesAgo => onStartEntry(entry, minutesAgo)} onStop={() => onStopTimer(entry)}
               onEditing={(field, open, instance) => {
                 if (field === "time") setIsTimeEditorOpen(entry.id, open, instance);
                 else if (field === "project") setIsProjectSelectorOpen(entry.id, open, instance);
                 else if (field === "tags") setIsTagSelectorOpen(entry.id, open, instance);
-                else setIsEditingCell(entry.id, open, field, instance);
+                else setIsEditingCell(entry.id, open, field === "entry" ? "description" : field, instance);
               }}
-              status={<span data-bulk-status><DescriptionDraftIcon entryId={entry.id} rowStatus={syncStatus} onRetry={onRetrySync}/></span>}
+              status={<span data-bulk-status><DescriptionDraftIcon showLabel entryId={entry.id} rowStatus={syncStatus} onRetry={onRetrySync}/></span>}
               actions={<MemoizedActionsMenu
                 entryId={entry.id} onPin={() => onPin(entry)} onUnpin={() => onUnpin(entry.id.toString())} isPinned={isPinned}
                 onSplit={() => onSplit(entry)} onCombine={() => onCombine(entry)} onCombineReverse={() => onCombineReverse(entry)}
@@ -2034,7 +2046,8 @@ const MemoizedTableRow = React.memo(
 
 export function TimeTrackerTable({
   onFullscreenChange,
-}: { onFullscreenChange?: (isFullscreen: boolean) => void } = {}) {
+  mobileSettings,
+}: { onFullscreenChange?: (isFullscreen: boolean) => void; mobileSettings?: React.ReactNode } = {}) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const [searchOpen, setSearchOpen] = React.useState(searchParams.get("view") === "search");
@@ -2267,7 +2280,17 @@ export function TimeTrackerTable({
     return () => clearTimeout(midnightTimer);
   }, [isRollingDateRange, timeZone, specialMode]);
 
-  const [timeEntries, setTimeEntries, timeEntriesRef] = useOptimisticEntries<TimeEntry>();
+  const timelineTransitionContext = React.useRef<Partial<TimelineDiagnosticContext>>({});
+  const [timeEntries, setTimeEntries, timeEntriesRef] = useOptimisticEntries<TimeEntry>((previous, next) => {
+    const from = date?.fromValue ?? (date?.from ? format(date.from, "yyyy-MM-dd") : undefined);
+    const to = date?.toValue ?? (date?.to ? format(date.to, "yyyy-MM-dd") : undefined);
+    const range = from && to ? parseTimeEntryRange(from, to, timeZone) : null;
+    recordTimelineTransition(previous, next, {
+      source: "local", from, to, timeZone, rolling: isRollingDateRange,
+      rangeStart: range?.start.getTime(), rangeEnd: range?.endExclusive.getTime(),
+      ...timelineTransitionContext.current,
+    });
+  });
   const bulk = useBulkTransactions({
     account: bulkAccount, reviewing: bulkHistoryOpen || searchBulkOpen || multiSelectMenuOpen,
     current: () => timeEntriesRef.current,
@@ -2530,6 +2553,7 @@ export function TimeTrackerTable({
   // Track last selection direction for toggle behavior
   const lastSelectionDirectionRef = React.useRef<"up" | "down" | null>(null);
   const pendingCreateEntryIdsRef = React.useRef<Set<number>>(new Set());
+  const deletedEntryIdsRef = React.useRef(new Set<number>());
   const pendingEntryToastControllersRef = React.useRef<
     Map<number, { submit: () => boolean; cancel: () => boolean }>
   >(new Map());
@@ -2824,6 +2848,16 @@ export function TimeTrackerTable({
     entrySyncStatusRef.current = entrySyncStatus;
   }, [entrySyncStatus]);
 
+  React.useEffect(() => {
+    const warn = (event: BeforeUnloadEvent) => {
+      if ([...entrySyncStatusRef.current.values()].some(status => status === "pending" || status === "syncing" || status === "error")) {
+        event.preventDefault(); event.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, []);
+
   // Toast duration - read from localStorage (default 4000ms)
   const toastDuration = React.useMemo(() => {
     if (typeof window !== "undefined") {
@@ -2833,22 +2867,29 @@ export function TimeTrackerTable({
     return 4000;
   }, []);
 
+  const entryMutationVersionsRef = React.useRef(new Map<number, number>());
+
   const showUpdateToast = React.useCallback(
     (
       message: string,
       entryId: number,
       undoAction: () => void,
       apiCall: () => Promise<void>,
-      onCommit?: () => void
+      onCommit?: () => void,
+      onFailure?: () => void
     ) => {
+      const version = (entryMutationVersionsRef.current.get(entryId) ?? 0) + 1;
+      entryMutationVersionsRef.current.set(entryId, version);
+      const isCurrent = () => entryMutationVersionsRef.current.get(entryId) === version;
       // Store the retry function for this entry
       const existingRetry = entryRetryFunctions.current.get(entryId);
       if (existingRetry) {
       }
-      entryRetryFunctions.current.set(entryId, async () => {
+      const retry = async () => {
         await entryMutations.run([entryId], apiCall);
         onCommit?.();
-      });
+      };
+      entryRetryFunctions.current.set(entryId, retry);
 
       let toastDismissed = false;
       const state = { apiCallStarted: false };
@@ -2860,7 +2901,7 @@ export function TimeTrackerTable({
         void operation.run().catch(() => {});
         return true;
       };
-      const toastId: string | number | undefined = toast(message, {
+      const toastId: string | number | undefined = toast(message === "Deletion pending" ? "Deletion pending · Undo available" : "Changes pending · Undo available", {
         action: {
           label: "Undo (⌘Z)",
           onClick: () => {
@@ -2869,7 +2910,7 @@ export function TimeTrackerTable({
             if (!cancelled) return;
             toastDismissed = true;
             // Clear retry function since user is undoing
-            entryRetryFunctions.current.delete(entryId);
+            if (entryRetryFunctions.current.get(entryId) === retry) entryRetryFunctions.current.delete(entryId);
             undoAction();
           },
         },
@@ -2887,10 +2928,12 @@ export function TimeTrackerTable({
 
         // Mark that API call has started - toast can no longer be cancelled
         state.apiCallStarted = true;
+        if (toastId !== undefined) markToastSaving(toastId, message === "Deletion pending" ? "Deleting entry…" : "Saving changes…");
         recordToastDiagnostic({ event: "mutation.started", entryId, toastId });
 
         // Mark as syncing
         setEntrySyncStatus((prev) => {
+          if (!isCurrent()) return prev;
           const next = new Map(prev);
           next.set(entryId, "syncing");
           entrySyncStatusRef.current = next;
@@ -2910,12 +2953,13 @@ export function TimeTrackerTable({
 
           // Mark as synced and clear retry function
           setEntrySyncStatus((prev) => {
+            if (!isCurrent()) return prev;
             const next = new Map(prev);
             next.set(entryId, "synced");
             entrySyncStatusRef.current = next;
             return next;
           });
-          entryRetryFunctions.current.delete(entryId);
+          if (entryRetryFunctions.current.get(entryId) === retry) entryRetryFunctions.current.delete(entryId);
 
           // Dismiss the toast now that API succeeded
           if (toastId !== undefined) {
@@ -2925,6 +2969,7 @@ export function TimeTrackerTable({
           // Clear synced status after 2 seconds
           setTimeout(() => {
             setEntrySyncStatus((prev) => {
+              if (!isCurrent()) return prev;
               const next = new Map(prev);
               // Do not let an older completion timer erase a newer pending
               // transaction started during this two-second confirmation.
@@ -2945,6 +2990,7 @@ export function TimeTrackerTable({
 
           // Mark as error - DON'T revert the UI, let user see the error and retry
           setEntrySyncStatus((prev) => {
+            if (!isCurrent()) return prev;
             const next = new Map(prev);
             next.set(entryId, "error");
             entrySyncStatusRef.current = next;
@@ -2963,8 +3009,9 @@ export function TimeTrackerTable({
 
       const operation = entryMutations.reserve([entryId], submitOperation);
       void operation.completion.catch(() => {
+        onFailure?.();
         if (toastId !== undefined) toast.dismiss(toastId);
-        setEntrySyncStatus(previous => new Map(previous).set(entryId, "error"));
+        if (isCurrent()) setEntrySyncStatus(previous => new Map(previous).set(entryId, "error"));
       });
       const timeoutId = setTimeout(submitNow, toastDuration);
       const cancel = () => {
@@ -4373,57 +4420,44 @@ export function TimeTrackerTable({
         (e) => e.id === entryToDelete.id
       );
 
-      setTimeEntries((currentEntries) => {
-        const originalEntries = [...currentEntries];
-
-        // Create filtered entries
-        const filteredEntries = currentEntries.filter(
-          (entry) => entry.id !== entryToDelete.id
-        );
-
-        queueEntryMutation(
-          "Time entry deleted.",
-          entryToDelete.id,
-          () => {
-            setTimeEntries(originalEntries);
-          },
-          async () => {
-            const sessionToken = localStorage.getItem("toggl_session_token");
-            const response = await apiFetch(
-              `/api/time-entries/${entryToDelete.id}`,
-              {
-                method: "DELETE",
-                headers: {
-                  "x-toggl-session-token": sessionToken || "",
-                },
-              }
-            );
-
-            if (!response.ok) {
-              const errorText = await response.text();
-              console.error(`[handleDelete] ❌ DELETE FAILED:`, {
-                status: response.status,
-                errorText,
-                entryId: entryToDelete.id,
-              });
-
-              let errorMessage = `Failed to delete entry (${response.status})`;
-              if (response.status === 401) {
-                errorMessage =
-                  "Authentication failed. Please check your API key";
-              } else if (response.status === 403) {
-                errorMessage = "Permission denied";
-              } else if (response.status === 404) {
-                errorMessage = "Entry not found";
-              }
-
-              throw new Error(errorMessage);
-            }
-          }
-        );
-
-        return filteredEntries;
-      });
+      if (syncQueueRef.current.isTempId(entryToDelete.id)) {
+        toast.info("Wait for this new entry to finish saving before deleting it.");
+        return;
+      }
+      // Register the operation outside a React state updater. Removing the row
+      // must not be responsible for scheduling its server write.
+      beginClientMutation();
+      const restore = () => {
+        deletedEntryIdsRef.current.delete(entryToDelete.id);
+        setTimeEntries(current => {
+          if (current.some(entry => entry.id === entryToDelete.id)) return current;
+          return [...current, entryToDelete].sort((a, b) => Date.parse(b.start) - Date.parse(a.start) || b.id - a.id);
+        });
+      };
+      const remove = () => {
+        deletedEntryIdsRef.current.add(entryToDelete.id);
+        setTimeEntries(current => current.filter(entry => entry.id !== entryToDelete.id));
+      };
+      remove();
+      setSearchNeedsRefresh(true);
+      entrySyncStatusRef.current = new Map(entrySyncStatusRef.current).set(entryToDelete.id, "pending");
+      setEntrySyncStatus(new Map(entrySyncStatusRef.current));
+      showUpdateToast("Deletion pending", entryToDelete.id, () => {
+        restore();
+        entrySyncStatusRef.current.delete(entryToDelete.id);
+        setEntrySyncStatus(new Map(entrySyncStatusRef.current));
+      }, () => commitEntryDeletion({
+        remove, restore,
+        request: () => apiFetch(`/api/time-entries/${entryToDelete.id}`, {
+          method: "DELETE",
+          headers: { "x-toggl-session-token": localStorage.getItem("toggl_session_token") || "" },
+        }),
+        confirmed: () => {
+          beginClientMutation();
+          forgetRecentTimerEntry(entryToDelete.id);
+          toast.success("Entry deleted");
+        },
+      }), undefined, restore);
 
       // Adjust selector position after deletion
       if (selectedCell && selectedCell.rowIndex === deletedIndex) {
@@ -4445,7 +4479,7 @@ export function TimeTrackerTable({
         });
       }
     },
-    [queueEntryMutation, selectedCell, timeEntries, setTimeEntries]
+    [showUpdateToast, beginClientMutation, selectedCell, timeEntries, setTimeEntries]
   );
 
   const handleDeleteMultiple = React.useCallback((entries: TimeEntry[]) => {
@@ -5382,6 +5416,8 @@ export function TimeTrackerTable({
       const tempId = Math.min(timeBasedTempId, lastStartTempIdRef.current - 1);
       lastStartTempIdRef.current = tempId;
       pendingCreateEntryIdsRef.current.add(tempId);
+      recordSyncDiagnostic({ event: "timeline.create-preview", entryId: tempId,
+        fields: { running: stopTime === undefined, hasStartOverride: startOverride !== undefined } });
       console.log(`[New Entry] Creating entry with temp ID: ${tempId}`);
 
       // Create timestamp once at the start
@@ -5498,6 +5534,7 @@ export function TimeTrackerTable({
           }
 
           const executeStartRequest = async () => {
+            recordSyncDiagnostic({ event: "timeline.create-request", entryId: tempId });
             const response = await apiFetch("/api/time-entries", {
               method: "POST",
               headers: {
@@ -5523,10 +5560,14 @@ export function TimeTrackerTable({
             if (!response.ok) {
               const errorText = await response.text();
               console.error("API Error:", response.status, errorText);
+              recordSyncDiagnostic({ event: "timeline.create-failed", entryId: tempId, fields: { status: response.status } });
               throw new Error("Failed to create entry");
             }
 
-            return response.json();
+            const created = await response.json();
+            recordSyncDiagnostic({ event: "timeline.create-response", entryId: created.id,
+              fields: { temporaryId: tempId, status: response.status, running: isRunningTimeEntry(created) } });
+            return created;
           };
 
           // Multiple Undo toasts may expire together. Serialize their starts
@@ -5723,7 +5764,7 @@ export function TimeTrackerTable({
   );
 
   const handleCopyAndStartEntry = React.useCallback(
-    (entry: TimeEntry) => {
+    (entry: TimeEntry, minutesAgo?: number) => {
       entry = getCurrentEntries().find(current => current.id === entry.id || current.tempId === entry.id) ?? entry;
       // Decrypt description if it's encrypted (due to React.memo caching stale entry objects)
       let description = entry.description;
@@ -5751,13 +5792,16 @@ export function TimeTrackerTable({
         description,
         entry.project_name || "No Project",
         entry.project_color || "#6b7280",
-        entry.tags || []
+        entry.tags || [],
+        undefined,
+        minutesAgo === undefined,
+        minutesAgo === undefined ? undefined : new Date(Date.now() - ([0, 1, 5].includes(minutesAgo) ? minutesAgo : 0) * 60000).toISOString()
       );
     },
     [startNewTimeEntry, encryption, getCurrentEntries]
   );
 
-  const handleStopTimer = React.useCallback(async (entry: TimeEntry) => {
+  const handleStopTimer = React.useCallback(async (entry: TimeEntry, onUndo?: () => void) => {
     beginClientMutation();
     entry = getCurrentEntries().find(current => current.id === entry.id || current.tempId === entry.id) ?? entry;
     const now = new Date();
@@ -5785,36 +5829,20 @@ export function TimeTrackerTable({
 
     if (wasQueued) return true;
 
-    try {
-      const sessionToken = localStorage.getItem("toggl_session_token");
-      const response = await apiFetch(`/api/time-entries/${entry.id}`, {
-        method: "PATCH",
-        headers: {
-          "Content-Type": "application/json",
-          "x-toggl-session-token": sessionToken || "",
-        },
-        body: JSON.stringify({
-          stop,
-        }),
+    const original = entry;
+    setTimeEntries(previous => previous.map(row => row.id === original.id ? { ...row, stop, duration: durationInSeconds } : row));
+    queueEntryMutation("Timer stopped", entry.id,
+      () => { setTimeEntries(previous => previous.map(row => row.id === original.id ? original : row)); onUndo?.(); },
+      async () => {
+        const response = await apiFetch(`/api/time-entries/${original.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json", "x-toggl-session-token": localStorage.getItem("toggl_session_token") || "" },
+          body: JSON.stringify({ stop }),
+        });
+        if (!response.ok) throw new Error("Failed to stop timer. Retry from the entry status.");
       });
-
-      if (!response.ok) throw new Error("Failed to stop timer");
-
-      // Update the time entries to reflect the stopped timer
-      setTimeEntries((prev) =>
-        prev.map((e) =>
-          e.id === entry.id
-            ? { ...e, stop, duration: durationInSeconds }
-            : e
-        )
-      );
-      return true;
-    } catch (error) {
-      console.error("Error stopping timer:", error);
-      if (!(error instanceof TogglRateLimitError)) toast.error("Failed to stop timer");
-      return false;
-    }
-  }, [handleUpdateWithQueue, getCurrentEntries, setTimeEntries, beginClientMutation]);
+    return true;
+  }, [handleUpdateWithQueue, getCurrentEntries, setTimeEntries, beginClientMutation, queueEntryMutation]);
 
   // Add a ref to track last fetch time for global debouncing
   const lastFetchTimeRef = React.useRef(0);
@@ -5931,11 +5959,23 @@ export function TimeTrackerTable({
 
   React.useEffect(() => {
     const controller = new AbortController();
+    let fresh = false;
+    void trackerCacheScope().then(scope => {
+      const cached = readTrackerCache<{ account: string; projects?: Project[]; tags?: Tag[] }>(scope, "options");
+      if (controller.signal.aborted || fresh || !cached?.account) return;
+      setBulkAccount(cached.account);
+      setSearchReady(true);
+      if (cached.projects) { setProjects(cached.projects); projectsRef.current = cached.projects; }
+      if (cached.tags) { setAvailableTags(cached.tags); availableTagsRef.current = cached.tags; }
+    });
     void apiFetch(searchOpen || contextId ? "/api/time-entries/search/options" : "/api/time-entries/search/options?account_only=1", {
       headers: { "x-toggl-session-token": localStorage.getItem("toggl_session_token") || "" }, signal: controller.signal,
     }).then(async response => {
       if (!response.ok) throw new Error("Could not load projects and tags. Reload to retry.");
       const data = await response.json();
+      if (controller.signal.aborted) return;
+      fresh = true;
+      writeTrackerCache(await trackerCacheScope(), "options", data);
       if (controller.signal.aborted) return;
       setBulkAccount(data.account ?? "");
       if (searchOpen && data.account) {
@@ -5999,6 +6039,11 @@ export function TimeTrackerTable({
       const fromDate = date.fromValue ?? format(date.from, "yyyy-MM-dd");
       const toDate = date.toValue ?? format(date.to, "yyyy-MM-dd");
 
+      recordSyncDiagnostic({ event: "timeline.refresh-start", requestId: refreshTiming.requestId,
+        fields: { from: fromDate, to: toDate, timeZone, resetData, showLoadingState,
+          preservePagination, rolling: isRollingDateRange, generation: mutationGenerationAtStart,
+          localCount: timeEntriesRef.current.length, page: currentPageRef.current } });
+
       // A manual resync refreshes every page the user has already loaded in
       // one request. Normal resets (such as a date change) still start at one
       // page, and subsequent Load More requests remain 100 entries each.
@@ -6013,6 +6058,24 @@ export function TimeTrackerTable({
       const sessionToken = localStorage.getItem("toggl_session_token");
 
       try {
+        const cacheScope = await trackerCacheScope();
+        const cacheKey = JSON.stringify([fromDate, toDate, timeZone]);
+        if (resetData && !timeEntriesRef.current.length && !syncAbortController.signal.aborted) {
+          type CachedTimeline = { timeEntries: TimeEntry[]; projects: Project[]; tags: Tag[]; pagination: { hasMore: boolean } };
+          const exact = readTrackerCache<CachedTimeline>(cacheScope, cacheKey);
+          const cached = exact ?? readTrackerCache<CachedTimeline>(cacheScope, "latest-timeline");
+          if (cached && Array.isArray(cached.timeEntries) && Array.isArray(cached.projects)) {
+            const range = parseTimeEntryRange(fromDate, toDate, timeZone);
+            setTimeEntries(exact || !range ? cached.timeEntries : cached.timeEntries.filter(entry => {
+              const start = Date.parse(entry.start);
+              return start >= range.start.getTime() && start < range.endExclusive.getTime();
+            }));
+            setProjects(cached.projects);
+            setAvailableTags(cached.tags ?? []);
+            setHasMore(cached.pagination?.hasMore ?? false);
+            setLoading(false);
+          }
+        }
         setSyncStatus("syncing");
         const response = await apiFetch(
           `/api/time-entries?from_date=${encodeURIComponent(fromDate)}&to_date=${encodeURIComponent(toDate)}&timezone=${encodeURIComponent(timeZone)}&page=${pageToFetch}&limit=${limit}&sync_nonce=${now}${snapshot ? `&snapshot=${encodeURIComponent(snapshot)}` : ""}`,
@@ -6039,6 +6102,11 @@ export function TimeTrackerTable({
 
         const data = await response.json();
         refreshTiming.decoded = performance.now();
+        recordSyncDiagnostic({ event: "timeline.refresh-response", requestId: refreshTiming.requestId,
+          fields: { status: response.status, serverCount: Array.isArray(data.timeEntries) ? data.timeEntries.length : -1,
+            serverRunning: Array.isArray(data.timeEntries) ? data.timeEntries.filter(isRunningTimeEntry).length : -1,
+            validShape: !!(data.timeEntries && data.projects && data.pagination),
+            protectedCount: entrySyncStatusRef.current.size, generation: clientMutationGenerationRef.current } });
 
         if (typeof data.profileTimeZone === "string") {
           setProfileTimeZone(data.profileTimeZone);
@@ -6049,14 +6117,26 @@ export function TimeTrackerTable({
           activeSyncAbortControllerRef.current !== syncAbortController ||
           clientMutationGenerationRef.current !== mutationGenerationAtStart
         ) {
+          recordSyncDiagnostic({ event: "timeline.refresh-ignored", requestId: refreshTiming.requestId,
+            fields: { aborted: syncAbortController.signal.aborted,
+              replaced: activeSyncAbortControllerRef.current !== syncAbortController,
+              mutationChanged: clientMutationGenerationRef.current !== mutationGenerationAtStart } });
           reportRefreshTiming(refreshTiming, "superseded");
           return;
         }
 
         timelineSnapshotRef.current = typeof data.snapshot === "string" ? { scope: snapshotScope, id: data.snapshot } : null;
 
+        // State transitions below are synchronous; attach their originating request.
+        timelineTransitionContext.current = { source: resetData ? "refresh" : "pagination", requestId: refreshTiming.requestId,
+          serverEntryIds: Array.isArray(data.timeEntries) ? data.timeEntries.map((entry: TimeEntry) => entry.id) : undefined };
         // Handle the new response structure
         if (data.timeEntries && data.projects && data.pagination) {
+          if (resetData) {
+            const snapshot = { timeEntries: data.timeEntries, projects: data.projects, tags: data.tags ?? [], pagination: data.pagination };
+            writeTrackerCache(cacheScope, cacheKey, snapshot);
+            writeTrackerCache(cacheScope, "latest-timeline", snapshot);
+          }
           const combineEntryIds = new Set(
             Array.from(activeCombineEntryIdsRef.current.keys(), id =>
               syncQueueRef.current.getRealId(id) ?? id
@@ -6066,7 +6146,7 @@ export function TimeTrackerTable({
           // their stale server rows for both refreshes and pagination.
           const localEntryIds = new Set(timeEntriesRef.current.map(entry => entry.id));
           data.timeEntries = data.timeEntries.filter((entry: TimeEntry) =>
-            !combineEntryIds.has(entry.id) || localEntryIds.has(entry.id)
+            !deletedEntryIdsRef.current.has(entry.id) && (!combineEntryIds.has(entry.id) || localEntryIds.has(entry.id))
           );
           if (resetData) {
             // Update recent timers cache with new entries
@@ -6186,6 +6266,9 @@ export function TimeTrackerTable({
           }
         }
       } catch (error) {
+        recordSyncDiagnostic({ event: "timeline.refresh-error", requestId: refreshTiming.requestId,
+          fields: { aborted: syncAbortController.signal.aborted, status: refreshTiming.status,
+            superseded: activeSyncAbortControllerRef.current !== syncAbortController } });
         reportRefreshTiming(refreshTiming, syncAbortController.signal.aborted ? "aborted" : "failed");
         const wasAborted =
           syncAbortController.signal.aborted ||
@@ -6239,6 +6322,7 @@ export function TimeTrackerTable({
           throw error;
         }
       } finally {
+        timelineTransitionContext.current = {};
         if (!refreshTiming.ready && !refreshTiming.sent) reportRefreshTiming(refreshTiming, "failed");
         const isCurrentRequest =
           activeSyncAbortControllerRef.current === syncAbortController;
@@ -6254,7 +6338,7 @@ export function TimeTrackerTable({
         }
       }
     },
-    [date, timeZone, setProfileTimeZone, setTimeEntries, timeEntriesRef, specialMode, loadSpecialData]
+    [date, timeZone, setProfileTimeZone, setTimeEntries, timeEntriesRef, specialMode, loadSpecialData, isRollingDateRange]
   );
 
   // Load more function for infinite scrolling
@@ -6666,13 +6750,16 @@ export function TimeTrackerTable({
       debouncedFetch();
     };
 
+    const handleOnline = () => { isMounted = true; lastFetchTime = 0; debouncedFetch(); };
     document.addEventListener("visibilitychange", handleVisibilityChange);
     window.addEventListener("focus", handleFocus);
+    window.addEventListener("online", handleOnline);
 
     return () => {
       clearTimeout(mountTimer);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       window.removeEventListener("focus", handleFocus);
+      window.removeEventListener("online", handleOnline);
     };
   }, [
     fetchData,
@@ -7176,6 +7263,7 @@ export function TimeTrackerTable({
   // With no active sync, Escape continues through the existing UI handlers.
   React.useEffect(() => {
     const handleSyncCancelKeyDown = (e: KeyboardEvent) => {
+      if (deepLogFrontendHost().isActive?.() === false) return;
       if (e.key === "Escape" && handleCancelSync()) {
         e.preventDefault();
         e.stopPropagation();
@@ -7193,6 +7281,7 @@ export function TimeTrackerTable({
   // at window capture. Keep the current editor and its unsaved changes intact.
   React.useEffect(() => {
     const handleRetraceKeyDown = (e: KeyboardEvent) => {
+      if (deepLogFrontendHost().isActive?.() === false) return;
       if (
         e.defaultPrevented || e.isComposing ||
         document.documentElement.hasAttribute("data-settings-open") ||
@@ -7221,6 +7310,7 @@ export function TimeTrackerTable({
   // Capture before row editors, while preserving unsaved edits and selection.
   React.useEffect(() => {
     const handleAnalyticsKeyDown = (e: KeyboardEvent) => {
+      if (deepLogFrontendHost().isActive?.() === false) return;
       if (e.defaultPrevented || e.isComposing || e.repeat ||
           document.documentElement.hasAttribute("data-settings-open") ||
           document.documentElement.hasAttribute("data-shortcut-recording") ||
@@ -7241,6 +7331,7 @@ export function TimeTrackerTable({
   // Toast actions may submit from anywhere, but text editors own text undo.
   React.useEffect(() => {
     const handleToastActionKeyDown = (e: KeyboardEvent) => {
+      if (deepLogFrontendHost().isActive?.() === false) return;
       if (
         e.key === "Enter" &&
         (e.metaKey || e.ctrlKey) &&
@@ -7304,6 +7395,7 @@ export function TimeTrackerTable({
 
   React.useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (deepLogFrontendHost().isActive?.() === false) return;
       if (document.documentElement.hasAttribute("data-settings-open") || searchBulkOpen || bulkHistoryOpen) return;
       if ((e.target as HTMLElement | null)?.closest?.("[data-entry-search-controls]")) return;
       // Log ALL 'c' key presses to debug Option+C with comprehensive event properties
@@ -8687,6 +8779,7 @@ export function TimeTrackerTable({
     from: date?.from ? formatDateInTimeZone(date.from, timeZone) : formatDateInTimeZone(subDays(new Date(), 29), timeZone), to: date?.to ? formatDateInTimeZone(date.to, timeZone) : formatDateInTimeZone(new Date(), timeZone),
   };
 
+  const mobileTimer = useMobileCurrentEntry(decryptedEntries, projects, availableTags, clientMutationGenerationRef, bulkAccount);
   const toolbarDate = searchOpen ? searchDate ?? date : date;
   const searchRange = toolbarDate?.from && toolbarDate.to ? {
     from: format(toolbarDate.from, "yyyy-MM-dd"), to: format(toolbarDate.to, "yyyy-MM-dd"),
@@ -8694,7 +8787,7 @@ export function TimeTrackerTable({
   const handleToolbarDateChange = (range: DateRange | undefined) => {
     if (searchOpen) setSearchDate(range); else handleDateChange(range);
   };
-  const searchControls = searchOpen && searchReady ? <EntrySearchControls compact hideDate={!contextId} dateRange={searchRange} initial={appliedSearch ?? recalledSearch ?? initialSearch} projects={projects} tags={availableTags} busy={loading || contextBusy} encrypted={encryption.isE2EEEnabled} onSearch={search => {
+  const searchControls = !searchOpen ? null : !searchReady ? <div role="status" className="flex min-h-11 w-full items-center gap-2 rounded-xl border border-border/60 bg-muted/20 px-3 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />Loading search filters…</div> : <EntrySearchControls compact={!mobileTimer.isMobile} hideDate={!contextId} dateRange={searchRange} initial={appliedSearch ?? recalledSearch ?? initialSearch} projects={projects} tags={availableTags} busy={loading || contextBusy} encrypted={encryption.isE2EEEnabled} onSearch={search => {
           if (bulk.store.hasUnsettled()) { toast.info("Finish or undo pending bulk edits before searching again. Your results are retained."); return; }
           const unsettledDescriptions = [...(descriptionDrafts?.drafts.values() ?? [])].some(draft => draft.status !== "synced");
           if (pendingEntryMutationsRef.current.size || pendingCreateEntryIdsRef.current.size || unsettledDescriptions || [...entrySyncStatusRef.current.values()].some(status => status === "pending" || status === "syncing" || status === "error")) {
@@ -8708,7 +8801,7 @@ export function TimeTrackerTable({
           specialInitializedRef.current = false;
           rememberEntrySearch(sessionStorage, bulkAccount, search);
           setAppliedSearch({ ...search });
-        }} /> : null;
+        }} />;
 
   const combinePreview = entryToCombine
     ? getCombineEntryPair(decryptedEntries, entryToCombine.id, isReverseCombineSingle)
@@ -8739,7 +8832,6 @@ export function TimeTrackerTable({
     [encryption]
   );
 
-  const mobileTimer = useMobileCurrentEntry(decryptedEntries, projects, availableTags, clientMutationGenerationRef, bulkAccount);
   let mobileCurrent = mobileTimer.current;
   if (mobileCurrent && encryption.isE2EEEnabled && !decryptedEntries.some(entry => entry.id === mobileCurrent?.id) && mobileCurrent.description.split(":").length === 3) {
     const key = encryption.getSessionKey();
@@ -8753,25 +8845,42 @@ export function TimeTrackerTable({
     handleDateChange({from: day, to: day});
   };
 
+  const draftStatuses = [...(descriptionDrafts?.drafts.values() ?? [])].map(draft => draft.status);
+  const statuses = [...entrySyncStatus.values()];
+  const syncActivity: SyncActivity = statuses.includes("error") || draftStatuses.some(status => status === "error" || status === "conflict") ? "failed"
+    : statuses.includes("syncing") || (descriptionDrafts?.syncing.size ?? 0) > 0 ? "saving"
+    : statuses.includes("pending") || draftStatuses.some(status => status !== "synced") ? "pending" : null;
+
+  React.useEffect(() => {
+    if (!searchOpen || !mobileTimer.isMobile) return;
+    const frame = requestAnimationFrame(() => tableRef.current?.querySelector("[data-entry-search-controls]")?.scrollIntoView({ block: "nearest" }));
+    return () => cancelAnimationFrame(frame);
+  }, [searchOpen, mobileTimer.isMobile]);
+
   // No need to show unlock dialog - it auto-unlocks from localStorage
 
   return (
+    <SyncActivityContext.Provider value={syncActivity}>
     <EntryViewContext.Provider value={entryView}>
     <TooltipProvider delayDuration={0}>
       <div
         className={cn(
           "overflow-auto overscroll-y-contain",
-          specialMode ? "space-y-4" : "space-y-6",
+          specialMode ? "space-y-3 md:space-y-4" : "space-y-2 md:space-y-6",
           isFullscreen
-            ? "fixed inset-0 z-50 bg-background p-4 pb-48 md:pb-4 fullscreen-mode"
-            : "h-[calc(100dvh-6rem)] rounded-xl border-0 px-0 pb-48 pt-0 md:h-[calc(100vh-8rem)] md:border md:p-6 md:pt-0"
+            ? "fixed inset-0 z-50 bg-background p-4 pb-28 md:pb-4 fullscreen-mode"
+            : "h-full min-h-0 flex-1 rounded-xl border-0 px-0 pb-28 pt-0 md:h-[calc(100vh-8rem)] md:border md:p-6 md:pt-0"
         )}
         ref={tableRef}
         onWheel={() => { if (contextId) setContextScrollEnabled(true); }}
         onTouchMove={() => { if (contextId) setContextScrollEnabled(true); }}
         onKeyDown={event => { if (contextId && ["PageUp", "PageDown", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) setContextScrollEnabled(true); }}
       >
-        {mobileTimer.isMobile && <MobileTimeTracker current={mobileCurrent} entries={decryptedEntries} projects={projects} tags={availableTags} account={bulkAccount} persistDraft={!encryption.isE2EEEnabled} locked={encryption.isE2EEEnabled && !encryption.isUnlocked} unavailable={mobileTimer.unavailable} onToday={mobileToday}
+        {mobileTimer.isMobile && <MobileTimeTracker current={mobileCurrent} checking={mobileTimer.checking} onRetryCurrent={mobileTimer.retry} searchOpen={searchOpen} entries={decryptedEntries} projects={projects} tags={availableTags} account={bulkAccount} persistDraft={!encryption.isE2EEEnabled} locked={encryption.isE2EEEnabled && !encryption.isUnlocked} unavailable={mobileTimer.unavailable} onToday={mobileToday} onEditCurrent={() => {
+            const row = tableRef.current?.querySelector<HTMLButtonElement>(`tr[data-entry-id="${mobileCurrent?.id}"] [aria-label="Edit entry"]`);
+            if (row) row.click();
+            else { mobileToday(); toast.info("Showing today. Tap the running timer again to edit it."); }
+          }}
           onStart={(input,onSaved) => {
             if (bulk.store.hasUnsettled() || (searchOpen && (pendingEntryMutationsRef.current.size || pendingCreateEntryIdsRef.current.size || [...(descriptionDrafts?.drafts.values() ?? [])].some(draft => draft.status !== "synced")))) {
               toast.info("Finish or undo pending edits before starting a timer from search."); return false;
@@ -8783,7 +8892,7 @@ export function TimeTrackerTable({
             mobileToday();
             startNewTimeEntry(input.description, project?.name ?? "No Project", project?.color ?? "#6b7280", availableTags.filter(tag => input.tagIds.includes(tag.id)).map(tag => tag.name), stop, false, start, onSaved);
             return true;
-          }} onStop={async entry => { if(bulk.store.isLocked(entry.id)){setBulkHistoryOpen(true);return false;} mobileTimer.clear(); const stopped = await handleStopTimer(entry); if(!stopped) mobileTimer.restore(entry); return stopped; }} />}
+          }} onStop={async entry => { if(bulk.store.isLocked(entry.id)){setBulkHistoryOpen(true);return false;} mobileTimer.clear(); const stopped = await handleStopTimer(entry, () => mobileTimer.restore(entry)); if(!stopped) mobileTimer.restore(entry); return stopped; }} />}
         {(!!contextId || bulk.batches.length > 0) && <div className="flex flex-wrap items-center justify-end gap-3 pt-4 text-sm">
           {!!contextId && (searchOpen ? <div className="mr-auto min-w-0 flex-1">{searchControls}</div> : <span className="mr-auto text-xs text-muted-foreground">Entry context</span>)}
           {bulk.batches.length > 0 && <Button variant="ghost" size="sm" className="ml-auto h-8 text-xs font-normal text-muted-foreground" onClick={() => setBulkHistoryOpen(true)}>Bulk history{bulk.store.hasUnsettled() ? " · pending" : ""}</Button>}
@@ -8791,6 +8900,7 @@ export function TimeTrackerTable({
             {!searchOpen && <SyncStatusBadge status={syncStatus} lastSyncTime={lastSyncTime} onReauthenticate={handleReauthenticate} onRetry={() => void fetchData(true, true)} onCancelSync={handleCancelSync} />}
             <EncryptionStatus isE2EEEnabled={encryption.isE2EEEnabled} isUnlocked={encryption.isUnlocked} onLock={handleLockEncryption} onUnlock={handleUnlockEncryption} />
             <TimelineSearchButton active={searchOpen} onClick={handleSearchToggle} />
+            {mobileTimer.isMobile && mobileSettings}
             <Tooltip><TooltipTrigger asChild><Button variant="outline" size="icon" aria-label="View Analytics" className="h-8 w-8 rounded-full border-border/40 shadow-none" onClick={() => window.open("https://track.toggl.com/reports/", "_blank")}><BarChart3 className="h-3.5 w-3.5" /></Button></TooltipTrigger><TooltipContent>View Analytics</TooltipContent></Tooltip>
             <Tooltip><TooltipTrigger asChild>
               <Button variant="outline" size="icon" aria-label={isFullscreen ? "Exit fullscreen" : "Fullscreen"} className="h-8 w-8 rounded-full border-border/40 shadow-none transition-colors hover:border-border" onClick={handleFullscreenToggle}>{isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}</Button>
@@ -8867,7 +8977,7 @@ export function TimeTrackerTable({
           ) : !contextId ? (
             <>
               {/* Desktop layout - single row */}
-              <MemoizedDatePickerRow
+              {!mobileTimer.isMobile && <MemoizedDatePickerRow
                 exactRangeLabel={searchOpen && !dateRangesMatch(toolbarDate, date) ? undefined : exactRangeLabel}
                 exactRangeTitle={exactRangeTitle}
                 date={toolbarDate}
@@ -8888,10 +8998,10 @@ export function TimeTrackerTable({
                 handleSearchClick={handleSearchToggle}
                 searchOpen={searchOpen}
                 searchControls={searchControls}
-              />
+              />}
 
               {/* Mobile layout - two rows */}
-              <div className="md:hidden space-y-3">
+              {mobileTimer.isMobile && <div className="md:hidden grid grid-cols-[minmax(0,1fr)_auto] items-start gap-1.5">
                 <MemoizedMobileDatePickerRow
                   exactRangeLabel={searchOpen && !dateRangesMatch(toolbarDate, date) ? undefined : exactRangeLabel}
                   exactRangeTitle={exactRangeTitle}
@@ -8900,6 +9010,7 @@ export function TimeTrackerTable({
                 onResetDate={searchOpen ? () => setSearchDate(getDefaultDateRange(timeZone)) : () => handleDateChange(getDefaultDateRange(timeZone))}
                 />
                 <MemoizedMobileButtonsRow
+                  mobileSettings={mobileSettings}
                   syncStatus={syncStatus}
                   lastSyncTime={lastSyncTime}
                   handleReauthenticate={handleReauthenticate}
@@ -8916,15 +9027,18 @@ export function TimeTrackerTable({
                   searchOpen={searchOpen}
                   searchControls={searchControls}
                 />
-              </div>
+              </div>}
             </>
           ) : null}
         </div>
+        {[...entrySyncStatus.values()].some(status => status === "pending" || status === "syncing" || status === "error") && <div role="status" className="flex flex-wrap items-center gap-2 rounded-xl border border-border/60 bg-muted/30 px-3 py-2 text-sm">
+          {[...entrySyncStatus.values()].includes("error") ? "Some changes could not be saved. Use Retry on the affected entry." : [...entrySyncStatus.values()].includes("syncing") ? "Saving changes to the server…" : "Changes pending · Undo is available until saving starts."}
+        </div>}
         {!!contextId && hasNewerContext && <div ref={newerScroll.ref} className="flex justify-center">
           <Button variant="ghost" className="h-8 rounded-lg text-xs font-normal text-muted-foreground" disabled={loading || contextBusy} onClick={() => { newerScroll.clearError(); void loadSpecialData(false, "newer").catch(() => {}); }}>Load newer entries</Button>
         </div>}
         {searchMode && appliedSearch && !loading && !timeEntries.length && <p className="py-6 text-center text-sm text-muted-foreground">{!appliedSearch ? "Choose your filters and search past entries." : hasMore ? "No matches in the entries checked so far. Load more to continue searching." : "No entries match these filters."}</p>}
-        {loading ? (
+        {loading && !timeEntries.length ? (
           <div className="flex items-center justify-center py-20">
             <div className="flex flex-col items-center space-y-4">
               <div className="w-8 h-8 border-4 border-primary/30 border-t-primary rounded-full animate-spin" />
@@ -9257,5 +9371,6 @@ export function TimeTrackerTable({
       </div>
     </TooltipProvider>
     </EntryViewContext.Provider>
+    </SyncActivityContext.Provider>
   );
 }

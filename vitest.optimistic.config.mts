@@ -5,6 +5,16 @@ export default defineConfig({
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
   test: {
     include: [
+      "src/lib/local-tracker-cache.test.ts",
+      "src/hooks/use-mobile-input-scroll.test.tsx",
+      "src/components/mobile-entry-swipe.test.tsx",
+      "src/lib/offline-writes.test.ts",
+      "src/components/mobile-undo.test.tsx",
+      "src/components/ui/mobile-drawer.test.tsx",
+      "src/hooks/use-mobile-drawer-viewport.test.tsx",
+      "src/lib/human-duration.test.ts",
+      "src/lib/entry-deletion.test.ts",
+      "src/lib/toast-actions.test.ts",
       "mobile-tracking-ui.test.tsx",
       "mobile-entry-card.test.tsx",
       "tracking-home.test.tsx",

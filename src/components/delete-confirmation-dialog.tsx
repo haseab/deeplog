@@ -83,8 +83,8 @@ export function DeleteConfirmationDialog({
             <DialogTitle className="text-left">Delete Time Entry</DialogTitle>
           </div>
           <DialogDescription className="text-left pt-2">
-            Are you sure you want to delete this time entry? This action cannot
-            be undone.
+            Remove this entry? You can undo during the brief pending period.
+            After it is deleted from the server, it cannot be restored here.
           </DialogDescription>
         </DialogHeader>
 

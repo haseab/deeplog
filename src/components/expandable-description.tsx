@@ -50,6 +50,7 @@ interface ExpandableDescriptionProps {
   projects?: Project[];
   availableTags?: Tag[];
   onRecentTimerSelect?: (entry: {
+    section?: "context";
     description: string;
     projectId: number | null;
     tagIds: number[];
@@ -717,7 +718,14 @@ export function ExpandableDescription({
       { from: completion.from, to: completion.to },
       { type: "text", text: insertion }
     ).run();
-    if (inserted) recordDescriptionItemSelection(entry.description, completion.section);
+    if (inserted) {
+      recordDescriptionItemSelection(entry.description, completion.section);
+      if (completion.section === "context" && projects.some(project => project.id === entry.projectId) && onRecentTimerSelect) {
+        justSelectedTimerRef.current = true;
+        onRecentTimerSelect({ ...entry, description: getMarkdownContent(), section: "context" });
+        setIsEditing(false);
+      }
+    }
     setShowRecentTimers(false);
     setHighlightedIndex(0);
   };

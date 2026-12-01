@@ -1,7 +1,7 @@
 import { fuzzyMatch, getRecentTimers, type RecentTimerEntry } from "./recent-timers-cache";
 
 import { readDescriptionItems, descriptionItemStart, removedDescriptionItems } from "./description-item-cache";
-import { descriptionEvidence } from "./description-history";
+import { contextProjectSuggestions, descriptionEvidence } from "./description-history";
 import { descriptionCompletion, descriptionSuggestions, isDescriptionSuggestion, type DescriptionCompletion } from "./description-sections";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 export { descriptionItemStart, rememberDescriptionItems } from "./description-item-cache";
@@ -22,6 +22,7 @@ export function searchDescriptionSections(completion: DescriptionCompletion, lim
     }
   }
   const evidence = descriptionEvidence(completion);
+  const contextProjects = completion.section === "context" ? contextProjectSuggestions(completion) : new Map<string, number[]>();
   const removed = removedDescriptionItems(completion.section);
   const query = completion.query.trim().toLocaleLowerCase();
   return [...candidates.values()].map((item) => {
@@ -39,8 +40,14 @@ export function searchDescriptionSections(completion: DescriptionCompletion, lim
     return { item, key, matches: match.matches, tier, specificity: relationship?.specificity ?? 0, score: match.score + boost };
   }).filter((result) => result.matches && !removed.has(result.key))
     .sort((a, b) => b.tier - a.tier || b.specificity - a.specificity || b.score - a.score)
+    .flatMap(({ item, key }) => {
+      const projects = contextProjects.get(key);
+      return (projects?.length ? projects : [null]).map(projectId => ({
+        id: 0, description: item.description, projectId, tagIds: [], usageCount: item.usageCount,
+      }));
+    })
     .slice(0, limit)
-    .map(({ item }, id) => ({ id, description: item.description, projectId: null, tagIds: [], usageCount: item.usageCount }));
+    .map((item, id) => ({ ...item, id }));
 }
 
 // Map plain-text offsets back to document positions, preserving marks and block

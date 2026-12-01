@@ -70,7 +70,7 @@ export function getRecentTimers(): RecentTimerEntry[] {
 
 export function addToRecentTimers(entry: RecentTimerEntry): void {
   rememberDescriptionItems([entry.description]);
-  rememberDescriptionHistory([entry]);
+  rememberDescriptionHistory([{ ...entry, project_id: entry.projectId }]);
   try {
     const description = getRecentTimerDescription(entry.description);
     if (!description) return;
@@ -351,4 +351,11 @@ export function resetRecentTimerRanking(
   } catch (error) {
     console.error("Failed to reset recent timer ranking:", error);
   }
+}
+
+/** Remove only the deleted source entry, preserving other activity suggestions. */
+export function forgetRecentTimerEntry(entryId: number): void {
+  try {
+    localStorage.setItem(CACHE_KEY, JSON.stringify(readRecentTimersCache().filter(timer => timer.id !== entryId)));
+  } catch { /* Optional suggestions must not interfere with a confirmed deletion. */ }
 }

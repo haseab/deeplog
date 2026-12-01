@@ -83,7 +83,15 @@ it("does not silently switch a private session to Toggl during an outage", async
   localStorage.setItem("toggl_session_token", "deeplog-storage");
   request.mockResolvedValue(Response.json({ error: "unavailable" }, { status: 503 }));
   await render();
-  expect(host.querySelector('[role="alert"]')?.textContent).toContain("temporarily unavailable");
+  expect(host.querySelector('[data-testid="tracker"]')).not.toBeNull();
+  expect(host.querySelector('[role="alert"]')).toBeNull();
   expect(host.querySelector("#sessionToken")).toBeNull();
   expect(browserTrackingBackend()).toBe("deeplog");
+});
+
+it("renders the saved tracker while connection discovery is still pending", async () => {
+  localStorage.setItem("toggl_session_token", "invented-public-session");
+  request.mockReturnValue(new Promise(() => {}));
+  await render();
+  expect(host.querySelector('[data-testid="tracker"]')).not.toBeNull();
 });

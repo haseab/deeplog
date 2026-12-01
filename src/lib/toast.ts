@@ -17,6 +17,9 @@ type ActiveToastActions = {
 // erase an operation that is waiting to be submitted or undone.
 const activeToastActions = new Map<ToastId, ActiveToastActions>();
 let currentToastId: ToastId | null = null;
+const actionListeners = new Set<() => void>();
+const publishActions = () => { for (const listener of actionListeners) listener(); };
+export const subscribeUndo = (listener: () => void) => { actionListeners.add(listener); return () => { actionListeners.delete(listener); }; };
 
 const findLatestToastId = (
   predicate: (actions: ActiveToastActions) => boolean
@@ -32,6 +35,7 @@ const refreshCurrentToastId = () => {
   currentToastId = findLatestToastId(
     (actions) => actions.undo !== null || actions.submit !== null
   );
+  publishActions();
 };
 
 type ToastOptions = NonNullable<Parameters<typeof sonnerToast>[1]> & {
@@ -64,6 +68,7 @@ export const toast: ((message: string, options?: ToastOptions) => ToastId | unde
   lastToast = { message, timestamp: now };
 
   const { submitAction, ...toastOptions } = options || {};
+  if (isActionableToast) toastOptions.className = [toastOptions.className, "mobile-quiet-toast"].filter(Boolean).join(" ");
   const ownedSubmitAction = submitAction || null;
   let shouldSubmitOnDismiss = ownedSubmitAction !== null;
   const runSubmitAction = () => {
@@ -123,6 +128,7 @@ export const toast: ((message: string, options?: ToastOptions) => ToastId | unde
       submit: ownedSubmitAction ? runSubmitAction : null,
     });
     currentToastId = toastId;
+    publishActions();
   }
   return toastId;
 };
@@ -144,6 +150,14 @@ export const triggerUndo = () => {
 export const getLatestUndoToastId = () =>
   findLatestToastId((actions) => actions.undo !== null);
 
+/** A submitted write cannot be undone. Retire only this toast's actions. */
+export const markToastSaving = (toastId: ToastId, message: string) => {
+  activeToastActions.delete(toastId);
+  refreshCurrentToastId();
+  // Sonner merges updates by ID; an omitted action retains the old Undo.
+  sonnerToast.loading(message, { id: toastId, action: null, className: "mobile-quiet-toast" });
+};
+
 // Submit the operation behind the active undo toast immediately.
 export const triggerToastSubmit = () => {
   const toastId = findLatestToastId((actions) => actions.submit !== null);
@@ -162,6 +176,7 @@ export const triggerToastSubmit = () => {
 export const clearUndoAction = () => {
   activeToastActions.clear();
   currentToastId = null;
+  publishActions();
 };
 
 // Export function to check if there's an active toast

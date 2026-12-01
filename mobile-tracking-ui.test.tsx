@@ -65,7 +65,7 @@ it("restores an account-scoped draft and submits its project and tags", async ()
   const p = props();
   await React.act(async () => root.render(<MobileTimeTracker {...p} />));
   await click(button("Start timer"));
-  expect(document.activeElement).toBe(document.querySelector("[role=dialog] h2"));
+  expect(document.activeElement).toBe(document.querySelector("textarea"));
   expect(document.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("Unfinished example");
   await React.act(async () =>
     document
@@ -94,7 +94,7 @@ it("adds past time without invoking Stop", async () => {
   await React.act(async () => root.render(<MobileTimeTracker {...p} />));
   await click(button("New"));
   await click(button("Past time"));
-  await setInput(document.querySelector<HTMLInputElement>('[aria-label="Minutes to add"]')!, "45");
+  await setInput(document.querySelector<HTMLInputElement>('[aria-label="Duration"]')!, "45");
   await React.act(async () =>
     document
       .querySelector("form")!
@@ -126,23 +126,17 @@ it("guards rapid stop taps while an acknowledgement is pending", async () => {
   expect(p.onStop).toHaveBeenCalledTimes(1);
   await React.act(async () => finish(true));
 });
-it("continuing recent work preserves a separate unfinished composer draft", async () => {
+it("selects frequent work into the draft without starting until submitted", async () => {
   const p = props();
-  localStorage.setItem(
-    "deeplog.mobile-draft.v1:example-account",
-    JSON.stringify({ description: "Save for later", projectId: null, tagIds: [] }),
-  );
   await React.act(async () => root.render(<MobileTimeTracker {...p} />));
-  await click(document.querySelector("button .sr-only")!.closest("button")!);
-  expect(p.onStart).toHaveBeenCalledWith({
-    description: entry.description,
-    projectId: 31,
-    tagIds: [51],
-    minutes: null,
-  });
-  expect(
-    JSON.parse(localStorage.getItem("deeplog.mobile-draft.v1:example-account")!).description,
-  ).toBe("Save for later");
+  await click(button("Start timer"));
+  expect(document.activeElement).toBe(document.querySelector("textarea"));
+  await click(document.querySelector("#mobile-timer-suggestions button")!);
+  expect(document.querySelector("textarea")?.value).toBe(entry.description);
+  expect(p.onStart).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(document.querySelector("textarea"));
+  await React.act(async () => { document.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+  expect(p.onStart).toHaveBeenCalledWith({description:entry.description, projectId:31, tagIds:[51], minutes:null}, expect.any(Function));
 });
 it("retains an editable draft when a start is rejected", async () => {
   const p = { ...props(), onStart: vi.fn(() => false) };
@@ -155,4 +149,101 @@ it("retains an editable draft when a start is rejected", async () => {
       .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })),
   );
   expect(document.querySelector("textarea")?.value).toBe("Keep this note");
+});
+
+it("keeps recents out of history and available inside the new timer drawer", async () => {
+  const p = props();
+  await React.act(async () => root.render(<MobileTimeTracker {...p} />));
+  expect(host.querySelector("details")).toBeNull();
+  await click(button("Start timer"));
+  expect(document.querySelector("#mobile-timer-suggestions")?.textContent).toContain(entry.description);
+  await React.act(async () => root.render(<MobileTimeTracker {...p} searchOpen />));
+  expect(host.textContent).not.toContain("Pick up again");
+});
+it("accepts human durations and reports invalid input without closing the form", async () => {
+  const p = props();
+  await React.act(async () => root.render(<MobileTimeTracker {...p} />));
+  await click(button("Add past time"));
+  const submit = async () => React.act(async () => { document.querySelector("form")!.dispatchEvent(new Event("submit", {bubbles:true,cancelable:true})); });
+  await setInput(document.querySelector<HTMLInputElement>('[aria-label="Duration"]')!, "oops"); await submit();
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain("duration"); expect(p.onStart).not.toHaveBeenCalled();
+  await setInput(document.querySelector<HTMLInputElement>('[aria-label="Duration"]')!, "1h 15m"); await submit();
+  expect(p.onStart).toHaveBeenCalledWith(expect.objectContaining({minutes:75}),expect.any(Function));
+});
+
+it("does not offer an active Start action before the current timer is known", async () => {
+  const p = props(); await React.act(async () => root.render(<MobileTimeTracker {...p} checking />));
+  expect(button("Checking timer…").disabled).toBe(true);
+  expect(button("Add past time").disabled).toBe(false);
+  expect(p.onStart).not.toHaveBeenCalled();
+});
+
+it("opens current timer details from the dock without stopping it", async () => {
+  const p = {...props(), current: {...entry, stop: "", duration: -1}, onEditCurrent: vi.fn()};
+  await React.act(async () => root.render(<MobileTimeTracker {...p} />));
+  await click(button("Edit running timer"));
+  expect(p.onEditCurrent).toHaveBeenCalledOnce();
+  expect(p.onStop).not.toHaveBeenCalled();
+});
+
+it("offers all projects and tags independently of description history", async () => {
+  const p = {...props(), projects:[...props().projects, {id:32, name:"Untried project", color:"#456789"}]};
+  await React.act(async () => root.render(<MobileTimeTracker {...p} />));
+  await click(button("Start timer"));
+  await setInput(document.querySelector("textarea")!, "A new activity");
+  await click(button("Choose project"));
+  expect(document.querySelector('[aria-label="Find projects"]')).not.toBeNull();
+  await click(button("Untried project"));
+  await click(button("Choose tags"));
+  await click(document.querySelector('input[type="checkbox"]')!);
+  await click(button("Done"));
+  expect(document.activeElement).toBe(document.querySelector("textarea"));
+  await React.act(async () => { document.querySelector("form")!.dispatchEvent(new Event("submit", {bubbles:true,cancelable:true})); });
+  expect(p.onStart).toHaveBeenCalledWith(expect.objectContaining({description:"A new activity", projectId:32, tagIds:[51]}), expect.any(Function));
+});
+it("completes a description section for a new activity while preserving its chosen project", async () => {
+  localStorage.setItem("deeplog_recent_timers", JSON.stringify([{id:101, description:"Planning - Sample roadmap - Office", projectId:31, tagIds:[51], usageCount:10}]));
+  const p = props();
+  await React.act(async () => root.render(<MobileTimeTracker {...p} />));
+  await click(button("Start timer"));
+  await click(button("Choose project")); await click(button("Example project"));
+  await setInput(document.querySelector("textarea")!, "New activity - Sample");
+  expect(document.querySelector("#mobile-timer-suggestions")?.textContent).toContain("Sample roadmap");
+  await click(document.querySelector("#mobile-timer-suggestions button")!);
+  expect(document.querySelector("textarea")?.value).toBe("New activity - Sample roadmap");
+  await React.act(async () => { document.querySelector("form")!.dispatchEvent(new Event("submit", {bubbles:true,cancelable:true})); });
+  expect(p.onStart).toHaveBeenCalledWith(expect.objectContaining({projectId:31, description:"New activity - Sample roadmap"}),expect.any(Function));
+});
+it("ranks cached descriptions by frequency with their project combinations", async () => {
+  localStorage.setItem("deeplog_recent_timers", JSON.stringify([
+    {id:101,description:"Occasional work",projectId:null,tagIds:[],usageCount:1},
+    {id:102,description:"Frequent work",projectId:31,tagIds:[51],usageCount:12},
+  ]));
+  await React.act(async () => root.render(<MobileTimeTracker {...props()} />));
+  await click(button("Start timer"));
+  expect(document.querySelector("#mobile-timer-suggestions button")?.textContent).toContain("Frequent work");
+  expect(document.querySelector("#mobile-timer-suggestions button")?.textContent).toContain("Example project");
+});
+
+
+it("confirms a context project while retaining the draft tags", async () => {
+  const { updateRecentTimersCache } = await import("./src/lib/recent-timers-cache");
+  updateRecentTimersCache([{ id: 101, description: "Planning - Roadmap - Office", project_id: 31, tag_ids: [] }]);
+  localStorage.setItem("deeplog.mobile-draft.v1:example-account", JSON.stringify({
+    description: "Writing - Release notes - Off", projectId: null, tagIds: [51],
+  }));
+  const p = props();
+  await React.act(async () => root.render(<MobileTimeTracker {...p} />));
+  await click(button("Start timer"));
+  await setInput(document.querySelector<HTMLTextAreaElement>("textarea")!, "Writing - Release notes - Offi");
+  const choices = document.querySelector("#mobile-timer-suggestions")!;
+  expect(document.body.textContent).toContain("Contexts");
+  expect(choices.textContent).toContain("Office");
+  expect(choices.textContent).toContain("Example project");
+  await click(choices.querySelector("button")!);
+  expect(document.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("Writing - Release notes - Office");
+  await React.act(async () => document.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+  expect(p.onStart).toHaveBeenCalledWith(expect.objectContaining({
+    description: "Writing - Release notes - Office", projectId: 31, tagIds: [51],
+  }), expect.any(Function));
 });

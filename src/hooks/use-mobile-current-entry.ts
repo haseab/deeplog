@@ -1,5 +1,6 @@
 "use client";
 import * as React from "react";
+import { trackerCacheScope, readTrackerCache, writeTrackerCache } from "@/lib/local-tracker-cache";
 import { apiFetch } from "@/lib/api-fetch";
 import { isRunningTimeEntry } from "@/lib/time-entry-state";
 import type { TimeEntry, Project, Tag } from "@/types";
@@ -23,13 +24,26 @@ export function useMobileCurrentEntry(
   const [isMobile, setIsMobile] = React.useState(false);
   const [remote, setRemote] = React.useState<Current | null>(null);
   const [unavailable, setUnavailable] = React.useState(false);
+  const [checkedAccount, setCheckedAccount] = React.useState<string | null>(null);
+  const [attempt, retry] = React.useReducer(value => value + 1, 0);
   React.useEffect(() => {
     if (typeof window.matchMedia !== "function") return;
     setRemote(null);
+    setUnavailable(false);
     const media = window.matchMedia("(max-width: 767px)");
     let disposed = false,
       inflight = false;
     let controller: AbortController | undefined;
+    let cacheScope: string | null = null;
+    const cacheReady = trackerCacheScope().then(scope => {
+      cacheScope = scope;
+      const cached = readTrackerCache<{ entry: Current | null }>(scope, "current");
+      if (!disposed && cached && generation.current === initialGeneration) {
+        setRemote(cached.entry);
+        setCheckedAccount(account);
+      }
+    });
+    const initialGeneration = generation.current;
     const read = async () => {
       if (
         !account ||
@@ -43,6 +57,8 @@ export function useMobileCurrentEntry(
       controller = new AbortController();
       const started = generation.current;
       try {
+        await cacheReady;
+        if (disposed) return;
         const response = await apiFetch("/api/time-entries/current", {
           headers: { "x-toggl-session-token": localStorage.getItem("toggl_session_token") ?? "" },
           signal: controller.signal,
@@ -57,6 +73,8 @@ export function useMobileCurrentEntry(
         )
           throw Error("Invalid current timer");
         if (!disposed && started === generation.current) {
+          writeTrackerCache(cacheScope, "current", { entry: data.entry });
+          setCheckedAccount(account);
           setRemote(data.entry);
           setUnavailable(false);
         }
@@ -72,6 +90,7 @@ export function useMobileCurrentEntry(
     };
     media.addEventListener("change", refresh);
     window.addEventListener("focus", refresh);
+    window.addEventListener("online", refresh);
     document.addEventListener("visibilitychange", refresh);
     const timer = setInterval(refresh, 30000);
     refresh();
@@ -81,9 +100,10 @@ export function useMobileCurrentEntry(
       clearInterval(timer);
       media.removeEventListener("change", refresh);
       window.removeEventListener("focus", refresh);
+      window.removeEventListener("online", refresh);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [generation, account]);
+  }, [generation, account, attempt]);
   const localRunning = entries.find(isRunningTimeEntry);
   const localRemote =
     remote && entries.find((entry) => entry.id === remote.id || entry.tempId === remote.id);
@@ -112,6 +132,8 @@ export function useMobileCurrentEntry(
   return {
     current,
     unavailable,
+    checking: !current && checkedAccount !== account,
+    retry,
     isMobile,
     clear: () => setRemote(null),
     restore: (entry: TimeEntry) => setRemote(entry),
