@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import React from "react";
 import { offlineWriteCount, subscribeOfflineWrites } from "@/lib/offline-writes";
-import { SyncActivityContext } from "@/contexts/sync-activity-context";
+import { SyncActivityContext, SyncActivityActionContext } from "@/contexts/sync-activity-context";
 
 type SyncStatus =
   | "synced"
@@ -45,6 +45,7 @@ export function SyncStatusBadge({
   compact = false,
 }: SyncStatusBadgeProps) {
   const activity = React.useContext(SyncActivityContext);
+  const activityAction = React.useContext(SyncActivityActionContext);
   const waitingWrites = React.useSyncExternalStore(subscribeOfflineWrites, offlineWriteCount, () => 0);
   const [online, setOnline] = React.useState(true);
   React.useEffect(() => {
@@ -60,10 +61,11 @@ export function SyncStatusBadge({
       description: "Local changes are kept in this open tab and sync when the connection returns. Keep the tab open until saved.", animate: false,
     };
     if (activity) return {
-      icon: activity === "failed" ? AlertCircle : RefreshCw,
-      text: activity === "failed" ? "Not saved" : activity === "saving" ? "Saving…" : "Pending changes",
+      icon: activity === "failed" || activity === "conflict" ? AlertCircle : RefreshCw,
+      text: activity === "failed" ? "Not saved" : activity === "conflict" ? "Review conflict" : activity === "saving" ? "Saving…" : "Pending changes",
       color: "text-amber-700 dark:text-amber-400", bgColor: "bg-amber-50 dark:bg-amber-900/20", borderColor: "border-amber-200 dark:border-amber-800",
-      description: activity === "failed" ? "An entry could not be saved. Use its Retry control." : activity === "saving" ? "Waiting for server confirmation" : "Local changes are waiting to be saved. Undo is available.",
+      description: activity === "failed" ? "An entry change could not be saved. Click to retry or review the affected change, which may be outside this date range." : activity === "conflict" ? "A local description differs from Toggl. Click to review it, even if it is outside this date range." : activity === "saving" ? "Waiting for server confirmation" : "Local changes are waiting to be saved.",
+      actionable: Boolean(activityAction),
       animate: activity === "saving",
     };
     switch (status) {
@@ -133,7 +135,7 @@ export function SyncStatusBadge({
   const Icon = config.icon;
 
   const handleClick = () => {
-    if (activity) return;
+    if (activity) { activityAction?.(); return; }
     if (status === "syncing" && onCancelSync) {
       onCancelSync();
     } else if (status === "session_expired" && onReauthenticate) {
@@ -164,6 +166,11 @@ export function SyncStatusBadge({
         className
       )}
       onClick={isClickable ? handleClick : undefined}
+      role={isClickable ? "button" : undefined}
+      tabIndex={isClickable ? 0 : undefined}
+      onKeyDown={isClickable ? (event) => {
+        if (event.key === "Enter" || event.key === " ") { event.preventDefault(); handleClick(); }
+      } : undefined}
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
     >
@@ -211,7 +218,7 @@ export function SyncStatusBadge({
         <TooltipTrigger asChild>{badge}</TooltipTrigger>
         <TooltipContent side="top" className="text-xs">
           <p>{config.description}</p>
-          {config.actionable && (
+          {config.actionable && !activity && (
             <p className="text-xs text-muted-foreground mt-1">
               Click to{" "}
               {status === "session_expired" ? "reauthenticate" : "retry"}

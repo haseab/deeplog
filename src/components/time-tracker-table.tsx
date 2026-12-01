@@ -72,7 +72,7 @@ import {
 import { DateRange } from "react-day-picker";
 import { PinnedTimeEntries } from "./pinned-time-entries";
 import { commitEntryDeletion } from "@/lib/entry-deletion";
-import { SyncActivityContext, type SyncActivity } from "@/contexts/sync-activity-context";
+import { SyncActivityContext, SyncActivityActionContext, type SyncActivity } from "@/contexts/sync-activity-context";
 import { MobileUndo } from "./mobile-undo";
 import { SyncStatusBadge } from "./sync-status-badge";
 
@@ -8847,9 +8847,16 @@ export function TimeTrackerTable({
 
   const draftStatuses = [...(descriptionDrafts?.drafts.values() ?? [])].map(draft => draft.status);
   const statuses = [...entrySyncStatus.values()];
-  const syncActivity: SyncActivity = statuses.includes("error") || draftStatuses.some(status => status === "error" || status === "conflict") ? "failed"
+  const failedEntry = [...entrySyncStatus].find(([, status]) => status === "error")?.[0];
+  const failedDraft = [...(descriptionDrafts?.drafts.values() ?? [])].find(draft => draft.status === "error");
+  const conflictingDraft = [...(descriptionDrafts?.drafts.values() ?? [])].find(draft => draft.status === "conflict");
+  const syncActivity: SyncActivity = failedEntry !== undefined || failedDraft ? "failed"
+    : conflictingDraft ? "conflict"
     : statuses.includes("syncing") || (descriptionDrafts?.syncing.size ?? 0) > 0 ? "saving"
     : statuses.includes("pending") || draftStatuses.some(status => status !== "synced") ? "pending" : null;
+  const syncActivityAction = failedEntry !== undefined ? () => retryEntry(failedEntry)
+    : failedDraft ? () => descriptionDrafts?.open(failedDraft.entryId)
+    : conflictingDraft ? () => descriptionDrafts?.open(conflictingDraft.entryId) : null;
 
   React.useEffect(() => {
     if (!searchOpen || !mobileTimer.isMobile) return;
@@ -8861,6 +8868,7 @@ export function TimeTrackerTable({
 
   return (
     <SyncActivityContext.Provider value={syncActivity}>
+    <SyncActivityActionContext.Provider value={syncActivityAction}>
     <EntryViewContext.Provider value={entryView}>
     <TooltipProvider delayDuration={0}>
       <div
@@ -9031,9 +9039,6 @@ export function TimeTrackerTable({
             </>
           ) : null}
         </div>
-        {[...entrySyncStatus.values()].some(status => status === "pending" || status === "syncing" || status === "error") && <div role="status" className="flex flex-wrap items-center gap-2 rounded-xl border border-border/60 bg-muted/30 px-3 py-2 text-sm">
-          {[...entrySyncStatus.values()].includes("error") ? "Some changes could not be saved. Use Retry on the affected entry." : [...entrySyncStatus.values()].includes("syncing") ? "Saving changes to the server…" : "Changes pending · Undo is available until saving starts."}
-        </div>}
         {!!contextId && hasNewerContext && <div ref={newerScroll.ref} className="flex justify-center">
           <Button variant="ghost" className="h-8 rounded-lg text-xs font-normal text-muted-foreground" disabled={loading || contextBusy} onClick={() => { newerScroll.clearError(); void loadSpecialData(false, "newer").catch(() => {}); }}>Load newer entries</Button>
         </div>}
@@ -9371,6 +9376,7 @@ export function TimeTrackerTable({
       </div>
     </TooltipProvider>
     </EntryViewContext.Provider>
+    </SyncActivityActionContext.Provider>
     </SyncActivityContext.Provider>
   );
 }
