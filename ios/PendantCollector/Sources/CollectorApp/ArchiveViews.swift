@@ -37,7 +37,7 @@ struct CollectorRoot: View {
         .onChange(of:model.needsAccessorySetup){_,needed in if needed {selection=1}}
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { model.refresh() }
-            else if phase == .background { BackgroundWork.perform { await model.backgroundWake() } }
+            else if phase == .background { model.persistTransferActivity(force:true);BackgroundWork.perform { await model.backgroundWake() } }
         }
     }
 }

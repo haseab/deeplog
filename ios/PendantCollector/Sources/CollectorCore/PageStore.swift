@@ -51,6 +51,8 @@ public struct PageSaveResult: Sendable {
 }
 
 public actor PageStore {
+    public nonisolated let initialTransferActivity:TransferActivity
+    private var transferActivityRevision:UInt64
     private let root: URL
     private var active: [String:String]
     private var diagnosticHistory:[DiagnosticEvent]?
@@ -59,10 +61,19 @@ public actor PageStore {
     private var streams:[String:CollectorStream]=[:]
     private var observedHigh: [String:UInt64] = [:]
     public init(root: URL) throws {
+        let history=(try? Data(contentsOf:root.appendingPathComponent("transfer-history.json")))
+            .flatMap{try? JSONDecoder().decode(TransferActivity.self,from:$0)}
+        let initial=history.flatMap{$0.valid ? $0:nil} ?? TransferActivity()
+        self.initialTransferActivity=initial;self.transferActivityRevision=initial.revision
         self.root = root
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let file = root.appendingPathComponent("active.json")
         self.active = FileManager.default.fileExists(atPath:file.path) ? try JSONDecoder().decode([String:String].self, from:Data(contentsOf:file)) : [:]
+    }
+    public func saveTransferActivity(_ activity:TransferActivity) throws {
+        guard activity.valid,activity.revision>=transferActivityRevision else{return}
+        try save(activity,to:root.appendingPathComponent("transfer-history.json"))
+        transferActivityRevision=activity.revision
     }
     private func directory(_ pendant: String, _ stream: String) -> URL {
         root.appendingPathComponent(pendant, isDirectory:true).appendingPathComponent(stream, isDirectory:true)

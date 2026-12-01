@@ -162,6 +162,7 @@ struct PendantDiagnosticsView:View {
                         do {
                             let data=try await model.store.diagnosticExport()
                             var object=(try JSONSerialization.jsonObject(with:data) as? [String:Any]) ?? [:]
+                            object["phoneTransferHistory"]=try JSONSerialization.jsonObject(with:JSONEncoder().encode(model.transferActivity))
                             object["appVersion"]=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "Unknown"
                             object["build"]=Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "Unknown"
                             object["phoneSavedThrough"]=model.lastDurablePage

@@ -12,6 +12,7 @@ struct PendantDeviceView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     PendantIdentityView(model: model)
+                    PendantTransferActivityView(model:model)
                     PendantRecordingLagView(model:model)
                     PendantFeedbackView(model:model)
                     PendantActivityView(model:model)

@@ -13,6 +13,11 @@ import CollectorCore
     let store:PageStore
     var status="Ready to connect."
     var pagesSaved=0
+    private(set) var transferActivity=TransferActivity()
+    private(set) var transferHistorySaveFailed=false
+    @ObservationIgnored private var transferReceipts=TransferActivity()
+    @ObservationIgnored private var transferHistorySavedAt=Date.distantPast
+    @ObservationIgnored private var transferFeedbackTask:Task<Void,Never>?
     var pendingUploads=0
     var pendingAudioSeconds:Double?=0
     private var control=CollectionControl()
@@ -115,6 +120,7 @@ import CollectorCore
         let folder=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("PendantCollector",isDirectory:true)
         do {store=try PageStore(root:folder)}catch{fatalError("Could not open the durable collection queue. Existing files were preserved.")}
         super.init()
+        transferReceipts=store.initialTransferActivity;transferActivity=transferReceipts
         if let at=UserDefaults.standard.object(forKey:"collector.lastAudioReceived") as? Double {lastAudioReceived=Date(timeIntervalSince1970:at)}
         BackgroundUploads.shared.store=store
         BackgroundUploads.shared.onResult={ [weak self] success,httpStatus in
@@ -478,6 +484,26 @@ import CollectorCore
         }
         duplicatePages=duplicatePageCount;uploadHandoffs=uploadHandoffCount
     }
+    private func publishTransferActivity() {
+        guard transferFeedbackTask==nil else{return}
+        transferFeedbackTask=Task{[weak self] in
+            try? await Task.sleep(for:.seconds(1))
+            guard let self else{return}
+            self.transferActivity=self.transferReceipts
+            self.persistTransferActivity()
+            self.transferFeedbackTask=nil
+        }
+    }
+    func persistTransferActivity(force:Bool=false) {
+        let now=Date()
+        guard transferReceipts.revision>0,force || now.timeIntervalSince(transferHistorySavedAt)>=5 else{return}
+        transferHistorySavedAt=now
+        let snapshot=transferReceipts
+        BackgroundWork.perform {
+            do {try await self.store.saveTransferActivity(snapshot);self.transferHistorySaveFailed=false}
+            catch {self.transferHistorySaveFailed=true}
+        }
+    }
     private func persistPage(_ payload:Data,index:UInt64) {
         guard downloading,let stream else{return}
         let generation=transportGeneration
@@ -493,6 +519,8 @@ import CollectorCore
             var serviceMilliseconds:Double?
             do {
                 let result=try await store.appendForCollection(payload,index:index,pendant:stream.pendant,stream:stream.id,minimumPages:bundleThreshold)
+                transferReceipts.record(inserted:result.inserted)
+                publishTransferActivity()
                 serviceMilliseconds=result.serviceMilliseconds
                 if !result.inserted {duplicatePageCount+=1}
                 handedOff=result.bundled

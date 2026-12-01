@@ -35,14 +35,15 @@ private struct AudioReceptionStatus:View {
     let model:CollectorModel
     var body:some View {
         SwiftUI.TimelineView(.periodic(from:.now,by:2)) { context in
+            let replaying=model.enabled && model.isConnected && !CollectionFeedback.stale(model.transferActivity.lastReceivedAt,now:context.date,after:10) && CollectionFeedback.stale(model.transferActivity.lastSavedAt,now:context.date,after:10)
             let receiving=model.enabled && model.isConnected && AudioTime.isReceiving(last:model.lastAudioReceived,now:context.date)
             HStack(spacing:9) {
-                Circle().fill(receiving ? DeepTheme.success:DeepTheme.muted.opacity(0.4)).frame(width:8,height:8).accessibilityHidden(true)
+                Circle().fill(receiving || replaying ? DeepTheme.success:DeepTheme.muted.opacity(0.4)).frame(width:8,height:8).accessibilityHidden(true)
                 VStack(alignment:.leading,spacing:3) {
-                    Text(receiving ? "Receiving audio":model.enabled ? (model.isConnected ? "Connected · no recent audio saved":"Waiting for Bluetooth"):"Collection paused")
+                    Text(replaying ? "Replaying saved pages":receiving ? "Receiving audio":model.enabled ? (model.isConnected ? "Connected · no recent audio saved":"Waiting for Bluetooth"):"Collection paused")
                         .font(.subheadline.weight(.medium))
                     if let last=model.lastAudioReceived {
-                        HStack(spacing:3) {Text("Audio last received on phone");Text(last,style:.relative);Text("ago")}
+                        HStack(spacing:3) {Text("New audio last saved on phone");Text(last,style:.relative);Text("ago")}
                             .font(.caption).foregroundStyle(DeepTheme.muted)
                     }else{Text("Receipt time is not the time the audio was recorded. Recording continuity is unverified.").font(.caption).foregroundStyle(DeepTheme.muted)}
                 }
