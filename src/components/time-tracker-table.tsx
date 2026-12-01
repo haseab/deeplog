@@ -8845,18 +8845,14 @@ export function TimeTrackerTable({
     handleDateChange({from: day, to: day});
   };
 
-  const draftStatuses = [...(descriptionDrafts?.drafts.values() ?? [])].map(draft => draft.status);
+  // Description drafts already have their own bottom-right review control.
+  // Keep the toolbar status focused on entry writes and server refreshes.
   const statuses = [...entrySyncStatus.values()];
   const failedEntry = [...entrySyncStatus].find(([, status]) => status === "error")?.[0];
-  const failedDraft = [...(descriptionDrafts?.drafts.values() ?? [])].find(draft => draft.status === "error");
-  const conflictingDraft = [...(descriptionDrafts?.drafts.values() ?? [])].find(draft => draft.status === "conflict");
-  const syncActivity: SyncActivity = failedEntry !== undefined || failedDraft ? "failed"
-    : conflictingDraft ? "conflict"
-    : statuses.includes("syncing") || (descriptionDrafts?.syncing.size ?? 0) > 0 ? "saving"
-    : statuses.includes("pending") || draftStatuses.some(status => status !== "synced") ? "pending" : null;
-  const syncActivityAction = failedEntry !== undefined ? () => retryEntry(failedEntry)
-    : failedDraft ? () => descriptionDrafts?.open(failedDraft.entryId)
-    : conflictingDraft ? () => descriptionDrafts?.open(conflictingDraft.entryId) : null;
+  const syncActivity: SyncActivity = failedEntry !== undefined ? "failed"
+    : statuses.includes("syncing") ? "saving"
+    : statuses.includes("pending") ? "pending" : null;
+  const syncActivityAction = failedEntry !== undefined ? () => retryEntry(failedEntry) : null;
 
   React.useEffect(() => {
     if (!searchOpen || !mobileTimer.isMobile) return;
