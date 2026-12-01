@@ -23,14 +23,6 @@ const cron = {
     const currentHour = new Date().getUTCHours();
 
     try {
-      const response = await fetch("https://timetracking.live/api/metrics");
-      await requireSuccessfulResponse(response, "Metrics refresh");
-      console.log("Triggered timetracking.live/api/metrics");
-    } catch (error) {
-      console.error("Error triggering timetracking.live:", error);
-    }
-
-    try {
       const response = await fetch(
         "http://prod-dashboard-server-production.up.railway.app/api/cron/todoist",
         { method: "POST" }
@@ -102,51 +94,13 @@ const cron = {
       );
     }
 
-    let scopeAdjustment = false;
-    if (currentHour % 6 === 0) {
-      console.log(`Running scope adjustment calculation at hour ${currentHour}`);
-      try {
-        const response = await fetch(
-          "https://timetracking.live/api/calculate-scope-adjustments",
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-          }
-        );
-        const resultText = await requireSuccessfulResponse(
-          response,
-          "Scope adjustment"
-        );
-        const result = JSON.parse(resultText) as {
-          success?: boolean;
-          updated_count?: number;
-          total_removed_duration?: number;
-          removed_event_ids?: unknown[];
-          error?: string;
-        };
-        if (!result.success) {
-          throw new Error(result.error || "Scope adjustment returned failure");
-        }
-        scopeAdjustment = true;
-        console.log("Scope adjustment result:", result);
-      } catch (error) {
-        console.error("Error running scope adjustment:", error);
-      }
-    } else {
-      console.log(
-        `Skipping scope adjustment at hour ${currentHour} (not a multiple of 6)`
-      );
-    }
-
     return {
       success: true,
       hour: currentHour,
       tasksRun: {
-        metrics: true,
         todoist: true,
         feedbackSync,
         taskExtraction,
-        scopeAdjustment,
       },
     };
   },
