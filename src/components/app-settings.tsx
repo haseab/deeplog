@@ -449,7 +449,7 @@ export function AppSettings({
           Settings (⌘⇧,)
         </TooltipContent>
       </Tooltip>
-      <DialogContent className="flex max-w-4xl flex-col gap-0 overflow-hidden rounded-2xl p-0 h-[min(88dvh,720px)] md:h-auto max-[768px]:w-[calc(100%-1.5rem)]">
+      <DialogContent className="flex max-w-4xl flex-col gap-0 overflow-hidden rounded-2xl p-0 [&>button]:flex [&>button]:size-11 [&>button]:items-center [&>button]:justify-center [&>button]:right-2 [&>button]:top-2 [&>button]:rounded-full h-[min(88dvh,720px)] md:h-auto max-[768px]:w-[calc(100%-1.5rem)]">
         <DialogTitle className="sr-only">Settings</DialogTitle>
         <div className="shrink-0 border-b px-5 pb-4 pt-5 md:hidden">
           <p className="mb-3 text-sm font-semibold tracking-wide">Settings</p>
