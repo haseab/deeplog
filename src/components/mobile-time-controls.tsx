@@ -1,0 +1,61 @@
+"use client";
+
+import * as React from "react";
+import { ArrowLeft, ArrowRight } from "lucide-react";
+import { Button } from "./ui/button";
+
+/** Wall-clock edits stay local; the owning editor resolves timezone/DST on Save. */
+export function shiftWallTime(value: string, seconds: number) {
+  const instant = Date.parse(`${value}Z`);
+  return Number.isFinite(instant) ? new Date(instant + seconds * 1000).toISOString().slice(0, 19) : value;
+}
+function Digit({ label, value, max, onStep }: { label: string; value: number; max: number; onStep: (steps: number) => void }) {
+  const drag = React.useRef<{ id: number; y: number; steps: number; moved: boolean } | null>(null);
+  const suppress = React.useRef(false);
+  return <input aria-label={label} type="number" inputMode="numeric" min={0} max={max} value={String(value).padStart(2,"0")}
+    onChange={event => { const n = Number(event.target.value); if (Number.isInteger(n) && n >= 0 && n <= max) onStep(n - value); }}
+    onFocus={event => event.currentTarget.select()}
+    onKeyDown={event => { if (event.key === "ArrowUp" || event.key === "ArrowDown") { event.preventDefault(); onStep(event.key === "ArrowUp" ? 1 : -1); } }}
+    onPointerDown={event => { if (event.button !== 0 || event.isPrimary === false) return; event.preventDefault(); suppress.current = false; drag.current = { id:event.pointerId,y:event.clientY,steps:0,moved:false }; try {event.currentTarget.setPointerCapture(event.pointerId);} catch {} }}
+    onPointerMove={event => { const d=drag.current;if(!d||d.id!==event.pointerId)return;const steps=Math.trunc((d.y-event.clientY)/12);if(steps!==d.steps){event.preventDefault();d.moved=true;suppress.current=true;onStep(steps-d.steps);d.steps=steps;} }}
+    onPointerUp={event => { if(drag.current?.id===event.pointerId)drag.current=null; }}
+    onPointerCancel={() => {drag.current=null;suppress.current=true;}}
+    onLostPointerCapture={() => {drag.current=null;}}
+    onClick={event => { if(suppress.current){event.preventDefault();suppress.current=false;}else{event.currentTarget.focus({preventScroll:true});event.currentTarget.select();} }}
+    className="h-12 min-w-0 w-full touch-none select-none appearance-none rounded-xl border bg-muted/30 px-0 text-center text-base tabular-nums [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none" />;
+}
+function Digits({ label, seconds, onStep, duration = false }: {label:string;seconds:number;onStep:(seconds:number)=>void;duration?:boolean}) {
+  return <div className="grid grid-cols-3 gap-1.5" role="group" aria-label={`${label} controls`}>
+    {[{unit:"hours",value:Math.floor(seconds/3600),scale:3600,max:duration?999:23},{unit:"minutes",value:Math.floor(seconds/60)%60,scale:60,max:59},{unit:"seconds",value:seconds%60,scale:1,max:59}].map(slot=><Digit key={slot.unit} label={`${label} ${slot.unit}`} value={slot.value} max={slot.max} onStep={step=>onStep(step*slot.scale)}/>)}
+  </div>;
+}
+const secondsOf = (value:string) => { const [h=0,m=0,s=0]=(value.split("T")[1]||"").split(":").map(Number);return h*3600+m*60+s; };
+export function MobileTimeControls({ start, end, running, duration, onStart, onEnd, onDuration, onShift }: {
+  start:string;end:string;running:boolean;duration:number;onStart:(value:string)=>void;onEnd:(value:string)=>void;onDuration:(seconds:number)=>void;onShift:(seconds:number)=>void;
+}) {
+  const live = React.useRef({ start, end, duration });
+  React.useLayoutEffect(() => { live.current = { start, end, duration }; }, [start, end, duration]);
+  const stepTime = (label: string, seconds: number) => {
+    const key = label === "Start" ? "start" : "end";
+    const next = shiftWallTime(live.current[key], seconds);
+    live.current[key] = next;
+    if (key === "start") onStart(next); else onEnd(next);
+  };
+  const stepDuration = (seconds: number) => {
+    const next = Math.max(0, live.current.duration + seconds);
+    live.current.duration = next;
+    onDuration(next);
+  };
+  return <section className="space-y-4" aria-label="Time controls" data-vaul-no-drag="">
+    <div className="grid grid-cols-2 gap-3">{[{label:"Start",value:start,set:onStart},{label:"End",value:end,set:onEnd}].map(({label,value,set})=><div key={label} className="min-w-0 space-y-2">
+      <p className="text-sm font-medium">{label}{label==="End"&&running&&<span className="ml-1 text-xs text-muted-foreground">Running</span>}</p>
+      <Digits label={label} seconds={secondsOf(value)} onStep={seconds=>stepTime(label,seconds)}/>
+      <input aria-label={`${label} date`} type="date" value={value.split("T")[0]} onChange={event=>{if(event.target.value)set(`${event.target.value}T${value.split("T")[1]||"00:00:00"}`);}} className="h-10 min-w-0 w-full rounded-xl border bg-muted/30 px-2 text-center text-sm"/>
+    </div>)}</div>
+    <div className="space-y-2"><p className="text-sm font-medium">Duration</p><div className="flex items-center gap-2">
+      <Button type="button" variant="outline" size="icon" className="size-11 rounded-full" aria-label="Move time block earlier by one minute" disabled={running} onClick={()=>onShift(-60)}><ArrowLeft className="size-4"/></Button>
+      <div className="min-w-0 flex-1"><Digits label="Duration" seconds={Math.max(0,Math.floor(duration))} duration onStep={stepDuration}/></div>
+      <Button type="button" variant="outline" size="icon" className="size-11 rounded-full" aria-label="Move time block later by one minute" disabled={running} onClick={()=>onShift(60)}><ArrowRight className="size-4"/></Button>
+    </div><p className="text-xs leading-5 text-muted-foreground">{running ? "Swipe digits to adjust this running timer. Whole-block moves apply to stopped entries." : "Swipe digits up or down. Arrows move the whole block by one minute."}</p></div>
+  </section>;
+}

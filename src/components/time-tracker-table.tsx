@@ -1594,6 +1594,7 @@ const MemoizedTableRow = React.memo(
               descriptionLocked={mobileStartsLocked}
               onSelect={() => onCheckboxToggle(rowIndex, false)}
               onDescription={onDescriptionSave(entry.id)}
+              onTimeSnap={onTimeChangeWithForcePush(entry.id)}
               onTime={onTimeChange(entry.id)} onDuration={onDurationChange(entry.id)}
               onProject={onProjectChange(entry.id)} onTags={onTagsChange(entry.id)}
               onSplit={() => onSplit(entry)} onCombine={() => onCombine(entry)}

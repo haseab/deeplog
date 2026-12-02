@@ -3,6 +3,7 @@
 import * as React from "react";
 import { flushSync } from "react-dom";
 import { focusEntryAfterPaint } from "@/lib/deferred-entry-focus";
+import { MobileTimeControls } from "./mobile-time-controls";
 import { MobileEntryComposer } from "./mobile-entry-composer";
 import { useEntryOpenTiming } from "@/lib/entry-open-timing";
 import { useEntryPressFeedback } from "@/hooks/use-entry-press-feedback";
@@ -42,6 +43,7 @@ type Props = {
   onSelect: () => void;
   onDescription: (text: string, notify?: boolean, undo?: string) => void;
   onTime: (start: string, stop: string | null) => void;
+  onTimeSnap?: (start: string, stop: string | null, direction: "both") => void;
   onDuration: (seconds: number) => void;
   onProject: (name: string) => void;
   onTags: (names: string[]) => void;
@@ -100,6 +102,7 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
       onDescription,
       onTime,
       onDuration,
+      onTimeSnap,
       onProject,
       onTags,
       onStart,
@@ -138,6 +141,7 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
       [error, setError] = React.useState("");
     const baseline = React.useRef(text);
     const initialDuration = React.useRef("");
+    const [detailsRequest, requestDetails] = React.useReducer(value => value + 1, 0);
     const descriptionInput = React.useRef<HTMLTextAreaElement>(null);
     const title = React.useRef<HTMLHeadingElement>(null),
       trigger = React.useRef<HTMLElement | null>(null);
@@ -180,19 +184,33 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
     }, [field, instance]);
     React.useEffect(() => { if (field === null) dismissTiming(); }, [field, dismissTiming]);
     const viewport = useMobileDrawerViewport(field !== null, true);
-    const save = (event: React.FormEvent) => {
+    const save = (event: { preventDefault: () => void }, snap = false) => {
       event.preventDefault();
       if (entry.bulkLocked || ((field === "description" || field === "entry") && descriptionLocked)) return;
       try {
+        const editsEntry = field === "entry" || field === "description";
+        if ((editsEntry || field === "time" || field === "duration") && parseHumanDuration(duration) === null) throw Error("Enter a valid duration.");
         const changedTimes = start !== localValue(entry.start, zone.current) || stop !== (entry.stop ? localValue(entry.stop, zone.current) : "");
-        if (field === "time" || (field === "entry" && changedTimes)) {
+        if (snap) {
+          let a = resolveTime(start, zone.current, entry.start, startChoice);
+          let b = stop ? resolveTime(stop, zone.current, entry.stop, stopChoice) : null;
+          if (!changedTimes && duration !== initialDuration.current) {
+            const seconds = parseHumanDuration(duration);
+            if (seconds === null) throw Error("Enter a valid duration.");
+            if (isRunningTimeEntry(entry)) a = new Date(Date.now() - seconds * 1000).toISOString();
+            else b = new Date(Date.parse(a) + seconds * 1000).toISOString();
+          }
+          if (b && Date.parse(b) < Date.parse(a)) throw Error("End time must be at or after start time.");
+          if (onTimeSnap) onTimeSnap(a, b, "both"); else onTime(a, b);
+        }
+        if (!snap && (field === "time" || (editsEntry && changedTimes))) {
           const a = resolveTime(start, zone.current, entry.start, startChoice);
           const b = stop ? resolveTime(stop, zone.current, entry.stop, stopChoice) : null;
           if (b && Date.parse(b) < Date.parse(a))
             throw Error("End time must be at or after start time.");
           if (a !== entry.start || (b ?? "") !== (entry.stop ?? "")) onTime(a, b);
         }
-        if (field === "duration" || (field === "entry" && !changedTimes)) {
+        if (!snap && (field === "duration" || (editsEntry && !changedTimes))) {
           const seconds = parseHumanDuration(duration);
           if (seconds === null) throw Error("Enter a duration such as 30m, 1h 15m or 1:30:00. Bare numbers are minutes.");
           if (
@@ -210,9 +228,9 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
         }
         if ((field === "description" || field === "entry" || field === "time") && description !== baseline.current)
           onDescription(description, true, baseline.current);
-        if ((field === "project" || field === "entry" || field === "time") && project !== (entry.project_name || "No Project"))
+        if ((field === "project" || editsEntry || field === "time") && project !== (entry.project_name || "No Project"))
           onProject(project);
-        if ((field === "tags" || field === "entry" || field === "time") && JSON.stringify(tagNames) !== JSON.stringify(entry.tags || [])) onTags(tagNames);
+        if ((field === "tags" || editsEntry || field === "time") && JSON.stringify(tagNames) !== JSON.stringify(entry.tags || [])) onTags(tagNames);
         setField(null);
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : "Could not save changes.");
@@ -277,29 +295,40 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
               ? "Choose tags"
               : "Edit times";
     const compactEditor = displayedField === "entry" || displayedField === "description";
+    const updateRange = (a: string, b: string) => {
+      setStart(a); setStop(b); setStartChoice(""); setStopChoice("");
+      try {
+        const seconds = ((b ? Date.parse(resolveTime(b, zone.current, entry.stop, "")) : Date.now()) - Date.parse(resolveTime(a, zone.current, entry.start, ""))) / 1000;
+        if (seconds >= 0) setDuration(humanDuration(Math.floor(seconds)));
+      } catch { /* The exact-time controls retain explicit DST disambiguation. */ }
+    };
+    const adjustDuration = (seconds: number) => {
+      setDuration(humanDuration(Math.floor(seconds)));
+      try {
+        if (running && !stop) { setStart(localValue(new Date(Date.now() - seconds * 1000).toISOString(), zone.current)); setStartChoice(""); }
+        else { setStop(localValue(new Date(Date.parse(resolveTime(start, zone.current, entry.start, startChoice)) + seconds * 1000).toISOString(), zone.current)); setStopChoice(""); }
+      } catch (cause) { setError(cause instanceof Error ? cause.message : "Choose a valid start time."); }
+    };
+    const shiftRange = (seconds: number) => {
+      if (running && !stop) return;
+      try {
+        const a = resolveTime(start, zone.current, entry.start, startChoice), b = resolveTime(stop, zone.current, entry.stop, stopChoice);
+        updateRange(localValue(new Date(Date.parse(a)+seconds*1000).toISOString(),zone.current),localValue(new Date(Date.parse(b)+seconds*1000).toISOString(),zone.current));
+      } catch (cause) { setError(cause instanceof Error ? cause.message : "Choose valid times."); }
+    };
     const detailFields = <>
-              {displayedField === "time" && (
-                <>
-                  {!descriptionLocked && <Button type="button" variant="ghost" className="h-9 px-0 text-sm" onClick={() => setField("entry")}>Entry details</Button>}
-                  {timeField("Start", start, setStart, startChoice, setStartChoice)}
-                  {timeField("End", stop, setStop, stopChoice, setStopChoice)}
-                </>
-              )}
-              {(displayedField === "duration" || displayedField === "entry") && (
-                <label className="block space-y-2 text-sm font-medium">
-                  <span>Duration · e.g. 30m or 1h 15m</span>
-                  <input
-                    name="duration"
-                    aria-label="Duration"
-                    value={duration}
-                    onChange={(e) => setDuration(e.target.value)}
-                    placeholder="30m"
-                    onFocus={e => e.currentTarget.select()}
-                    className="h-14 w-full rounded-xl border bg-background px-3 font-mono text-xl"
-                  />
-                  <span className="block text-xs font-normal text-muted-foreground">Bare numbers are minutes. {running ? "Keeps this timer running and adjusts its start." : "Keeps the start and adjusts the end."}</span>
-                </label>
-              )}
+              {["entry", "time", "duration", "description"].includes(displayedField) && <>
+                {displayedField === "time" && !descriptionLocked && <Button type="button" variant="ghost" className="h-9 px-0 text-sm" onClick={() => setField("entry")}>Entry details</Button>}
+                <MobileTimeControls start={start} end={stop || localValue(new Date().toISOString(),zone.current)} running={running && !stop} duration={parseHumanDuration(duration) ?? 0} onStart={value=>updateRange(value,stop)} onEnd={value=>updateRange(start,value)} onDuration={adjustDuration} onShift={shiftRange}/>
+                <details open={candidates(start,zone.current).length>1 || (stop && candidates(stop,zone.current).length>1) ? true : undefined}>
+                  <summary className="cursor-pointer py-2 text-sm text-muted-foreground">Exact times and duration</summary>
+                  <div className="space-y-3 pt-2">
+                    {timeField("Start", start, setStart, startChoice, setStartChoice)}
+                    {timeField("End", stop, setStop, stopChoice, setStopChoice)}
+                    <label className="block space-y-1 text-sm"><span>Duration · 30m or 1h 15m</span><input name="duration" aria-label="Duration" value={duration} onChange={event=>setDuration(event.target.value)} onFocus={event=>event.currentTarget.select()} className="h-11 w-full rounded-xl border bg-background px-3 text-base"/></label>
+                  </div>
+                </details>
+              </>}
               {displayedField === "entry" && <Button type="button" variant="ghost" className="h-9 px-0 text-sm" onClick={() => setField("time")}>Edit times</Button>}
               {displayedField === "entry" && !running && !descriptionLocked && <div role="group" aria-label="Continue activity" className="flex gap-2"><MobileContinueActions disabled={!!entry.bulkLocked} onStart={minutes => { setField(null); onStart(minutes); }}/></div>}
               {displayedField === "entry" && <details><summary className="cursor-pointer py-2 text-sm text-muted-foreground">More actions</summary><div className="flex flex-wrap gap-2 py-2"><Button type="button" variant="outline" className="h-11" onClick={() => { setField(null); onSelect(); }}>Select entry</Button><Button type="button" variant="outline" className="h-11 gap-2" disabled={!!entry.bulkLocked || (descriptionLocked && !running)} onClick={() => { setField(null); if (running) onStop(); else onStart(); }}>{running ? <Square className="h-4 w-4" /> : <Play className="h-4 w-4" />}{running ? "Stop this timer" : "Continue this activity"}</Button>{actions}</div></details>}
@@ -371,34 +400,36 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
             </DialogHeader>
 
             <form
-              onSubmit={save}
+              onSubmit={event => save(event, (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "snap")}
+              onKeyDown={event => { if(event.key === "Enter" && (event.metaKey || event.ctrlKey)){event.preventDefault();save(event,true);} }}
               className="flex min-h-0 flex-1 flex-col overflow-hidden"
               data-mobile-entry-form
             >
               <div className={compactEditor ? "flex min-h-0 flex-1 flex-col px-3 pb-2" : "min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 pb-4"} data-mobile-entry-fields>
-                {compactEditor ? <MobileEntryComposer inputRef={descriptionInput} description={description} onDescription={setDescription} project={project} onProject={setProject} tagNames={tagNames} onTags={setTagNames} projects={projects} tags={tags} entry={entry}>{detailFields}</MobileEntryComposer> : detailFields}
+                {compactEditor ? <MobileEntryComposer inputRef={descriptionInput} detailsRequest={detailsRequest} description={description} onDescription={setDescription} project={project} onProject={setProject} tagNames={tagNames} onTags={setTagNames} projects={projects} tags={tags} entry={entry}>{detailFields}</MobileEntryComposer> : detailFields}
               {error && (
                 <p role="alert" className="text-sm text-destructive">
                   {error}
                 </p>
               )}
               </div>
-              {displayedField !== "project" && <div className="grid shrink-0 grid-cols-2 gap-2 border-t bg-background px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]" data-mobile-entry-footer style={{ paddingBottom: "var(--mobile-editor-footer-padding, 8px)" }}>
+              {displayedField !== "project" && <div className="grid shrink-0 grid-cols-3 gap-2 border-t bg-background px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]" data-mobile-entry-footer style={{ paddingBottom: "var(--mobile-editor-footer-padding, 8px)" }}>
                 <Button
                   type="button"
                   variant="outline"
-                  className="h-9 rounded-lg"
-                  onClick={() => setField(null)}
+                  className="h-11 rounded-lg px-2 text-xs"
+                  onClick={() => { cancelKeyboard.current?.(); descriptionInput.current?.blur(); if (!descriptionLocked) setField("entry"); requestDetails(); }}
                 >
                   Cancel
                 </Button>
                 <Button
                   type="submit"
                   disabled={!!entry.bulkLocked || (displayedField === "description" && descriptionLocked)}
-                  className="h-9 rounded-lg"
+                  className="h-11 rounded-lg px-2 text-xs"
                 >
-                  Save changes
+                  Save
                 </Button>
+                <Button type="submit" name="saveMode" value="snap" variant="outline" disabled={!!entry.bulkLocked || ((displayedField === "entry" || displayedField === "description") && descriptionLocked)} className="h-11 rounded-lg px-2 text-xs">Save &amp; snap</Button>
               </div>}
             </form>
           </MobileDrawerContent>

@@ -106,14 +106,15 @@ export function MobileTimeTracker({
     [],
   );
   const descriptionRef = React.useRef<HTMLTextAreaElement>(null);
+  const [descriptionFocused, setDescriptionFocused] = React.useState(false);
   const [caret, setCaret] = React.useState(0);
   const [picker, setPicker] = React.useState<"project" | "tags" | null>(null);
   const [highlighted, setHighlighted] = React.useState(0);
   React.useEffect(() => { if (open) { setPicker(null); setCaret(descriptionRef.current?.selectionStart ?? 0); setHighlighted(0); } }, [open]);
   const recentRevision = useRecentTimerRevision();
   const { completion, suggestions } = React.useMemo(
-    () => { void recentRevision; return open && !locked ? mobileTimerSuggestions(description, caret, entries) : { completion: null, suggestions: [] }; },
-    [description, caret, entries, open, locked, recentRevision],
+    () => { void recentRevision; return open && descriptionFocused && !locked ? mobileTimerSuggestions(description, caret, entries) : { completion: null, suggestions: [] }; },
+    [description, caret, entries, open, locked, recentRevision, descriptionFocused],
   );
   const selectSuggestion = (suggestion: RecentTimerEntry) => {
     if (!completion) return;
@@ -281,6 +282,8 @@ export function MobileTimeTracker({
               aria-controls={!picker && suggestions.length ? "mobile-timer-suggestions" : undefined}
               value={description}
               onChange={(event) => { setDescription(event.target.value); setCaret(event.target.selectionStart); setHighlighted(0); }}
+              onFocus={() => setDescriptionFocused(true)}
+              onBlur={() => setDescriptionFocused(false)}
               onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
               onKeyDown={event => {
                 if (picker || !suggestions.length || event.nativeEvent.isComposing) return;
@@ -299,7 +302,7 @@ export function MobileTimeTracker({
             <div data-mobile-timer-choices className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
               {picker === "project" ? <MobileProjectChoices projects={projects} value={projects.find(p => p.id === projectId)?.name || "No Project"} onChange={name => { setProjectId(projects.find(p => p.name === name)?.id ?? null); setPicker(null); descriptionRef.current?.focus({ preventScroll: true }); }} />
                 : picker === "tags" ? <><div className="flex items-center justify-between"><span className="text-xs text-muted-foreground">Choose tags</span><Button type="button" variant="ghost" size="sm" onClick={() => { setPicker(null); descriptionRef.current?.focus({ preventScroll: true }); }}>Done</Button></div><MobileTagChoices names={tags.map(t => t.name)} value={tags.filter(t => tagIds.includes(t.id)).map(t => t.name)} onChange={names => setTagIds(tags.filter(t => names.includes(t.name)).map(t => t.id))} /></>
-                : <>
+                : !descriptionFocused ? <p className="px-2 py-2 text-xs text-muted-foreground">Tap the description to see suggestions.</p> : <>
                   <p className="px-2 py-1 text-xs text-muted-foreground">{completion?.section === "item" ? "Description items" : completion?.section === "context" ? "Contexts" : description.trim() ? "Suggestions" : "Frequently used"}</p>
                   <div id="mobile-timer-suggestions" role="group" aria-label="Activity suggestions">
                     {suggestions.map((suggestion, index) => <button key={JSON.stringify([suggestion.description, suggestion.projectId, suggestion.tagIds])} type="button" onPointerDown={event => event.preventDefault()} onMouseDown={event => event.preventDefault()} onClick={() => selectSuggestion(suggestion)} className={`flex min-h-11 w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left ${index === highlighted ? "bg-accent/60" : "hover:bg-accent/40"}`}>
