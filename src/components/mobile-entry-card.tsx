@@ -416,6 +416,7 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
               {displayedField !== "project" && <div className="grid shrink-0 grid-cols-3 gap-2 border-t bg-background px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]" data-mobile-entry-footer style={{ paddingBottom: "var(--mobile-editor-footer-padding, 8px)" }}>
                 <Button
                   type="button"
+                  onPointerDown={event => event.preventDefault()}
                   variant="outline"
                   className="h-11 rounded-lg px-2 text-xs"
                   onClick={() => { cancelKeyboard.current?.(); descriptionInput.current?.blur(); if (!descriptionLocked) setField("entry"); requestDetails(); }}
@@ -424,12 +425,13 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
                 </Button>
                 <Button
                   type="submit"
+                  onPointerDown={event => event.preventDefault()}
                   disabled={!!entry.bulkLocked || (displayedField === "description" && descriptionLocked)}
                   className="h-11 rounded-lg px-2 text-xs"
                 >
                   Save
                 </Button>
-                <Button type="submit" name="saveMode" value="snap" variant="outline" disabled={!!entry.bulkLocked || ((displayedField === "entry" || displayedField === "description") && descriptionLocked)} className="h-11 rounded-lg px-2 text-xs">Save &amp; snap</Button>
+                <Button type="submit" onPointerDown={event => event.preventDefault()} name="saveMode" value="snap" variant="outline" disabled={!!entry.bulkLocked || ((displayedField === "entry" || displayedField === "description") && descriptionLocked)} className="h-11 rounded-lg px-2 text-xs">Save &amp; snap</Button>
               </div>}
             </form>
           </MobileDrawerContent>
