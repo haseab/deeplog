@@ -39,7 +39,7 @@ export function EntryActionContent({ open, onDismiss, mobileMaxHeight = 560, foo
   return <MobileDrawerContent {...props} open={open} onDismiss={onDismiss}
     style={{ height: "auto", ...(viewport ? { maxHeight: Math.min(Number(viewport.height), mobileMaxHeight), bottom: viewport.bottom } : { maxHeight: `min(100dvh, ${mobileMaxHeight}px)` }), ...style }}
     className="overflow-hidden px-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
-    <div ref={scrollBody} className="grid min-h-0 gap-4 overflow-y-auto overscroll-contain">{children}</div>
-    {footer && <div className="shrink-0 pt-4">{footer}</div>}
+    <div ref={scrollBody} data-entry-action-body className="grid min-h-0 gap-4 overflow-y-auto overscroll-contain">{children}</div>
+    {footer && <div data-entry-action-footer className="shrink-0 pt-4">{footer}</div>}
   </MobileDrawerContent>;
 }
