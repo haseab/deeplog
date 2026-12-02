@@ -47,6 +47,12 @@ export function SplitEntryDialog({
     e.target.select();
   };
 
+  const preserveMinutesFocus = (event: React.PointerEvent<HTMLButtonElement>) => {
+    // Keep the existing input session alive, so changing direction does not
+    // dismiss the mobile keyboard or reset the selection.
+    if (document.activeElement === minutesInput.current) event.preventDefault();
+  };
+
   const handleConfirm = (splitFromStart = fromStart) => {
     // Closing animations leave the input mounted and focused. Lock this
     // opening synchronously so repeated keys/clicks cannot create another split.
@@ -124,8 +130,8 @@ export function SplitEntryDialog({
           </div>
         )}
         <div role="group" aria-label="Split direction" className="flex gap-2">
-          <Button type="button" variant={fromStart ? "default" : "outline"} aria-pressed={fromStart} className="h-11 flex-1" onClick={() => setFromStart(true)}>From beginning</Button>
-          <Button type="button" variant={!fromStart ? "default" : "outline"} aria-pressed={!fromStart} className="h-11 flex-1" onClick={() => setFromStart(false)}>From end</Button>
+          <Button type="button" variant={fromStart ? "default" : "outline"} aria-pressed={fromStart} className="h-11 flex-1" onPointerDown={preserveMinutesFocus} onClick={() => setFromStart(true)}>From beginning</Button>
+          <Button type="button" variant={!fromStart ? "default" : "outline"} aria-pressed={!fromStart} className="h-11 flex-1" onPointerDown={preserveMinutesFocus} onClick={() => setFromStart(false)}>From end</Button>
         </div>
         <div className="grid gap-4 py-1">
           <div className="grid grid-cols-4 items-center gap-4">

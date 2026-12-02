@@ -51,7 +51,12 @@ it("offers beginning and end offsets without starting a timer", async () => {
  try {
   await React.act(async()=>root.render(React.createElement(SplitEntryDialog,{open:true,onOpenChange:vi.fn(),onConfirm:confirm,entryDuration:10})));
   const end=Array.from(document.querySelectorAll("button")).find(button=>button.textContent==="From end")!;
-  await React.act(async()=>end.click());
+  const input = document.querySelector<HTMLInputElement>("input")!;
+  await React.act(async()=>input.focus());
+  const press = new MouseEvent("pointerdown", { bubbles: true, cancelable: true });
+  await React.act(async()=>{end.dispatchEvent(press);end.click();});
+  expect(press.defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(input);
   expect(end.getAttribute("aria-pressed")).toBe("true");
   await React.act(async()=>document.querySelector("input")!.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true})));
   expect(confirm).toHaveBeenCalledExactlyOnceWith(5,false);
