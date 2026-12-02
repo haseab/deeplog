@@ -744,7 +744,7 @@ import CollectorCore
                 }
             }
             guard generation==transportGeneration,storageObservations.isCurrent(observation),peripheral === device else{return}
-            if let current=stream,storageObservations.validated,!verifyingCounters,health.stage == .ready,tx != nil,
+            if let current=stream,storageObservations.isCurrent(observation),!verifyingCounters,health.stage == .ready,tx != nil,
                let cleanup=try await store.manualCleanupStep(pendant:pendant,stream:current.id,oldest:storage.oldest) {
                 guard generation==transportGeneration,storageObservations.isCurrent(observation),peripheral === device else{return}
                 switch cleanup {
