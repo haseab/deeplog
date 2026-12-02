@@ -1,9 +1,9 @@
 "use client";
 
+import { EntryActionContent } from "./ui/entry-action-content";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
-  DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
@@ -43,9 +43,10 @@ export function CombineEntryDialog({
 
   React.useEffect(() => {
     if (open) {
-      setTimeout(() => {
+      const timer = setTimeout(() => {
         combineButtonRef.current?.focus();
       }, 100);
+      return () => clearTimeout(timer);
     }
   }, [open, reverse]);
 
@@ -87,8 +88,8 @@ export function CombineEntryDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[440px] max-h-[85dvh] overflow-y-auto" onKeyDown={handleKeyDown}>
-        <DialogHeader>
+      <EntryActionContent open={open} onDismiss={() => onOpenChange(false)} mobileHeight={640} className="sm:max-w-[440px] max-h-[85dvh] overflow-y-auto" onKeyDown={handleKeyDown}>
+        <DialogHeader className="pr-10 text-left">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-full bg-orange-100 dark:bg-orange-900/20">
               <AlertTriangle className="h-5 w-5 text-orange-600 dark:text-orange-400" />
@@ -206,7 +207,7 @@ export function CombineEntryDialog({
             Combine Entries
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </EntryActionContent>
     </Dialog>
   );
 }

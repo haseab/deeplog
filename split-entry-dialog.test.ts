@@ -2,6 +2,8 @@
 import * as React from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
+import { CombineEntryDialog } from "./src/components/combine-entry-dialog";
+import type { TimeEntry } from "./src/types";
 import { SplitEntryDialog } from "./src/components/split-entry-dialog";
 
 it("confirms once per opening even if Enter repeats before the dialog unmounts", async () => {
@@ -53,5 +55,34 @@ it("offers beginning and end offsets without starting a timer", async () => {
   expect(end.getAttribute("aria-pressed")).toBe("true");
   await React.act(async()=>document.querySelector("input")!.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true})));
   expect(confirm).toHaveBeenCalledExactlyOnceWith(5,false);
+ } finally {await React.act(async()=>root.unmount());host.remove();vi.unstubAllGlobals();}
+});
+
+it("opens split as the shared mobile sheet and closes without applying changes", async () => {
+ vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT",true);
+ vi.stubGlobal("matchMedia",()=>({matches:true,addEventListener:vi.fn(),removeEventListener:vi.fn()}));
+ const host=document.createElement("div");document.body.append(host);const root=createRoot(host);const confirm=vi.fn(),changed=vi.fn();
+ try {
+  await React.act(async()=>root.render(React.createElement(SplitEntryDialog,{open:true,onOpenChange:changed,onConfirm:confirm,entryDuration:10})));
+  const sheet=document.querySelector('[role="dialog"]')!;
+  expect(sheet.classList.contains("mobile-bottom-sheet")).toBe(true);
+  expect(sheet.className).not.toMatch(/zoom-|translate-x-/);
+  expect(document.querySelector<HTMLInputElement>("input")!.inputMode).toBe("numeric");
+  await React.act(async()=>document.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click());
+  expect(changed).toHaveBeenCalledWith(false);expect(confirm).not.toHaveBeenCalled();
+ } finally {await React.act(async()=>root.unmount());host.remove();vi.unstubAllGlobals();}
+});
+
+it("keeps combine direction controls inside the mobile sheet without combining on selection",async()=>{
+ vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT",true);
+ vi.stubGlobal("matchMedia",()=>({matches:true,addEventListener:vi.fn(),removeEventListener:vi.fn()}));
+ const host=document.createElement("div");document.body.append(host);const root=createRoot(host);const confirm=vi.fn(),direction=vi.fn();
+ const older:TimeEntry={id:101,description:"Example activity",start:"2026-01-01T10:00:00Z",stop:"2026-01-01T10:10:00Z",duration:600,project_id:null,project_name:"No Project",project_color:"#6b7280",tags:[],tag_ids:[]};
+ const newer:TimeEntry={...older,id:102,start:older.stop!,stop:"2026-01-01T10:20:00Z"};
+ try {
+  await React.act(async()=>root.render(React.createElement(CombineEntryDialog,{open:true,onOpenChange:vi.fn(),currentEntry:newer,previousEntry:older,onConfirm:confirm,onDirectionChange:direction})));
+  expect(document.querySelector('[role="dialog"]')!.classList.contains("mobile-bottom-sheet")).toBe(true);
+  const above=Array.from(document.querySelectorAll("button")).find(button=>button.textContent==="Above")!;
+  await React.act(async()=>above.click());expect(direction).toHaveBeenCalledWith(true);expect(confirm).not.toHaveBeenCalled();
  } finally {await React.act(async()=>root.unmount());host.remove();vi.unstubAllGlobals();}
 });

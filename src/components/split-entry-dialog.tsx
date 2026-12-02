@@ -1,9 +1,9 @@
 "use client";
 
+import { EntryActionContent } from "./ui/entry-action-content";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
-  DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
@@ -76,8 +76,8 @@ export function SplitEntryDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="sm:max-w-[425px]">
-        <DialogHeader>
+      <EntryActionContent open={open} onDismiss={() => handleOpenChange(false)} mobileHeight={520} className="sm:max-w-[425px]">
+        <DialogHeader className="pr-10 text-left">
           <DialogTitle>Split Time Entry</DialogTitle>
           <DialogDescription>
             Split this entry without starting a timer. Choose an offset from its beginning or end.
@@ -155,7 +155,7 @@ export function SplitEntryDialog({
             Split Entry
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </EntryActionContent>
     </Dialog>
   );
 }
