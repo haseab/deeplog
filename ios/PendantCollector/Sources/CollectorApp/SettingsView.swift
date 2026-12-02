@@ -52,6 +52,10 @@ struct PendantSettingsView:View {
                                 Button("Enable background recovery"){model.setupAccessory()}
                                     .buttonStyle(DeepButtonStyle(.secondary))
                             }
+                            Toggle("Discard small unreadable gaps",isOn:Binding(get:{model.autoDiscardUnreadable},set:{model.autoDiscardUnreadable=$0}))
+                                .accessibilityIdentifier("settings.autoDiscardUnreadable")
+                            Text("Under 500 pages · 3 failed attempts, including a reconnect.")
+                                .font(.caption).foregroundStyle(DeepTheme.muted)
                             Button("Sync saved audio now"){model.refresh();model.retryUploads()}
                                 .buttonStyle(DeepButtonStyle(.secondary))
                             Button("Reconnect Pendant"){model.reconnect()}

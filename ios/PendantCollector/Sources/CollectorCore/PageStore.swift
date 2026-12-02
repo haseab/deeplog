@@ -51,6 +51,9 @@ public struct PageSaveResult: Sendable {
 }
 
 public actor PageStore {
+    public nonisolated let autoDiscardRequested:Bool
+    public nonisolated let initialUnreadableGap:UnreadableGap
+    private var unreadableGapRevision:UInt64
     public nonisolated let transferProbeRequested:Bool
     public nonisolated let initialGapRecovery:GapRecovery
     private var gapRecoveryRevision:UInt64
@@ -70,6 +73,19 @@ public actor PageStore {
     private var rawCoverage:[String:PageCoverage]=[:]
     private var packagedCoverage:[String:PageCoverage]=[:]
     public init(root: URL) throws {
+        let automaticFile=root.appendingPathComponent("auto-discard-policy-request.json")
+        var automatic=false
+        if let bytes=try? Data(contentsOf:automaticFile),bytes.count<2048,
+           let value=(try? JSONSerialization.jsonObject(with:bytes)) as? [String:Any],
+           value["kind"] as? String == "unreadable-gaps",value["limit"] as? Int == 499,
+           let expires=value["expiresAtMs"] as? Double,expires>Date().timeIntervalSince1970*1000,
+           expires<Date().addingTimeInterval(1800).timeIntervalSince1970*1000 {
+            do{try FileManager.default.removeItem(at:automaticFile);automatic=true}catch{}
+        }
+        self.autoDiscardRequested=automatic
+        let unreadable=(try? Data(contentsOf:root.appendingPathComponent("unreadable-gap.json")))
+            .flatMap{try? JSONDecoder().decode(UnreadableGap.self,from:$0)} ?? UnreadableGap()
+        self.initialUnreadableGap=unreadable;self.unreadableGapRevision=unreadable.revision
         let request=root.appendingPathComponent("transfer-probe-request.json")
         var requested=false
         if let bytes=try? Data(contentsOf:request),bytes.count<2048,
@@ -92,10 +108,11 @@ public actor PageStore {
         let file = root.appendingPathComponent("active.json")
         self.active = FileManager.default.fileExists(atPath:file.path) ? try JSONDecoder().decode([String:String].self, from:Data(contentsOf:file)) : [:]
     }
-    public func manualCleanupStep(pendant:String,stream:String,oldest:UInt64,at now:Date=Date()) throws -> ManualCleanup.Step? {
+    public func manualCleanupStep(pendant:String,stream:String,oldest:UInt64,automaticEnabled:Bool=false,at now:Date=Date()) throws -> ManualCleanup.Step? {
         let requestFile=root.appendingPathComponent("manual-cleanup-request.json")
         guard let bytes=try? Data(contentsOf:requestFile),bytes.count<4096,
               let request=try? JSONDecoder().decode(ManualCleanup.self,from:bytes),request.valid else{return nil}
+        guard request.automatic != true || automaticEnabled else{return nil}
         let auditFile=root.appendingPathComponent("manual-cleanup-result.json")
         var cleanup=request
         if let audit=try? Data(contentsOf:auditFile),let prior=try? JSONDecoder().decode(ManualCleanup.self,from:audit),prior.id==request.id {cleanup=prior}
@@ -103,7 +120,7 @@ public actor PageStore {
         if cleanup.outcome != nil {return nil}
         guard request.pendant==pendant,request.stream==stream,active[pendant]==stream else{return nil}
         let state=try read(pendant,stream)
-        guard state.first==request.first else{throw CustodyError.conflictingPage}
+        guard (state.acknowledged.map{$0+1} ?? state.first)==request.first else{throw CustodyError.conflictingPage}
         let raw=try rawPages(state),covered=packaged(state)
         let range=request.first...request.last
         let saved=raw.ranges.contains{$0.overlaps(range)} || covered.ranges.contains{$0.overlaps(range)}
@@ -112,6 +129,38 @@ public actor PageStore {
         // all server custody claims remain unchanged.
         try save(cleanup,to:auditFile)
         return result
+    }
+    public func saveUnreadableGap(_ evidence:UnreadableGap) throws {
+        guard evidence.revision>=unreadableGapRevision else{return}
+        try save(evidence,to:root.appendingPathComponent("unreadable-gap.json"))
+        unreadableGapRevision=evidence.revision
+    }
+    public func authorizeAutomaticDiscard(_ evidence:UnreadableGap,pendant:String,stream:String,oldest:UInt64,lastComplete:UInt64,at now:Date=Date()) throws -> Bool {
+        guard evidence.eligible,evidence.pendant==pendant,evidence.stream==stream,
+              let range=evidence.bounds,range.lowerBound==oldest,range.upperBound<lastComplete,
+              active[pendant]==stream else{return false}
+        let state=try read(pendant,stream)
+        guard (state.acknowledged.map{$0+1} ?? state.first)==oldest,
+              state.chunks.allSatisfy({$0.uploaded}),try nextUnbundled(state)==nil else{return false}
+        let missing=try missingPages(pendant:pendant,stream:stream,oldest:oldest,lastComplete:lastComplete)
+        guard missing.first==oldest,missing.leadingGap==evidence.count else{return false}
+        let requestFile=root.appendingPathComponent("manual-cleanup-request.json")
+        if let bytes=try? Data(contentsOf:requestFile),let pending=try? JSONDecoder().decode(ManualCleanup.self,from:bytes),pending.valid,
+           pending.expiresAtMs>now.timeIntervalSince1970*1000 {
+            let audit=(try? Data(contentsOf:root.appendingPathComponent("manual-cleanup-result.json")))
+                .flatMap{try? JSONDecoder().decode(ManualCleanup.self,from:$0)}
+            if audit?.id != pending.id || audit?.outcome==nil {return false}
+        }
+        let request=ManualCleanup(id:UUID().uuidString.lowercased(),pendant:pendant,stream:stream,
+            first:range.lowerBound,last:range.upperBound,expiresAtMs:now.addingTimeInterval(900).timeIntervalSince1970*1000,automatic:true)
+        let ledgerFile=root.appendingPathComponent("automatic-discard-log.json")
+        var ledger=FileManager.default.fileExists(atPath:ledgerFile.path)
+            ? try JSONDecoder().decode([AutomaticDiscardRecord].self,from:Data(contentsOf:ledgerFile)):[]
+        guard !ledger.contains(where:{$0.request.pendant==pendant && $0.request.stream==stream && $0.request.first==range.lowerBound && $0.request.last==range.upperBound}) else{return false}
+        ledger.append(AutomaticDiscardRecord(authorizedAt:now,request:request,evidence:evidence))
+        // The evidence and authorization must survive a crash before any delete.
+        try save(ledger,to:ledgerFile);try save(request,to:requestFile)
+        return true
     }
     public func saveTransferActivity(_ activity:TransferActivity) throws {
         guard activity.valid,activity.revision>=transferActivityRevision else{return}
@@ -295,7 +344,7 @@ public actor PageStore {
                 safe["storage"]=storage.filter{["oldest","newest","free","total","recordingState","battery"].contains($0.key)}
             }
             if let diagnostic=object["diagnostics"] as? [String:Any] {
-                safe["diagnostics"]=diagnostic.filter{["manuallyPaused","transferActive","pendingUploads","pendingAudioSeconds","activeUploads","scheduledUploads","nextUploadRetryAt","collectionRetryAt","uploadProblem","issue","saveFailure","savingPages","peakSavingPages","lastPageSaveMilliseconds","lastPageStoreMilliseconds","lastPageQueueMilliseconds","duplicatePages","uploadHandoffs","missingPages","firstMissingPage","firstMissingRangePages"].contains($0.key)}
+                safe["diagnostics"]=diagnostic.filter{["manuallyPaused","transferActive","pendingUploads","pendingAudioSeconds","activeUploads","scheduledUploads","nextUploadRetryAt","collectionRetryAt","uploadProblem","issue","saveFailure","savingPages","peakSavingPages","lastPageSaveMilliseconds","lastPageStoreMilliseconds","lastPageQueueMilliseconds","duplicatePages","uploadHandoffs","missingPages","firstMissingPage","firstMissingRangePages","automaticDiscardLimit","unreadableCompletePasses","unreadableReconnectSeen"].contains($0.key)}
             }
             return safe
         }

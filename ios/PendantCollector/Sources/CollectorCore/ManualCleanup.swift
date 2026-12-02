@@ -9,6 +9,7 @@ public struct ManualCleanup:Codable,Sendable {
     public let first:UInt64
     public let last:UInt64
     public let expiresAtMs:Double
+    public var automatic:Bool?=nil
     public var lastCommand:UInt64?=nil
     public var commandAt:Date?=nil
     public var attempts:Int=0
@@ -19,7 +20,7 @@ public struct ManualCleanup:Codable,Sendable {
     public enum Step:Equatable,Sendable {case delete(UInt64),waiting,finished,failed}
     public var valid:Bool {
         UUID(uuidString:id) != nil && UUID(uuidString:pendant) != nil && UUID(uuidString:stream) != nil &&
-        first<=last && last<UInt32.max && last-first<256 && expiresAtMs.isFinite
+        first<=last && last<UInt32.max && last-first<499 && expiresAtMs.isFinite
     }
     public mutating func step(oldest:UInt64,at now:Date,savedAuthorizedPages:Bool)->Step {
         if outcome != nil {return outcome=="complete" ? .finished:.failed}

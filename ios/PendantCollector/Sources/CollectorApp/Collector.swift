@@ -20,6 +20,13 @@ import CollectorCore
     @ObservationIgnored private var transferFeedbackTask:Task<Void,Never>?
     private(set) var gapRecovery=GapRecovery()
     private(set) var gapRecoverySaveFailed=false
+    var autoDiscardUnreadable=UserDefaults.standard.bool(forKey:"collector.autoDiscardUnreadable") {
+        didSet{UserDefaults.standard.set(autoDiscardUnreadable,forKey:"collector.autoDiscardUnreadable")}
+    }
+    @ObservationIgnored private var unreadableGap=UnreadableGap()
+    @ObservationIgnored private var unreadableSavedRevision:UInt64=0
+    @ObservationIgnored private var unreadableConnection=UUID().uuidString
+    @ObservationIgnored private var unreadablePass=UUID().uuidString
     @ObservationIgnored private var gapReplay=GapRecovery()
     @ObservationIgnored private var gapHistorySavedAt=Date.distantPast
     @ObservationIgnored private var modeProbe:TransferModeProbe?=ProcessInfo.processInfo.arguments.contains("--pendant-dual-mode-probe") ? TransferModeProbe():nil
@@ -141,6 +148,8 @@ import CollectorCore
         let folder=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("PendantCollector",isDirectory:true)
         do {store=try PageStore(root:folder)}catch{fatalError("Could not open the durable collection queue. Existing files were preserved.")}
         super.init()
+        unreadableGap=store.initialUnreadableGap
+        if store.autoDiscardRequested {autoDiscardUnreadable=true}
         if store.transferProbeRequested {modeProbe=TransferModeProbe()}
         persistModeProbe(force:true)
         transferReceipts=store.initialTransferActivity;transferActivity=transferReceipts
@@ -204,6 +213,7 @@ import CollectorCore
     }
     func backgroundWake()async {
         session.restoreStoredSession()
+        retryUnreadableGapIfNeeded()
         stopGapReplayIfNeeded()
         persistGapRecovery()
         checkTransportHealth()
@@ -250,6 +260,8 @@ import CollectorCore
                 guard let newest=storage.newest,newest>first,newest-1-first>=missing.leadingGap else{return nil}
                 return first
             }
+            unreadableGap.configure(pendant:stream.pendant,stream:stream.id,first:hole,count:hole == nil ? 0:missing.leadingGap)
+            persistUnreadableGap()
             gapReplay.observeGap(stream:stream.id,first:hole,count:hole == nil ? 0:missing.leadingGap,at:Date())
             if backfillActive,gapReplay.active==nil,let cursor=backfillCursor {gapReplay.begin(goal:cursor.goal,from:cursor.first,at:Date())}
             persistGapRecovery()
@@ -324,7 +336,9 @@ import CollectorCore
             savingPages:saving,peakSavingPages:saveQueuePeak,lastPageSaveMilliseconds:lastPageSaveMilliseconds,
             lastPageStoreMilliseconds:lastPageStoreMilliseconds,lastPageQueueMilliseconds:lastPageQueueMilliseconds,
             duplicatePages:duplicatePages,uploadHandoffs:uploadHandoffs,missingPages:missingPageCount,
-            firstMissingPage:missingPage,firstMissingRangePages:missingGapPages)
+            firstMissingPage:missingPage,firstMissingRangePages:missingGapPages,
+            automaticDiscardLimit:autoDiscardUnreadable ? 499:nil,unreadableCompletePasses:unreadableGap.completePasses.count,
+            unreadableReconnectSeen:Set(unreadableGap.completePasses.map(\.connection)).count>=2)
         Task{try? await store.observeConnection(radio:radio,authorization:authorization,
             collecting:collecting,connected:connected,lastContact:contact,backgroundRecovery:backgroundRecoveryEnabled,
             setupNeeded:needsAccessorySetup,audioReceivedAt:lastAudioReceived,diagnostics:diagnostic)}
@@ -441,6 +455,7 @@ import CollectorCore
     private func resetTransport(){
         if modeProbe?.startedAt != nil,modeProbe?.running==true {modeProbe?.interrupted(at:Date());persistModeProbe(force:true)}
         gapReplay.finish(outcome:"connection_interrupted",at:Date());persistGapRecovery(force:true)
+        unreadableConnection=UUID().uuidString;unreadablePass=UUID().uuidString
         transportGeneration &+= 1
         tx=nil;writes.reset();counter=0;assembler=Wire.Reassembler();downloading=false
         backfillActive=false;backfillCursor=nil;liveBoundary=nil;nextBackfillAt=Date.distantPast
@@ -536,9 +551,14 @@ import CollectorCore
             case .page(let index):persistPage(payload,index:index)
             case .rejected(let page,let reason,let code):
                 observeContact()
+                if backfillActive {
+                    unreadableGap.rejected(page:page,reason:reason,code:code,pass:unreadablePass,connection:unreadableConnection)
+                    persistUnreadableGap()
+                }
                 gapReplay.rejected(page:page,reason:reason,firmwareCode:code)
                 if backfillActive,reason=="firmware_read_error",let page {backfillCursor?.receive(page,at:Date())}
                 persistGapRecovery()
+                retryUnreadableGapIfNeeded()
             }
             return
         }
@@ -744,8 +764,13 @@ import CollectorCore
                 }
             }
             guard generation==transportGeneration,storageObservations.isCurrent(observation),peripheral === device else{return}
+            if autoDiscardUnreadable,saving==0,let current=stream,let newest=storage.newest,newest>storage.oldest,
+               !verifyingCounters,health.stage == .ready,tx != nil {
+                _=try await store.authorizeAutomaticDiscard(unreadableGap,pendant:pendant,stream:current.id,oldest:storage.oldest,lastComplete:newest-1)
+            }
+            guard generation==transportGeneration,storageObservations.isCurrent(observation),peripheral === device else{return}
             if let current=stream,storageObservations.isCurrent(observation),!verifyingCounters,health.stage == .ready,tx != nil,
-               let cleanup=try await store.manualCleanupStep(pendant:pendant,stream:current.id,oldest:storage.oldest) {
+               let cleanup=try await store.manualCleanupStep(pendant:pendant,stream:current.id,oldest:storage.oldest,automaticEnabled:autoDiscardUnreadable) {
                 guard generation==transportGeneration,storageObservations.isCurrent(observation),peripheral === device else{return}
                 switch cleanup {
                 case .delete(let page):
@@ -883,6 +908,7 @@ import CollectorCore
         if let manager=central,manager.state == .poweredOn,
            status=="Bluetooth is off. Collection will reconnect when it is on." {applyBluetoothState(manager)}
         await updateProgress()
+        retryUnreadableGapIfNeeded()
         stopGapReplayIfNeeded()
         persistGapRecovery()
         checkTransportHealth()
@@ -925,6 +951,24 @@ import CollectorCore
             modeProbe?.interrupted(at:Date());probeRequestedMode=2;send(.download);persistModeProbe(force:true)
         }
     }
+    private func persistUnreadableGap() {
+        guard unreadableGap.revision != unreadableSavedRevision else{return}
+        unreadableSavedRevision=unreadableGap.revision
+        let evidence=unreadableGap
+        BackgroundWork.perform{try? await self.store.saveUnreadableGap(evidence)}
+    }
+    private func retryUnreadableGapIfNeeded() {
+        guard autoDiscardUnreadable,backfillActive,unreadableGap.stream==stream?.id,
+              !unreadableGap.eligible,unreadableGap.passes.contains(where:{$0.id==unreadablePass && unreadableGap.complete($0)}) else{return}
+        if unreadableGap.needsReconnect(connection:unreadableConnection) {
+            recoverConnection("Retrying unreadable audio after reconnect.");return
+        }
+        gapReplay.finish(outcome:"unreadable_gap_retry",at:Date());persistGapRecovery(force:true)
+        backfillActive=false;backfillCursor=nil
+        health.observeRead(lastComplete:nil,savedThrough:nil,at:Date())
+        nextBackfillAt=max(Date().addingTimeInterval(15),gapReplay.retryAt ?? Date())
+        send(.liveOnly);status="Retrying an unreadable recording gap."
+    }
     private func persistGapRecovery(force:Bool=false) {
         let now=Date()
         guard gapReplay.revision != gapRecovery.revision,force || now.timeIntervalSince(gapHistorySavedAt)>=5 else{return}
@@ -939,6 +983,7 @@ import CollectorCore
         guard let goal=progress.lastCompletePage,let cursor=ReplayCursor(first:storage.oldest,goal:goal,at:Date()) else {
             send(.liveOnly);return
         }
+        unreadablePass=UUID().uuidString
         backfillCursor=cursor;backfillActive=true;liveBoundary=goal
         gapReplay.begin(goal:goal,from:cursor.first,at:Date());persistGapRecovery(force:true)
         status="Receiving live audio and older recordings."
