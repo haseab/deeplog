@@ -1,11 +1,12 @@
 "use client";
 import * as React from "react";
 import { deepLogFrontendHost } from "@/lib/frontend-runtime";
-import { useMobileInputScroll } from "@/hooks/use-mobile-input-scroll";
+import { MobileEntryDescription, MobileEntryToolbar, MobileEntryPanelButton } from "./mobile-entry-fields";
+import { MobileEntrySwipe } from "./mobile-entry-swipe";
 import { MobileDrawerContent } from "@/components/ui/mobile-drawer";
 import { useMobileDrawerViewport } from "@/hooks/use-mobile-drawer-viewport";
 import { createPortal } from "react-dom";
-import { Play, Plus, Check, Folder, Tags } from "lucide-react";
+import { Play, Check } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -41,6 +42,9 @@ type Props = {
   onStop: (entry: TimeEntry) => Promise<boolean>;
   onToday: () => void;
   onEditCurrent?: () => void;
+  onContinueCurrent?: (minutesAgo: number) => void;
+  onSplitCurrent?: () => void;
+  onCombineCurrent?: () => void;
 };
 function elapsed(start: string, now: number) {
   const seconds = Math.max(0, Math.floor((now - Date.parse(start)) / 1000));
@@ -73,6 +77,9 @@ export function MobileTimeTracker({
   onRetryCurrent,
   onStart,
   onEditCurrent,
+  onContinueCurrent,
+  onSplitCurrent,
+  onCombineCurrent,
 }: Props) {
   const [open, setOpen] = React.useState(false),
     [manual, setManual] = React.useState(false);
@@ -99,7 +106,6 @@ export function MobileTimeTracker({
     [],
   );
   const descriptionRef = React.useRef<HTMLTextAreaElement>(null);
-  useMobileInputScroll(descriptionRef, description);
   const [caret, setCaret] = React.useState(0);
   const [picker, setPicker] = React.useState<"project" | "tags" | null>(null);
   const [highlighted, setHighlighted] = React.useState(0);
@@ -197,38 +203,52 @@ export function MobileTimeTracker({
       launching.current = false;
     }, 700);
   };
-  return (
-    <section className="md:hidden" aria-label="Mobile time tracking">
-      {typeof document !== "undefined" &&
-        createPortal(
-          <div
-            className="fixed inset-x-2 bottom-[max(0.5rem,env(safe-area-inset-bottom))] z-30 mx-auto max-w-2xl rounded-2xl border border-border/70 bg-background/90 px-4 py-3 shadow-lg backdrop-blur-xl"
-            data-testid="mobile-timer-dock"
-          >
-            <div className="mx-auto flex min-h-16 max-w-2xl items-center gap-3">
-              {current && <button type="button" aria-label="Edit running timer" onClick={onEditCurrent} className="min-h-16 min-w-0 flex-1 pr-1 text-left"><p className="line-clamp-2 break-words text-base font-medium leading-6">{current.description || "Untitled activity"}</p><div className="mt-1 flex items-center gap-2 text-sm text-muted-foreground"><span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" /><RunningClock start={current.start} compact /></div></button>}
+  const currentProject = projects.find(project => project.id === current?.project_id);
+  const currentProjectName = current?.project_name || currentProject?.name || (current?.project_id != null ? "Project" : "No Project");
+  const currentProjectColor = current?.project_color || currentProject?.color || "#6b7280";
+  const dockControls = (
+            <div className="mx-auto flex min-h-20 max-w-2xl items-center gap-3">
+              {current && <button type="button" aria-label="Edit running timer" onClick={onEditCurrent} className="flex min-h-20 min-w-0 flex-1 items-center gap-3 text-left">
+                <span aria-hidden="true" className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: currentProjectColor }}/>
+                <div className="min-w-0 flex-1 text-base font-medium leading-6">
+                  <p data-testid="current-timer-project" className="truncate" style={{ color: currentProjectColor }}>{currentProjectName}</p>
+                  <p className="line-clamp-2 break-words">{current.description || "Untitled activity"}</p>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-muted-foreground">
+                  <RunningClock start={current.start} compact />
+                </div>
+              </button>}
               {!current && <span className="min-w-0 flex-1 truncate text-base text-muted-foreground">{checking ? "Checking timer…" : "No timer running"}</span>}
               <Button
                 aria-label={current ? "New timer" : checking ? unavailable ? "Retry timer check" : "Checking timer…" : "Start timer"}
                 disabled={locked || !account || (!current && checking && !unavailable)}
-                className="h-12 shrink-0 gap-2 rounded-xl bg-foreground px-4 text-base font-semibold text-background hover:bg-foreground/90"
+                className="size-11 shrink-0 rounded-full bg-foreground p-0 text-background hover:bg-foreground/90"
                 onClick={() => {
                   if (!current && checking && unavailable) { onRetryCurrent?.(); return; }
                   setManual(false);
                   setOpen(true);
                 }}
               >
-                <Plus className="size-5" />
-                {!current && checking ? unavailable ? "Retry" : "…" : "New"}
+                <Play aria-hidden="true" className="size-4 fill-current" />
               </Button>
             </div>
+  );
+  return (
+    <section className="md:hidden" aria-label="Mobile time tracking">
+      {typeof document !== "undefined" &&
+        createPortal(
+          <div
+            className="fixed inset-x-2 bottom-[max(0.5rem,env(safe-area-inset-bottom))] z-30 mx-auto max-w-2xl rounded-2xl border border-border/70 bg-background dark:bg-black px-3 py-2 shadow-lg backdrop-blur-xl"
+            data-testid="mobile-timer-dock"
+          >
+            {current ? <MobileEntrySwipe surfaceClassName="bg-background dark:bg-black" key={current.tempId ?? current.id} disabled={locked || !account || !!current.bulkLocked || !onContinueCurrent} onStart={minutes => onContinueCurrent?.(minutes)} onSplit={onSplitCurrent} onCombine={onCombineCurrent}>{dockControls}</MobileEntrySwipe> : dockControls}
           </div>,
           deepLogFrontendHost().getPortalContainer?.() ?? document.body,
         )}
       <Dialog open={open} onOpenChange={setOpen}>
         <MobileDrawerContent data-keyboard-composer open={open} onDismiss={() => setOpen(false)}
             aria-modal="true"
-          style={viewport ? { height: Math.min(Number(viewport.height), manual ? 420 : 360), maxHeight: viewport.maxHeight, bottom: viewport.bottom } : { height: manual ? 420 : 360 }}
+          style={viewport ? { height: picker ? Number(viewport.height) : Math.min(Number(viewport.height), manual ? 420 : 360), maxHeight: viewport.maxHeight, bottom: viewport.bottom } : { height: picker ? "100dvh" : manual ? 420 : 360 }}
           className="mobile-tracker-sheet max-h-[90dvh] overflow-hidden px-3 pt-0 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
           onOpenAutoFocus={(event) => {
             event.preventDefault();
@@ -256,11 +276,8 @@ export function MobileTimeTracker({
             }}
             className="flex min-h-0 flex-1 flex-col gap-2"
           >
-            <textarea
-              ref={descriptionRef}
-              name="description"
-              aria-label="Activity description"
-              aria-autocomplete="list"
+            <MobileEntryDescription
+              inputRef={descriptionRef}
               aria-controls={!picker && suggestions.length ? "mobile-timer-suggestions" : undefined}
               value={description}
               onChange={(event) => { setDescription(event.target.value); setCaret(event.target.selectionStart); setHighlighted(0); }}
@@ -274,15 +291,11 @@ export function MobileTimeTracker({
                   event.preventDefault(); selectSuggestion(suggestions[Math.min(highlighted, suggestions.length - 1)]);
                 }
               }}
-              rows={2}
               placeholder="What are you working on?"
-              className="max-h-20 min-h-14 w-full shrink-0 resize-none rounded-xl border bg-background px-3 py-2 text-base outline-none focus:ring-2 focus:ring-ring"
             />
-            <div className="flex shrink-0 items-center gap-1">
-              <Button type="button" variant="ghost" size="sm" aria-label="Choose project" onPointerDown={event => event.preventDefault()} aria-expanded={picker === "project"} onClick={() => setPicker(picker === "project" ? null : "project")} className="min-w-0 max-w-[60%] gap-1 px-2"><Folder className="size-3.5" /><span className="truncate">{projects.find(p => p.id === projectId)?.name || "Project"}</span></Button>
-              <Button type="button" variant="ghost" size="sm" aria-label="Choose tags" onPointerDown={event => event.preventDefault()} aria-expanded={picker === "tags"} onClick={() => setPicker(picker === "tags" ? null : "tags")} className="gap-1 px-2"><Tags className="size-3.5" />Tags{tagIds.length ? ` · ${tagIds.length}` : ""}</Button>
-              <Button type="button" variant="ghost" size="sm" aria-label={manual ? "Timer" : "Past time"} aria-pressed={manual} onClick={() => setManual(!manual)} className="ml-auto px-2 text-xs">{manual ? "Timer" : "Past time"}</Button>
-            </div>
+            <MobileEntryToolbar project={projects.find(project => project.id === projectId)} tagCount={tagIds.length} projectOpen={picker === "project"} tagsOpen={picker === "tags"} onProject={() => setPicker(picker === "project" ? null : "project")} onTags={() => setPicker(picker === "tags" ? null : "tags")}>
+              <MobileEntryPanelButton active={manual && !picker} aria-label={manual ? "Timer" : "Past time"} onClick={() => setManual(!manual)}>{manual ? "Timer" : "Past time"}</MobileEntryPanelButton>
+            </MobileEntryToolbar>
             <div data-mobile-timer-choices className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
               {picker === "project" ? <MobileProjectChoices projects={projects} value={projects.find(p => p.id === projectId)?.name || "No Project"} onChange={name => { setProjectId(projects.find(p => p.name === name)?.id ?? null); setPicker(null); descriptionRef.current?.focus({ preventScroll: true }); }} />
                 : picker === "tags" ? <><div className="flex items-center justify-between"><span className="text-xs text-muted-foreground">Choose tags</span><Button type="button" variant="ghost" size="sm" onClick={() => { setPicker(null); descriptionRef.current?.focus({ preventScroll: true }); }}>Done</Button></div><MobileTagChoices names={tags.map(t => t.name)} value={tags.filter(t => tagIds.includes(t.id)).map(t => t.name)} onChange={names => setTagIds(tags.filter(t => names.includes(t.name)).map(t => t.id))} /></>

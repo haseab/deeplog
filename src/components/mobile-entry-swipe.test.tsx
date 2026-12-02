@@ -16,8 +16,8 @@ it("reveals explicit start offsets without starting or opening the editor after 
  await pointer(surface,"pointerdown",20);await pointer(surface,"pointermove",150);await pointer(surface,"pointerup",150);
  await React.act(async()=>row.dispatchEvent(new MouseEvent("click",{bubbles:true})));
  expect(host.querySelector('[data-open="true"]')).not.toBeNull();expect(start).not.toHaveBeenCalled();expect(edit).not.toHaveBeenCalled();
- await React.act(async()=>host.querySelector<HTMLButtonElement>('[aria-label="Continue 1 minute ago"]')!.click());
- expect(start).toHaveBeenCalledExactlyOnceWith(1);expect(host.querySelector('[data-open="false"]')).not.toBeNull();
+ await React.act(async()=>host.querySelector<HTMLButtonElement>('[aria-label="Continue now"]')!.click());
+ expect(start).toHaveBeenCalledExactlyOnceWith(0);expect(host.querySelector('[data-open="false"]')).not.toBeNull();
 });
 it("preserves vertical scrolling, cancels incomplete gestures and disables selection-mode swipes",async()=>{
  const start=vi.fn();const render=async(disabled=false)=>React.act(async()=>root.render(<MobileEntrySwipe disabled={disabled} onStart={start}><button>Edit</button></MobileEntrySwipe>));await render();
@@ -29,12 +29,17 @@ it("preserves vertical scrolling, cancels incomplete gestures and disables selec
  await render(true);await pointer(surface,"pointerdown",20);await pointer(surface,"pointermove",150);await pointer(surface,"pointerup",150);
  expect(host.querySelector('[data-open="true"]')).toBeNull();expect(start).not.toHaveBeenCalled();
 });
-it("offers all three offsets and closes other rows and outside taps",async()=>{
+it("offers four actions and closes other rows and outside taps",async()=>{
  const start=vi.fn();await React.act(async()=>root.render(<><MobileEntrySwipe disabled={false} onStart={start}><button>A</button></MobileEntrySwipe><MobileEntrySwipe disabled={false} onStart={start}><button>B</button></MobileEntrySwipe></>));
  for(const row of host.querySelectorAll('[data-mobile-entry-swipe]')){const surface=row.querySelector('[style]')!;await pointer(surface,"pointerdown",20);await pointer(surface,"pointermove",150);await pointer(surface,"pointerup",150);}
  expect(host.querySelectorAll('[data-open="true"]')).toHaveLength(1);
- await React.act(async()=>host.querySelector('[data-open="true"] [aria-label="Continue 5 minutes ago"]')!.dispatchEvent(new MouseEvent("click",{bubbles:true})));
- expect(start).toHaveBeenLastCalledWith(5);
+ await React.act(async()=>host.querySelector('[data-open="true"] [aria-label="Choose how many minutes ago to start"]')!.dispatchEvent(new MouseEvent("click",{bubbles:true})));
+ expect(start).not.toHaveBeenCalled();
+ const input=document.querySelector<HTMLInputElement>('[aria-label="Minutes ago"]')!;
+ expect(input.inputMode).toBe("numeric");
+ await React.act(async()=>{ const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")!.set!;setter.call(input,"12");input.dispatchEvent(new Event("input",{bubbles:true})); });
+ await React.act(async()=>{input.closest("form")!.dispatchEvent(new Event("submit",{bubbles:true,cancelable:true}));input.closest("form")!.dispatchEvent(new Event("submit",{bubbles:true,cancelable:true}));});
+ expect(start).toHaveBeenCalledExactlyOnceWith(12);
  const surface=host.querySelector('[style]')!;await pointer(surface,"pointerdown",20);await pointer(surface,"pointermove",150);await pointer(surface,"pointerup",150);
  await pointer(document.body,"pointerdown",0);expect(host.querySelectorAll('[data-open="true"]')).toHaveLength(0);
 });
@@ -106,7 +111,7 @@ it("reserves row gestures from a parent drawer without blocking unrelated naviga
  document.addEventListener("pointerdown",recognize,true); document.addEventListener("touchstart",recognize,true);
  try {
   await React.act(async()=>root.render(<MobileEntrySwipe disabled={false} onStart={start}><button><span>Edit</span></button></MobileEntrySwipe>));
-  const text=host.querySelector('[style] button span')!;
+  const text=host.querySelector('[data-mobile-entry-swipe] > div:last-child button span')!;
   await pointer(text,"pointerdown",20,40);
   const touch=new Event("touchstart",{bubbles:true,cancelable:true});text.dispatchEvent(touch);
   expect(touch.defaultPrevented).toBe(false);expect(drawer).not.toHaveBeenCalled();
@@ -118,4 +123,34 @@ it("reserves row gestures from a parent drawer without blocking unrelated naviga
   await pointer(document.body,"pointercancel",25,150);
   await pointer(document.body,"pointerdown",20,40);expect(drawer).toHaveBeenCalledTimes(1);
  } finally {document.removeEventListener("pointerdown",recognize,true);document.removeEventListener("touchstart",recognize,true);}
+});
+
+it("routes split and combine without starting a timer",async()=>{
+ const start=vi.fn(),split=vi.fn(),combine=vi.fn();
+ await React.act(async()=>root.render(<MobileEntrySwipe disabled={false} onStart={start} onSplit={split} onCombine={combine}><button>Edit</button></MobileEntrySwipe>));
+ for(const label of ["Split","Combine"]){
+  const surface=host.querySelector('[style]')!;await pointer(surface,"pointerdown",20);await pointer(surface,"pointermove",170);await pointer(surface,"pointerup",170);
+  const action=Array.from(host.querySelectorAll("button")).find(button=>button.textContent===label)!;
+  await React.act(async()=>action.click());
+ }
+ expect(split).toHaveBeenCalledTimes(1);expect(combine).toHaveBeenCalledTimes(1);expect(start).not.toHaveBeenCalled();
+});
+
+it("closes with a 12px reverse swipe over revealed actions without activating them",async()=>{
+ const start=vi.fn();await React.act(async()=>root.render(<MobileEntrySwipe disabled={false} onStart={start}><button>Edit</button></MobileEntrySwipe>));
+ const surface=host.querySelector('[data-mobile-entry-swipe] > div:last-child')!;
+ await pointer(surface,"pointerdown",20);await pointer(surface,"pointermove",160);await pointer(surface,"pointerup",160);
+ const action=host.querySelector<HTMLButtonElement>('[aria-label="Continue now"]')!;
+ await pointer(action,"pointerdown",60);await pointer(action,"pointermove",48);await pointer(action,"pointerup",48);
+ await React.act(async()=>action.click());
+ expect(host.querySelector('[data-open="false"]')).not.toBeNull();expect(start).not.toHaveBeenCalled();
+});
+it("keeps an open menu open during vertical scrolling or a tiny reverse movement",async()=>{
+ const start=vi.fn();await React.act(async()=>root.render(<MobileEntrySwipe disabled={false} onStart={start}><button>Edit</button></MobileEntrySwipe>));
+ const surface=host.querySelector('[data-mobile-entry-swipe] > div:last-child')!;
+ await pointer(surface,"pointerdown",20);await pointer(surface,"pointermove",160);await pointer(surface,"pointerup",160);
+ await pointer(surface,"pointerdown",300,0);await pointer(surface,"pointermove",297,60);await pointer(surface,"pointerup",297,60);
+ expect(host.querySelector('[data-open="true"]')).not.toBeNull();
+ await pointer(surface,"pointerdown",300);await pointer(surface,"pointermove",291);await pointer(surface,"pointerup",291);
+ expect(host.querySelector('[data-open="true"]')).not.toBeNull();expect(start).not.toHaveBeenCalled();
 });

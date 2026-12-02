@@ -6,6 +6,7 @@ import { focusEntryAfterPaint } from "@/lib/deferred-entry-focus";
 import { MobileEntryComposer } from "./mobile-entry-composer";
 import { useEntryOpenTiming } from "@/lib/entry-open-timing";
 import { useEntryPressFeedback } from "@/hooks/use-entry-press-feedback";
+import { MobileContinueActions } from "./mobile-continue-actions";
 import { MobileEntrySwipe } from "./mobile-entry-swipe";
 import { MobileDrawerContent } from "@/components/ui/mobile-drawer";
 import { useMobileDrawerViewport } from "@/hooks/use-mobile-drawer-viewport";
@@ -46,6 +47,8 @@ type Props = {
   onTags: (names: string[]) => void;
   onStart: (minutesAgo?: number) => void;
   onStop: () => void;
+  onSplit?: () => void;
+  onCombine?: () => void;
   onEditing: (field: Field, open: boolean, instance: string) => void;
   actions: React.ReactNode;
   status: React.ReactNode;
@@ -101,6 +104,8 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
       onTags,
       onStart,
       onStop,
+      onSplit,
+      onCombine,
       onEditing,
       actions,
       status,
@@ -296,14 +301,14 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
                 </label>
               )}
               {displayedField === "entry" && <Button type="button" variant="ghost" className="h-9 px-0 text-sm" onClick={() => setField("time")}>Edit times</Button>}
-              {displayedField === "entry" && !running && !descriptionLocked && <div role="group" aria-label="Continue activity" className="flex gap-2">{[0,1,5].map(minutes => <Button key={minutes} type="button" variant="outline" size="sm" className="flex-1" disabled={!!entry.bulkLocked} onClick={() => { setField(null); onStart(minutes); }}><Play className="size-3 fill-current" />{minutes ? `−${minutes} min` : "Start now"}</Button>)}</div>}
+              {displayedField === "entry" && !running && !descriptionLocked && <div role="group" aria-label="Continue activity" className="flex gap-2"><MobileContinueActions disabled={!!entry.bulkLocked} onStart={minutes => { setField(null); onStart(minutes); }}/></div>}
               {displayedField === "entry" && <details><summary className="cursor-pointer py-2 text-sm text-muted-foreground">More actions</summary><div className="flex flex-wrap gap-2 py-2"><Button type="button" variant="outline" className="h-11" onClick={() => { setField(null); onSelect(); }}>Select entry</Button><Button type="button" variant="outline" className="h-11 gap-2" disabled={!!entry.bulkLocked || (descriptionLocked && !running)} onClick={() => { setField(null); if (running) onStop(); else onStart(); }}>{running ? <Square className="h-4 w-4" /> : <Play className="h-4 w-4" />}{running ? "Stop this timer" : "Continue this activity"}</Button>{actions}</div></details>}
               {displayedField === "project" && <MobileProjectChoices projects={projects} value={project} onChange={name => { if (name !== (entry.project_name || "No Project")) onProject(name); setField(null); }} />}
               {displayedField === "tags" && <details open={displayedField === "tags" ? true : undefined} className="rounded-xl border p-3"><summary className="min-h-11 cursor-pointer text-sm font-medium">Tags · {tagNames.length} selected</summary><MobileTagChoices names={[...tags.map(t => t.name), ...(entry.tags || [])]} value={tagNames} onChange={setTagNames} /></details>}
     </>;
     return (
       <>
-        <MobileEntrySwipe disabled={selectionMode || descriptionLocked || !!entry.bulkLocked || running} onStart={onStart}>
+        <MobileEntrySwipe disabled={selectionMode || descriptionLocked || !!entry.bulkLocked || running} onStart={onStart} onSplit={onSplit} onCombine={onCombine}>
         <div className="flex items-center gap-2" data-testid="mobile-entry-card">
           {selectionMode && <button type="button" className="grid h-12 w-11 shrink-0 place-items-center rounded-lg" data-entry-selection aria-label={selected ? "Deselect entry" : "Select entry"} aria-pressed={selected} onClick={onSelect}><span className={`grid h-5 w-5 place-items-center rounded border ${selected ? "bg-primary text-primary-foreground" : "border-muted-foreground"}`}>{selected ? "✓" : ""}</span></button>}
           <button type="button" aria-label="Edit entry" aria-disabled={!!entry.bulkLocked} onPointerDownCapture={event => {

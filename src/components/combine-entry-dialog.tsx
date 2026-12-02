@@ -1,9 +1,9 @@
 "use client";
 
+import { EntryActionContent } from "./ui/entry-action-content";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
-  DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
@@ -22,6 +22,9 @@ interface CombineEntryDialogProps {
   previousEntry: TimeEntry | null;
   onConfirm: () => void;
   reverse?: boolean;
+  onDirectionChange?: (reverse: boolean) => void;
+  canCombineUp?: boolean;
+  canCombineDown?: boolean;
 }
 
 export function CombineEntryDialog({
@@ -31,15 +34,19 @@ export function CombineEntryDialog({
   previousEntry,
   onConfirm,
   reverse = false,
+  onDirectionChange,
+  canCombineUp = true,
+  canCombineDown = true,
 }: CombineEntryDialogProps) {
   const combineButtonRef = React.useRef<HTMLButtonElement>(null);
   const cancelButtonRef = React.useRef<HTMLButtonElement>(null);
 
   React.useEffect(() => {
     if (open) {
-      setTimeout(() => {
+      const timer = setTimeout(() => {
         combineButtonRef.current?.focus();
       }, 100);
+      return () => clearTimeout(timer);
     }
   }, [open, reverse]);
 
@@ -81,8 +88,27 @@ export function CombineEntryDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[440px] overflow-hidden" onKeyDown={handleKeyDown}>
-        <DialogHeader>
+      <EntryActionContent open={open} onDismiss={() => onOpenChange(false)} mobileMaxHeight={640} footer={
+        <DialogFooter className="gap-3 sm:gap-0">
+          <Button
+            ref={cancelButtonRef}
+            className="h-11 sm:h-9"
+            variant="outline"
+            onClick={() => onOpenChange(false)}
+          >
+            Cancel
+          </Button>
+          <Button
+            ref={combineButtonRef}
+            className="h-11 sm:h-9"
+            variant="destructive"
+            onClick={handleConfirm}
+          >
+            Combine Entries
+          </Button>
+        </DialogFooter>
+      } className="sm:max-w-[440px] max-h-[85dvh] overflow-y-auto" onKeyDown={handleKeyDown}>
+        <DialogHeader className="pr-10 text-left">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-full bg-orange-100 dark:bg-orange-900/20">
               <AlertTriangle className="h-5 w-5 text-orange-600 dark:text-orange-400" />
@@ -96,6 +122,10 @@ export function CombineEntryDialog({
           </DialogDescription>
         </DialogHeader>
 
+        {onDirectionChange && <div role="group" aria-label="Combine direction" className="flex gap-2">
+          <Button type="button" className="h-11 flex-1" variant={reverse ? "default" : "outline"} aria-pressed={reverse} disabled={!canCombineUp} onClick={() => onDirectionChange(true)}>Above</Button>
+          <Button type="button" className="h-11 flex-1" variant={!reverse ? "default" : "outline"} aria-pressed={!reverse} disabled={!canCombineDown} onClick={() => onDirectionChange(false)}>Below</Button>
+        </div>}
         <div className="flex items-start gap-2 min-w-0">
           {/* Step 1: Entry to be extended */}
           <div className="flex-1 min-w-0 space-y-1">
@@ -180,23 +210,8 @@ export function CombineEntryDialog({
           </div>
         </div>
 
-        <DialogFooter>
-          <Button
-            ref={cancelButtonRef}
-            variant="outline"
-            onClick={() => onOpenChange(false)}
-          >
-            Cancel
-          </Button>
-          <Button
-            ref={combineButtonRef}
-            variant="destructive"
-            onClick={handleConfirm}
-          >
-            Combine Entries
-          </Button>
-        </DialogFooter>
-      </DialogContent>
+
+      </EntryActionContent>
     </Dialog>
   );
 }

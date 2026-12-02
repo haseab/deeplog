@@ -1,9 +1,9 @@
 "use client";
 
+import { EntryActionContent } from "./ui/entry-action-content";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
-  DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
@@ -17,6 +17,7 @@ interface SplitEntryDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onConfirm: (offsetMinutes: number, isReverse?: boolean) => void;
+  entryDuration?: number;
   entryDescription?: string;
   entryProjectName?: string;
   entryProjectColor?: string;
@@ -26,16 +27,19 @@ export function SplitEntryDialog({
   open,
   onOpenChange,
   onConfirm,
+  entryDuration,
   entryDescription,
   entryProjectName,
   entryProjectColor,
 }: SplitEntryDialogProps) {
   const [offsetMinutes, setOffsetMinutes] = React.useState("5");
+  const [fromStart, setFromStart] = React.useState(true);
   const [error, setError] = React.useState("");
+  const minutesInput = React.useRef<HTMLInputElement>(null);
   const confirmationHandledRef = React.useRef(false);
 
   React.useEffect(() => {
-    if (open) confirmationHandledRef.current = false;
+    if (open) { confirmationHandledRef.current = false; setFromStart(true); }
   }, [open]);
 
   const handleInputFocus = (e: React.FocusEvent<HTMLInputElement>) => {
@@ -43,15 +47,15 @@ export function SplitEntryDialog({
     e.target.select();
   };
 
-  const handleConfirm = (splitFromStart = true) => {
+  const handleConfirm = (splitFromStart = fromStart) => {
     // Closing animations leave the input mounted and focused. Lock this
     // opening synchronously so repeated keys/clicks cannot create another split.
     if (!open || confirmationHandledRef.current) return;
 
-    const minutes = parseInt(offsetMinutes);
+    const minutes = Number(offsetMinutes);
 
-    if (isNaN(minutes)) {
-      setError("Please enter a valid number");
+    if (!offsetMinutes.trim() || !Number.isFinite(minutes) || minutes === 0 || (minutes > 0 && entryDuration !== undefined && minutes >= entryDuration)) {
+      setError("Enter minutes within the entry’s duration");
       return;
     }
 
@@ -73,19 +77,24 @@ export function SplitEntryDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="sm:max-w-[425px]">
-        <DialogHeader>
+      <EntryActionContent open={open} onDismiss={() => handleOpenChange(false)} mobileMaxHeight={520} onOpenAutoFocus={event => { event.preventDefault(); minutesInput.current?.focus({ preventScroll: true }); }} footer={
+        <DialogFooter className="gap-3 sm:gap-0">
+          <Button
+            className="h-11 sm:h-9"
+            variant="outline"
+            onClick={() => handleOpenChange(false)}
+          >
+            Cancel
+          </Button>
+          <Button className="h-11 sm:h-9" onClick={() => handleConfirm()}>
+            Split Entry
+          </Button>
+        </DialogFooter>
+      } className="sm:max-w-[425px]">
+        <DialogHeader className="pr-10 text-left">
           <DialogTitle>Split Time Entry</DialogTitle>
           <DialogDescription>
-            <span className="block mt-2">
-              How many minutes from the start do you want to split?
-            </span>
-            <span className="block mt-1 text-xs text-muted-foreground">
-              Enter a negative value (e.g., -7) to create a new entry starting at the end time and extending forward
-            </span>
-            <span className="block mt-1 text-xs text-muted-foreground">
-              Press Option+Enter to split from the end instead
-            </span>
+            Split this entry without starting a timer. Choose an offset from its beginning or end.
           </DialogDescription>
         </DialogHeader>
         
@@ -114,14 +123,21 @@ export function SplitEntryDialog({
             </div>
           </div>
         )}
-        <div className="grid gap-4 py-4">
+        <div role="group" aria-label="Split direction" className="flex gap-2">
+          <Button type="button" variant={fromStart ? "default" : "outline"} aria-pressed={fromStart} className="h-11 flex-1" onClick={() => setFromStart(true)}>From beginning</Button>
+          <Button type="button" variant={!fromStart ? "default" : "outline"} aria-pressed={!fromStart} className="h-11 flex-1" onClick={() => setFromStart(false)}>From end</Button>
+        </div>
+        <div className="grid gap-4 py-1">
           <div className="grid grid-cols-4 items-center gap-4">
             <Label htmlFor="offsetMinutes" className="text-right">
               Minutes
             </Label>
             <Input
+              ref={minutesInput}
               id="offsetMinutes"
               type="number"
+              inputMode="numeric"
+              step="any"
               value={offsetMinutes}
               onChange={(e) => {
                 setOffsetMinutes(e.target.value);
@@ -132,7 +148,7 @@ export function SplitEntryDialog({
                 if (e.key === "Enter") {
                   e.preventDefault();
                   e.stopPropagation();
-                  if (!e.repeat) handleConfirm(!e.altKey);
+                  if (!e.repeat) handleConfirm(e.altKey ? !fromStart : fromStart);
                 }
               }}
               className="col-span-3"
@@ -143,18 +159,8 @@ export function SplitEntryDialog({
             <p className="text-sm text-destructive text-center">{error}</p>
           )}
         </div>
-        <DialogFooter>
-          <Button
-            variant="outline"
-            onClick={() => handleOpenChange(false)}
-          >
-            Cancel
-          </Button>
-          <Button onClick={() => handleConfirm(true)}>
-            Split Entry
-          </Button>
-        </DialogFooter>
-      </DialogContent>
+
+      </EntryActionContent>
     </Dialog>
   );
 }

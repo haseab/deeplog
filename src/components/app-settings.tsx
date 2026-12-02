@@ -32,7 +32,7 @@ import {
 import { BbAnalyticsSettings } from "@/components/bb-analytics-settings";
 import { RecentTimerSyncSettings } from "@/components/recent-timer-sync-settings";
 import { KeyboardShortcutSettings } from "@/components/keyboard-shortcut-settings";
-import { Settings, Keyboard, Eye, EyeOff, Key, AlertTriangle, LayoutGrid, Shield, Check, ChevronsUpDown, Search } from "lucide-react";
+import { Settings, Keyboard, Eye, EyeOff, Key, AlertTriangle, LayoutGrid, Shield, Check, ChevronsUpDown, Search, ChevronDown } from "lucide-react";
 import { toast } from "@/lib/toast";
 import { useTheme } from "next-themes";
 import { useEncryptionContext } from "@/contexts/encryption-context";
@@ -378,8 +378,8 @@ export function AppSettings({
   };
 
   const menuItems = [
-    { id: "recent-sync" as const, label: "Recent timer sync", icon: Check },
     { id: "general" as const, label: "General", icon: LayoutGrid },
+    { id: "recent-sync" as const, label: "Recent timer sync", icon: Check },
     { id: "shortcuts" as const, label: "Keyboard Shortcuts", icon: Keyboard },
     { id: "api-keys" as const, label: "API Keys", icon: Key },
     { id: "danger-zone" as const, label: "Danger Zone", icon: AlertTriangle },
@@ -449,18 +449,27 @@ export function AppSettings({
           Settings (⌘⇧,)
         </TooltipContent>
       </Tooltip>
-      <DialogContent className="max-w-4xl p-0 gap-0 overflow-hidden h-[90vh] md:h-auto max-[768px]:w-[calc(100%-2rem)] rounded-xl">
+      <DialogContent className="flex max-w-4xl flex-col gap-0 overflow-hidden rounded-2xl p-0 [&>button]:flex [&>button]:size-11 [&>button]:items-center [&>button]:justify-center [&>button]:right-2 [&>button]:top-2 [&>button]:rounded-full h-[min(88dvh,720px)] md:h-auto max-[768px]:w-[calc(100%-1.5rem)]">
         <DialogTitle className="sr-only">Settings</DialogTitle>
-        <div className="flex flex-col md:flex-row h-full md:h-[600px]">
+        <div className="shrink-0 border-b px-5 pb-4 pt-5 md:hidden">
+          <p className="mb-3 text-sm font-semibold tracking-wide">Settings</p>
+          <div className="relative">
+            <select aria-label="Settings section" value={activeSection} onChange={event => setActiveSection(event.target.value as SettingsSection)} className="h-11 w-full appearance-none rounded-xl border bg-muted/30 py-2 pl-3 pr-10 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring">
+              {menuItems.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+            </select>
+            <ChevronDown aria-hidden="true" className="pointer-events-none absolute right-3 top-3.5 size-4 text-muted-foreground" />
+          </div>
+        </div>
+        <div className="flex min-h-0 flex-1 flex-col md:h-[640px] md:max-h-[85dvh] md:flex-row">
           {/* Sidebar */}
-          <div className="md:w-56 border-b md:border-b-0 md:border-r bg-muted/30 p-4 md:p-6">
+          <div className="hidden shrink-0 border-r bg-muted/20 p-5 md:block md:w-52">
             <div className="mb-4 md:mb-6 hidden md:block">
               <h2 className="text-lg font-semibold">Settings</h2>
               <p className="text-xs text-muted-foreground mt-1">
                 Manage your preferences
               </p>
             </div>
-            <nav aria-label="Settings sections" className="grid grid-cols-2 md:flex md:flex-col gap-2 md:gap-1">
+            <nav aria-label="Settings sections" className="flex flex-col gap-1">
               {menuItems.map((item) => {
                 const Icon = item.icon;
                 return (
@@ -483,8 +492,8 @@ export function AppSettings({
           </div>
 
           {/* Content */}
-          <div className="flex-1 overflow-y-auto">
-            <div className="p-4 md:p-8">
+          <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain">
+            <div className="p-5 md:p-8">
               {activeSection === "shortcuts" && <KeyboardShortcutSettings />}
               {activeSection === "recent-sync" && <RecentTimerSyncSettings />}
               {activeSection === "general" && (

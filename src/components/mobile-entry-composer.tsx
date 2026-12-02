@@ -1,9 +1,9 @@
 "use client";
 import * as React from "react";
-import { Tags, SlidersHorizontal, ChevronDown } from "lucide-react";
+import { SlidersHorizontal } from "lucide-react";
 import { Button } from "./ui/button";
 import { MobileProjectChoices, MobileTagChoices } from "./mobile-entry-pickers";
-import { useMobileInputScroll } from "@/hooks/use-mobile-input-scroll";
+import { MobileEntryDescription, MobileEntryToolbar, MobileEntryPanelButton } from "./mobile-entry-fields";
 import { mobileTimerSuggestions } from "@/lib/mobile-timer-suggestions";
 import { descriptionCompletion } from "@/lib/description-sections";
 import { useRecentTimerRevision } from "@/hooks/use-recent-timer-revision";
@@ -19,7 +19,6 @@ type Props = {
   children: React.ReactNode;
 };
 export function MobileEntryComposer({ inputRef, description, onDescription, project, onProject, tagNames, onTags, projects, tags, entry, children }: Props) {
-  useMobileInputScroll(inputRef, description, true);
   const recentRevision = useRecentTimerRevision();
   const selectedProject = projects.find(item => item.name === project);
   const [pane, setPane] = React.useState<"suggestions" | "project" | "tags" | "details">("suggestions");
@@ -75,7 +74,7 @@ export function MobileEntryComposer({ inputRef, description, onDescription, proj
   };
   const toggle = (next: typeof pane) => setPane(pane === next ? "suggestions" : next);
   return <div className="flex min-h-0 flex-1 flex-col gap-2" data-mobile-entry-composer>
-    <textarea ref={inputRef} name="description" aria-label="Activity description" aria-autocomplete="list" aria-controls={pane === "suggestions" ? listId : undefined} value={description}
+    <MobileEntryDescription inputRef={inputRef} aria-controls={pane === "suggestions" ? listId : undefined} value={description}
       onChange={event => { onDescription(event.target.value); setCaret(event.target.selectionStart); setHighlighted(0); }}
       onSelect={event => setCaret(event.currentTarget.selectionStart)}
       onKeyDown={event => {
@@ -83,12 +82,10 @@ export function MobileEntryComposer({ inputRef, description, onDescription, proj
         if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); setHighlighted(index => (index + (event.key === "ArrowDown" ? 1 : -1) + suggestions.length) % suggestions.length); }
         else if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); choose(suggestions[Math.min(highlighted, suggestions.length - 1)]); }
       }}
-      rows={1} className="min-h-10 max-h-[35%] w-full shrink-0 resize-none rounded-xl border bg-background px-3 py-2 text-base leading-5 outline-none focus:ring-2 focus:ring-ring" />
-    <div className="flex shrink-0 items-center gap-1">
-      <Button type="button" variant="outline" size="sm" aria-label="Choose project" aria-expanded={pane === "project"} onPointerDown={event => event.preventDefault()} onClick={() => toggle("project")} className="min-w-0 max-w-[55%] gap-2 rounded-lg border-border/70 bg-muted/30 px-2.5 hover:bg-accent"><span aria-hidden="true" className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: selectedProject?.color || "#6b7280" }}/><span className="truncate">{project === "No Project" ? "Project" : project}</span><ChevronDown className="size-3 shrink-0 text-muted-foreground"/></Button>
-      <Button type="button" variant="ghost" size="sm" aria-label="Choose tags" aria-expanded={pane === "tags"} onPointerDown={event => event.preventDefault()} onClick={() => toggle("tags")} className="gap-1 px-2"><Tags className="size-3.5"/>Tags{tagNames.length ? ` · ${tagNames.length}` : ""}</Button>
-      <Button type="button" variant="ghost" size="sm" aria-label="Entry options" aria-expanded={pane === "details"} onPointerDown={event => event.preventDefault()} onClick={() => toggle("details")} className="ml-auto gap-1 px-2"><SlidersHorizontal className="size-3.5"/>Details</Button>
-    </div>
+      />
+    <MobileEntryToolbar project={selectedProject} tagCount={tagNames.length} projectOpen={pane === "project"} tagsOpen={pane === "tags"} onProject={() => toggle("project")} onTags={() => toggle("tags")}>
+      <MobileEntryPanelButton active={pane === "details"} aria-label="Entry options" aria-expanded={pane === "details"} onClick={() => toggle("details")}><SlidersHorizontal className="size-3.5"/>Details</MobileEntryPanelButton>
+    </MobileEntryToolbar>
     <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain" data-mobile-entry-choices>
       {pane === "project" ? <MobileProjectChoices projects={projects} value={project} onChange={name => { onProject(name); setPane("suggestions"); focus(); }}/>
         : pane === "tags" ? <><div className="flex items-center justify-between"><span className="text-xs text-muted-foreground">Choose tags</span><Button type="button" variant="ghost" size="sm" onClick={() => { setPane("suggestions"); focus(); }}>Done</Button></div><MobileTagChoices names={[...tags.map(tag => tag.name), ...tagNames]} value={tagNames} onChange={onTags}/></>

@@ -1,15 +1,17 @@
 "use client";
 import * as React from "react";
-import { Play, RotateCcw } from "lucide-react";
-const WIDTH = 180;
+import { Play } from "lucide-react";
+import { MobileContinueActions } from "./mobile-continue-actions";
+const WIDTH = 256;
 type Gesture = { id: number; x: number; y: number; base: number; axis: "x" | "y" | null; width: number; full: number };
 /** Short swipes reveal actions; a full right swipe plays on release. */
-export function MobileEntrySwipe({ children, disabled, onStart }: { children: React.ReactNode; disabled: boolean; onStart: (minutesAgo: number) => void }) {
+export function MobileEntrySwipe({ children, disabled, onStart, onSplit, onCombine, surfaceClassName = "bg-card" }: { children: React.ReactNode; disabled: boolean; onStart: (minutesAgo: number) => void; onSplit?: () => void; onCombine?: () => void; surfaceClassName?: string }) {
   const host = React.useRef<HTMLDivElement>(null);
   const id = React.useId();
   const gesture = React.useRef<Gesture | null>(null);
   const stopTracking = React.useRef<(() => void) | undefined>(undefined);
   const suppressClick = React.useRef(false);
+  const clickOrigin = React.useRef<Node | null>(null);
   const [offset, setOffset] = React.useState(0);
   const [dragging, setDragging] = React.useState(false);
   const [open, setOpen] = React.useState(false);
@@ -38,7 +40,7 @@ export function MobileEntrySwipe({ children, disabled, onStart }: { children: Re
       onStart(0);
       return;
     }
-    const next = !cancel && distance > WIDTH / 3;
+    const next = !cancel && (start.base > 0 ? event.clientX - start.x > -12 : distance > WIDTH / 3);
     setOpen(next); setOffset(next ? WIDTH : 0);
     if (next) window.dispatchEvent(new CustomEvent("deeplog-entry-swipe", { detail: id }));
   };
@@ -74,26 +76,32 @@ export function MobileEntrySwipe({ children, disabled, onStart }: { children: Re
     };
   };
   // Nested horizontal actions own this gesture; parent drawers must not drag too.
-  return <div ref={host} className="relative min-w-0 overflow-hidden" data-vaul-no-drag="" data-mobile-entry-swipe data-open={open} data-full-swipe-ready={armed} onKeyDown={event => { if (event.key === "Escape") close(); }}>
-    {armed && <div aria-hidden className="pointer-events-none absolute inset-0 flex items-center gap-3 bg-emerald-600/15 px-5 text-sm font-medium text-emerald-700 dark:text-emerald-400"><span className="grid size-9 place-items-center rounded-full bg-emerald-600 text-white"><Play className="size-4 fill-current" /></span>Release to start</div>}
-    <div className={`absolute inset-y-0 left-0 flex w-[180px] items-stretch ${armed ? "invisible" : ""}`} aria-hidden={!open || armed} inert={!open || armed}>
-      {[0, 1, 5].map(minutes => <button key={minutes} type="button" disabled={disabled} aria-label={minutes ? `Continue ${minutes} ${minutes === 1 ? "minute" : "minutes"} ago` : "Continue now"} onClick={() => { close(); onStart(minutes); }} className="flex min-w-0 flex-1 flex-col items-center justify-center gap-2 text-sm font-medium text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
-        <span className={`grid size-11 place-items-center rounded-full text-white ${minutes === 0 ? "bg-emerald-600" : minutes === 1 ? "bg-sky-600" : "bg-indigo-600"}`}>{minutes ? <RotateCcw className="size-4" /> : <Play className="size-4 fill-current" />}</span>
-        {minutes ? `−${minutes} min` : "Start"}
-      </button>)}
-    </div>
-    <div className="relative bg-card transition-transform duration-200 ease-out motion-reduce:transition-none" style={{ transform: `translate3d(${offset}px,0,0)`, transition: dragging ? "none" : undefined, touchAction: "pan-y" }}
+  return <div ref={host} className="relative min-w-0 overflow-hidden touch-pan-y" data-vaul-no-drag="" data-mobile-entry-swipe data-open={open} data-full-swipe-ready={armed}
+    onClickCapture={event => {
+      if (!suppressClick.current) return;
+      suppressClick.current = false;
+      const target = event.target as Node;
+      const origin = clickOrigin.current;
+      if (origin && (origin.contains(target) || target.contains(origin))) { event.preventDefault(); event.stopPropagation(); }
+    }}
       onPointerDown={event => {
         suppressClick.current = false;
-        if (disabled || event.isPrimary === false || event.button !== 0 || (event.target as Element).closest("[data-entry-selection],[data-bulk-status]")) return;
+        if (!host.current?.contains(event.target as Node) || disabled || event.isPrimary === false || event.button !== 0 || (event.target as Element).closest("[data-entry-selection],[data-bulk-status]")) return;
+        clickOrigin.current = event.target as Node;
         const width = host.current?.getBoundingClientRect().width || 360;
-        const full = Math.max(WIDTH + 48, width * 0.72);
+        const full = Math.max(WIDTH + 24, width * 0.72);
         setFullDistance(full);
         gesture.current = { id: event.pointerId, x: event.clientX, y: event.clientY, base: offset, axis: null, width, full };
         track();
       }}
+    onKeyDown={event => { if (event.key === "Escape") close(); }}>
+    {armed && <div aria-hidden className="pointer-events-none absolute inset-0 flex items-center gap-3 bg-emerald-600/15 px-5 text-sm font-medium text-emerald-700 dark:text-emerald-400"><span className="grid size-9 place-items-center rounded-full bg-emerald-600 text-white"><Play className="size-4 fill-current" /></span>Release to start</div>}
+    <div className={`absolute inset-y-0 left-0 flex w-[256px] items-stretch ${armed ? "invisible" : ""}`} aria-hidden={!open || armed} inert={!open || armed}>
+      <MobileContinueActions swipe disabled={disabled} onSplit={() => { close(); onSplit?.(); }} onCombine={() => { close(); onCombine?.(); }} onStart={minutes => { close(); onStart(minutes); }}/>
+    </div>
+    <div className={`relative transition-transform duration-200 ease-out motion-reduce:transition-none ${surfaceClassName}`} style={{ transform: `translate3d(${offset}px,0,0)`, transition: dragging ? "none" : undefined, touchAction: "pan-y" }}
+
       onClickCapture={event => {
-        if (suppressClick.current) { event.preventDefault(); event.stopPropagation(); suppressClick.current = false; return; }
         if (open) { event.preventDefault(); event.stopPropagation(); close(); }
       }}>{children}</div>
   </div>;

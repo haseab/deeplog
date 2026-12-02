@@ -2,6 +2,7 @@
 import * as React from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { MobileProjectChoices } from "./src/components/mobile-entry-pickers";
 import { type MobileTimerInput, MobileTimeTracker } from "./src/components/mobile-time-tracker";
 import type { TimeEntry } from "./src/types";
 let host: HTMLDivElement, root: ReturnType<typeof createRoot>;
@@ -92,7 +93,7 @@ it("restores an account-scoped draft and submits its project and tags", async ()
 it("adds past time without invoking Stop", async () => {
   const p = { ...props(), current: { ...entry, stop: "", duration: -1 } };
   await React.act(async () => root.render(<MobileTimeTracker {...p} />));
-  await click(button("New"));
+  await click(button("New timer"));
   await click(button("Past time"));
   await setInput(document.querySelector<HTMLInputElement>('[aria-label="Duration"]')!, "45");
   await React.act(async () =>
@@ -110,10 +111,11 @@ it("shows one prominent New action in the live dock and opens a draft without st
   const p = { ...props(), current: { ...entry, stop: "", duration: -1 } };
   await React.act(async () => root.render(<MobileTimeTracker {...p} />));
   const dock = document.querySelector('[data-testid="mobile-timer-dock"]')!;
-  expect(dock.querySelectorAll('button:not([aria-label="Edit running timer"])')).toHaveLength(1);
+  expect([...dock.querySelectorAll('button:not([aria-label="Edit running timer"])')].filter(button => !button.closest('[inert]'))).toHaveLength(1);
   expect(dock.querySelector('[aria-label="Stop timer"]')).toBeNull();
   const create = button("New timer");
-  expect(create.textContent).toBe("New");
+  expect(create.textContent).toBe("");
+  expect(create.getAttribute("aria-label")).toBe("New timer");
   await click(create);
   expect(document.querySelector("textarea")).not.toBeNull();
   expect(p.onStart).not.toHaveBeenCalled(); expect(p.onStop).not.toHaveBeenCalled();
@@ -241,4 +243,43 @@ it("confirms a context project while retaining the draft tags", async () => {
   expect(p.onStart).toHaveBeenCalledWith(expect.objectContaining({
     description: "Writing - Release notes - Office", projectId: 31, tagIds: [51],
   }), expect.any(Function));
+});
+
+it("uses the same four swipe actions on the live timer and preserves tap editing", async () => {
+  const p={...props(),current:{...entry,stop:"",duration:-1},onContinueCurrent:vi.fn(),onSplitCurrent:vi.fn(),onCombineCurrent:vi.fn(),onEditCurrent:vi.fn()};
+  await React.act(async()=>root.render(<MobileTimeTracker {...p}/>));
+  const dock=document.querySelector('[data-testid="mobile-timer-dock"]')!;
+  const edit=dock.querySelector<HTMLButtonElement>('[aria-label="Edit running timer"]')!;
+  await click(edit);expect(p.onEditCurrent).toHaveBeenCalledTimes(1);
+  const pointer=async(type:string,x:number)=>React.act(async()=>{const event=new MouseEvent(type,{bubbles:true,cancelable:true,clientX:x,clientY:0,button:0});Object.defineProperties(event,{pointerId:{value:1},isPrimary:{value:true}});edit.dispatchEvent(event);});
+  const reveal=async()=>{await pointer("pointerdown",10);await pointer("pointermove",160);await pointer("pointerup",160);};
+  await reveal();expect(dock.querySelector('[data-open="true"]')).not.toBeNull();
+  for(const label of ["Split","Combine"]){await click([...dock.querySelectorAll("button")].find(button=>button.textContent===label)!);await reveal();}
+  expect(p.onSplitCurrent).toHaveBeenCalledTimes(1);expect(p.onCombineCurrent).toHaveBeenCalledTimes(1);expect(p.onContinueCurrent).not.toHaveBeenCalled();
+  await click(dock.querySelector('[aria-label="Choose how many minutes ago to start"]')!);
+  await setInput(document.querySelector<HTMLInputElement>('[aria-label="Minutes ago"]')!,"8");
+  await React.act(async()=>document.querySelector('[aria-label="Minutes ago"]')!.closest("form")!.dispatchEvent(new Event("submit",{bubbles:true,cancelable:true})));
+  expect(p.onContinueCurrent).toHaveBeenCalledWith(8);
+  await pointer("pointerdown",10);await pointer("pointermove",330);await pointer("pointerup",330);
+  expect(p.onContinueCurrent).toHaveBeenLastCalledWith(0);expect(p.onStart).not.toHaveBeenCalled();
+});
+
+it("shows the live timer project and color and follows optimistic project changes", async () => {
+ const p={...props(),current:{...entry,stop:"",duration:-1}};
+ await React.act(async()=>root.render(<MobileTimeTracker {...p}/>));
+ const project=()=>document.querySelector<HTMLElement>('[data-testid="current-timer-project"]')!;
+ expect(project().textContent).toBe("Example project");expect(project().style.color).toBe("rgb(18, 52, 86)");
+ await React.act(async()=>root.render(<MobileTimeTracker {...p} current={{...p.current,project_id:32,project_name:"Another project",project_color:"#abcdef"}}/>));
+ expect(project().textContent).toBe("Another project");expect(project().style.color).toBe("rgb(171, 205, 239)");
+ await React.act(async()=>root.render(<MobileTimeTracker {...p} current={{...p.current,project_id:null,project_name:"No Project",project_color:"#6b7280"}}/>));
+ expect(project().textContent).toBe("No Project");expect(project().style.color).toBe("rgb(107, 114, 128)");
+});
+
+it("lists projects alphabetically rather than pinning the selected project first",async()=>{
+ const change=vi.fn();const projects=[{id:1,name:"Zulu",color:"#123456"},{id:2,name:"alpha",color:"#abcdef"},{id:3,name:"Beta",color:"#654321"},{id:4,name:"Project 10",color:"#123456"},{id:5,name:"Project 2",color:"#abcdef"}];
+ await React.act(async()=>root.render(<MobileProjectChoices projects={projects} value="Zulu" onChange={change}/>));
+ const names=()=>Array.from(host.querySelectorAll('[aria-label="Projects"] button')).map(button=>button.textContent);
+ expect(names()).toEqual(["No Project","alpha","Beta","Project 2","Project 10","Zulu"]);
+ await setInput(host.querySelector<HTMLInputElement>('[aria-label="Find projects"]')!,"project");
+ expect(names()).toEqual(["No Project","Project 2","Project 10"]);expect(change).not.toHaveBeenCalled();
 });
