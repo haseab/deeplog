@@ -248,7 +248,7 @@ export function MobileTimeTracker({
       <Dialog open={open} onOpenChange={setOpen}>
         <MobileDrawerContent data-keyboard-composer open={open} onDismiss={() => setOpen(false)}
             aria-modal="true"
-          style={viewport ? { height: Math.min(Number(viewport.height), manual ? 420 : 360), maxHeight: viewport.maxHeight, bottom: viewport.bottom } : { height: manual ? 420 : 360 }}
+          style={viewport ? { height: picker ? Number(viewport.height) : Math.min(Number(viewport.height), manual ? 420 : 360), maxHeight: viewport.maxHeight, bottom: viewport.bottom } : { height: picker ? "100dvh" : manual ? 420 : 360 }}
           className="mobile-tracker-sheet max-h-[90dvh] overflow-hidden px-3 pt-0 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
           onOpenAutoFocus={(event) => {
             event.preventDefault();

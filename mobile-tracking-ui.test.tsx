@@ -2,6 +2,7 @@
 import * as React from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { MobileProjectChoices } from "./src/components/mobile-entry-pickers";
 import { type MobileTimerInput, MobileTimeTracker } from "./src/components/mobile-time-tracker";
 import type { TimeEntry } from "./src/types";
 let host: HTMLDivElement, root: ReturnType<typeof createRoot>;
@@ -272,4 +273,13 @@ it("shows the live timer project and color and follows optimistic project change
  expect(project().textContent).toBe("Another project");expect(project().style.color).toBe("rgb(171, 205, 239)");
  await React.act(async()=>root.render(<MobileTimeTracker {...p} current={{...p.current,project_id:null,project_name:"No Project",project_color:"#6b7280"}}/>));
  expect(project().textContent).toBe("No Project");expect(project().style.color).toBe("rgb(107, 114, 128)");
+});
+
+it("lists projects alphabetically rather than pinning the selected project first",async()=>{
+ const change=vi.fn();const projects=[{id:1,name:"Zulu",color:"#123456"},{id:2,name:"alpha",color:"#abcdef"},{id:3,name:"Beta",color:"#654321"},{id:4,name:"Project 10",color:"#123456"},{id:5,name:"Project 2",color:"#abcdef"}];
+ await React.act(async()=>root.render(<MobileProjectChoices projects={projects} value="Zulu" onChange={change}/>));
+ const names=()=>Array.from(host.querySelectorAll('[aria-label="Projects"] button')).map(button=>button.textContent);
+ expect(names()).toEqual(["No Project","alpha","Beta","Project 2","Project 10","Zulu"]);
+ await setInput(host.querySelector<HTMLInputElement>('[aria-label="Find projects"]')!,"project");
+ expect(names()).toEqual(["No Project","Project 2","Project 10"]);expect(change).not.toHaveBeenCalled();
 });
