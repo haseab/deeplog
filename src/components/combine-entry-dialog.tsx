@@ -88,7 +88,26 @@ export function CombineEntryDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <EntryActionContent open={open} onDismiss={() => onOpenChange(false)} mobileHeight={640} className="sm:max-w-[440px] max-h-[85dvh] overflow-y-auto" onKeyDown={handleKeyDown}>
+      <EntryActionContent open={open} onDismiss={() => onOpenChange(false)} mobileMaxHeight={640} footer={
+        <DialogFooter className="gap-3 sm:gap-0">
+          <Button
+            ref={cancelButtonRef}
+            className="h-11 sm:h-9"
+            variant="outline"
+            onClick={() => onOpenChange(false)}
+          >
+            Cancel
+          </Button>
+          <Button
+            ref={combineButtonRef}
+            className="h-11 sm:h-9"
+            variant="destructive"
+            onClick={handleConfirm}
+          >
+            Combine Entries
+          </Button>
+        </DialogFooter>
+      } className="sm:max-w-[440px] max-h-[85dvh] overflow-y-auto" onKeyDown={handleKeyDown}>
         <DialogHeader className="pr-10 text-left">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-full bg-orange-100 dark:bg-orange-900/20">
@@ -191,22 +210,7 @@ export function CombineEntryDialog({
           </div>
         </div>
 
-        <DialogFooter>
-          <Button
-            ref={cancelButtonRef}
-            variant="outline"
-            onClick={() => onOpenChange(false)}
-          >
-            Cancel
-          </Button>
-          <Button
-            ref={combineButtonRef}
-            variant="destructive"
-            onClick={handleConfirm}
-          >
-            Combine Entries
-          </Button>
-        </DialogFooter>
+
       </EntryActionContent>
     </Dialog>
   );

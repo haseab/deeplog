@@ -68,6 +68,7 @@ it("opens split as the shared mobile sheet and closes without applying changes",
   expect(sheet.classList.contains("mobile-bottom-sheet")).toBe(true);
   expect(sheet.className).not.toMatch(/zoom-|translate-x-/);
   expect(document.querySelector<HTMLInputElement>("input")!.inputMode).toBe("numeric");
+  expect(document.activeElement).toBe(document.querySelector("input"));
   await React.act(async()=>document.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click());
   expect(changed).toHaveBeenCalledWith(false);expect(confirm).not.toHaveBeenCalled();
  } finally {await React.act(async()=>root.unmount());host.remove();vi.unstubAllGlobals();}

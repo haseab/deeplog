@@ -35,6 +35,7 @@ export function SplitEntryDialog({
   const [offsetMinutes, setOffsetMinutes] = React.useState("5");
   const [fromStart, setFromStart] = React.useState(true);
   const [error, setError] = React.useState("");
+  const minutesInput = React.useRef<HTMLInputElement>(null);
   const confirmationHandledRef = React.useRef(false);
 
   React.useEffect(() => {
@@ -76,7 +77,20 @@ export function SplitEntryDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <EntryActionContent open={open} onDismiss={() => handleOpenChange(false)} mobileHeight={520} className="sm:max-w-[425px]">
+      <EntryActionContent open={open} onDismiss={() => handleOpenChange(false)} mobileMaxHeight={520} onOpenAutoFocus={event => { event.preventDefault(); minutesInput.current?.focus({ preventScroll: true }); }} footer={
+        <DialogFooter className="gap-3 sm:gap-0">
+          <Button
+            className="h-11 sm:h-9"
+            variant="outline"
+            onClick={() => handleOpenChange(false)}
+          >
+            Cancel
+          </Button>
+          <Button className="h-11 sm:h-9" onClick={() => handleConfirm()}>
+            Split Entry
+          </Button>
+        </DialogFooter>
+      } className="sm:max-w-[425px]">
         <DialogHeader className="pr-10 text-left">
           <DialogTitle>Split Time Entry</DialogTitle>
           <DialogDescription>
@@ -113,12 +127,13 @@ export function SplitEntryDialog({
           <Button type="button" variant={fromStart ? "default" : "outline"} aria-pressed={fromStart} className="h-11 flex-1" onClick={() => setFromStart(true)}>From beginning</Button>
           <Button type="button" variant={!fromStart ? "default" : "outline"} aria-pressed={!fromStart} className="h-11 flex-1" onClick={() => setFromStart(false)}>From end</Button>
         </div>
-        <div className="grid gap-4 py-4">
+        <div className="grid gap-4 py-1">
           <div className="grid grid-cols-4 items-center gap-4">
             <Label htmlFor="offsetMinutes" className="text-right">
               Minutes
             </Label>
             <Input
+              ref={minutesInput}
               id="offsetMinutes"
               type="number"
               inputMode="numeric"
@@ -144,17 +159,7 @@ export function SplitEntryDialog({
             <p className="text-sm text-destructive text-center">{error}</p>
           )}
         </div>
-        <DialogFooter>
-          <Button
-            variant="outline"
-            onClick={() => handleOpenChange(false)}
-          >
-            Cancel
-          </Button>
-          <Button onClick={() => handleConfirm()}>
-            Split Entry
-          </Button>
-        </DialogFooter>
+
       </EntryActionContent>
     </Dialog>
   );
