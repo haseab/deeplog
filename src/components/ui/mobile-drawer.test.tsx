@@ -30,16 +30,16 @@ it("follows a captured downward drag and never moves upward or imports centered 
 });
 it("snaps a short drag back and suppresses the resulting click",async()=>{
  await React.act(async()=>root.render(<Sheet/>));const grip=handle();
- await pointer(grip,"pointerdown",100,0);await pointer(grip,"pointermove",140,200);await pointer(grip,"pointerup",140,300);
+ await pointer(grip,"pointerdown",100,0);await pointer(grip,"pointermove",108,200);await pointer(grip,"pointerup",108,300);
  expect(dismiss).not.toHaveBeenCalled();expect(sheet().style.transform).toBe("translate3d(0, 0px, 0)");
  await React.act(async()=>grip.click());expect(dismiss).not.toHaveBeenCalled();
 });
-it("dismisses after a long pull or a short quick flick",async()=>{
+it("dismisses after a small pull or a tiny quick flick",async()=>{
  await React.act(async()=>root.render(<Sheet/>));const grip=handle();
- await pointer(grip,"pointerdown",100,0);await pointer(grip,"pointerup",260,500);
+ await pointer(grip,"pointerdown",100,0);await pointer(grip,"pointerup",124,500);
  expect(dismiss).toHaveBeenCalledOnce();expect(document.querySelector('[role="dialog"]')).toBeNull();
  await React.act(async()=>root.render(<Sheet key="flick"/>));const next=handle();dismiss.mockClear();
- await pointer(next,"pointerdown",100,0);await pointer(next,"pointerup",140,40);expect(dismiss).toHaveBeenCalledOnce();
+ await pointer(next,"pointerdown",100,0);await pointer(next,"pointerup",112,20);expect(dismiss).toHaveBeenCalledOnce();
 });
 it("does not dismiss on a cancelled gesture or a drag that starts in the editor",async()=>{
  await React.act(async()=>root.render(<Sheet/>));const grip=handle();

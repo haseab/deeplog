@@ -51,7 +51,7 @@ export function MobileDrawerContent({ open, onDismiss, className, style, childre
     const distance = Math.max(0, event.clientY - start.y);
     const next = Math.max(0, start.base + event.clientY - start.y);
     const velocity = distance / Math.max(1, event.timeStamp - start.at);
-    const dismiss = !cancelled && (next >= Math.min(120, Math.max(64, start.height * 0.25)) || (distance >= 24 && velocity >= 0.6));
+    const dismiss = !cancelled && (next >= 24 || (distance >= 10 && velocity >= 0.4));
     ignoreClick.current = cancelled || ignoreClick.current || distance > 3;
     if (dismiss) { setOffset(next); onDismiss(); }
     else setOffset(0);

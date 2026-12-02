@@ -135,3 +135,22 @@ it("routes split and combine without starting a timer",async()=>{
  }
  expect(split).toHaveBeenCalledTimes(1);expect(combine).toHaveBeenCalledTimes(1);expect(start).not.toHaveBeenCalled();
 });
+
+it("closes with a 12px reverse swipe over revealed actions without activating them",async()=>{
+ const start=vi.fn();await React.act(async()=>root.render(<MobileEntrySwipe disabled={false} onStart={start}><button>Edit</button></MobileEntrySwipe>));
+ const surface=host.querySelector('[data-mobile-entry-swipe] > div:last-child')!;
+ await pointer(surface,"pointerdown",20);await pointer(surface,"pointermove",160);await pointer(surface,"pointerup",160);
+ const action=host.querySelector<HTMLButtonElement>('[aria-label="Continue now"]')!;
+ await pointer(action,"pointerdown",60);await pointer(action,"pointermove",48);await pointer(action,"pointerup",48);
+ await React.act(async()=>action.click());
+ expect(host.querySelector('[data-open="false"]')).not.toBeNull();expect(start).not.toHaveBeenCalled();
+});
+it("keeps an open menu open during vertical scrolling or a tiny reverse movement",async()=>{
+ const start=vi.fn();await React.act(async()=>root.render(<MobileEntrySwipe disabled={false} onStart={start}><button>Edit</button></MobileEntrySwipe>));
+ const surface=host.querySelector('[data-mobile-entry-swipe] > div:last-child')!;
+ await pointer(surface,"pointerdown",20);await pointer(surface,"pointermove",160);await pointer(surface,"pointerup",160);
+ await pointer(surface,"pointerdown",300,0);await pointer(surface,"pointermove",297,60);await pointer(surface,"pointerup",297,60);
+ expect(host.querySelector('[data-open="true"]')).not.toBeNull();
+ await pointer(surface,"pointerdown",300);await pointer(surface,"pointermove",291);await pointer(surface,"pointerup",291);
+ expect(host.querySelector('[data-open="true"]')).not.toBeNull();expect(start).not.toHaveBeenCalled();
+});
