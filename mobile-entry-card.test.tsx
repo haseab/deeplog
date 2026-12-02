@@ -476,7 +476,7 @@ it("Save and snap uses the existing both-boundaries handler even for unchanged t
 it("duration adjustments on a running timer move its start without stopping it",async()=>{
  vi.spyOn(Date,"now").mockReturnValue(Date.parse("2026-01-01T11:00:00Z"));
  const p={...props(),entry:{...entry,stop:"",duration:-1}};await React.act(async()=>root.render(<MobileEntryCard {...p}/>));await click("Edit entry");await click("Hide keyboard");
- expect(document.querySelector<HTMLButtonElement>('[aria-label="Move time block later by one minute"]')!.disabled).toBe(true);
+ expect(document.querySelector<HTMLButtonElement>('[aria-label="Move time block later by one minute"]')!.disabled).toBe(false);
  await digitSwipe("Duration minutes",12);await save();expect(p.onTime).toHaveBeenCalledExactlyOnceWith("2026-01-01T09:59:00.000Z",null);expect(p.onStop).not.toHaveBeenCalled();
 });
 
@@ -519,4 +519,28 @@ it("selects a word on double tap and a line on triple tap", async () => {
  expect(input.value.slice(input.selectionStart,input.selectionEnd)).toBe("example");
  await React.act(async()=>input.dispatchEvent(new MouseEvent("click",{bubbles:true,detail:3})));
  expect(input.value.slice(input.selectionStart,input.selectionEnd)).toBe("Second example line");
+});
+
+
+it("ticks the running editor with green digit animation without saving", async () => {
+ let now=Date.parse("2026-01-01T10:01:13Z");vi.spyOn(Date,"now").mockImplementation(()=>now);
+ const p={...props(),entry:{...entry,stop:"",duration:-1}};
+ await React.act(async()=>root.render(<MobileEntryCard {...p}/>));await click("Edit entry");await click("Hide keyboard");
+ const end=document.querySelector<HTMLInputElement>('[aria-label="End seconds"]')!;
+ const duration=document.querySelector<HTMLInputElement>('[aria-label="Duration seconds"]')!;
+ expect(end.value).toBe("13");expect(duration.value).toBe("13");
+ const animate=vi.fn((..._args: unknown[])=>({cancel:vi.fn()}));Object.defineProperty(duration.parentElement!.querySelector('[data-time-digit-display]'),"animate",{value:animate,configurable:true});
+ now+=1000;
+ await React.act(async()=>{await new Promise(resolve=>setTimeout(resolve,1050));});
+ expect(end.value).toBe("14");expect(duration.value).toBe("14");
+ expect((animate.mock.calls[0][0] as Keyframe[])[0].color).toBe("#10b981");expect(p.onTime).not.toHaveBeenCalled();expect(p.onDuration).not.toHaveBeenCalled();
+});
+it("shifts both boundaries of a running draft by one minute and preserves duration", async () => {
+ vi.spyOn(Date,"now").mockReturnValue(Date.parse("2026-01-01T10:01:13Z"));
+ const p={...props(),entry:{...entry,stop:"",duration:-1}};
+ await React.act(async()=>root.render(<MobileEntryCard {...p}/>));await click("Edit entry");await click("Hide keyboard");
+ await click("Move time block earlier by one minute");
+ expect(document.querySelector<HTMLInputElement>('[aria-label="Duration minutes"]')!.value).toBe("01");
+ expect(document.querySelector<HTMLInputElement>('[aria-label="Duration seconds"]')!.value).toBe("13");expect(p.onTime).not.toHaveBeenCalled();
+ await save();expect(p.onTime).toHaveBeenCalledExactlyOnceWith("2026-01-01T09:59:00.000Z","2026-01-01T10:00:13.000Z");
 });

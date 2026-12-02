@@ -153,6 +153,7 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
       if (entry.bulkLocked || (descriptionLocked && (next === "description" || next === "entry"))) return;
       trigger.current = document.activeElement as HTMLElement;
       baseline.current = text;
+      setNow(Date.now());
       zone.current = timeZone;
       setDescription(text);
       setStart(localValue(entry.start, timeZone));
@@ -242,6 +243,18 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
       </select>;
     };
     const running = isRunningTimeEntry(entry);
+    const [now, setNow] = React.useState(() => Date.now());
+    React.useEffect(() => {
+      if (field === null || !running || stop) return;
+      setNow(Date.now());
+      const timer = setInterval(() => setNow(Date.now()), 1000);
+      return () => clearInterval(timer);
+    }, [field, running, stop]);
+    let displayedDuration = parseHumanDuration(duration) ?? 0;
+    if (running && !stop && start) {
+      try { displayedDuration = Math.max(0, Math.floor((now - Date.parse(resolveTime(start, zone.current, entry.start, startChoice))) / 1000)); }
+      catch { /* Keep the last valid duration during a partial date edit. */ }
+    }
     const fieldTitle =
       displayedField === "entry" ? "Edit entry" : displayedField === "description"
         ? "Edit description"
@@ -268,15 +281,14 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
       } catch (cause) { setError(cause instanceof Error ? cause.message : "Choose a valid start time."); }
     };
     const shiftRange = (seconds: number) => {
-      if (running && !stop) return;
       try {
-        const a = resolveTime(start, zone.current, entry.start, startChoice), b = resolveTime(stop, zone.current, entry.stop, stopChoice);
+        const a = resolveTime(start, zone.current, entry.start, startChoice), b = stop ? resolveTime(stop, zone.current, entry.stop, stopChoice) : new Date(now).toISOString();
         updateRange(localValue(new Date(Date.parse(a)+seconds*1000).toISOString(),zone.current),localValue(new Date(Date.parse(b)+seconds*1000).toISOString(),zone.current));
       } catch (cause) { setError(cause instanceof Error ? cause.message : "Choose valid times."); }
     };
     const detailFields = <>
               {["entry", "time", "duration", "description"].includes(displayedField) && <>
-                <MobileTimeControls start={start} end={stop || localValue(new Date().toISOString(),zone.current)} running={running && !stop} duration={parseHumanDuration(duration) ?? 0} onStart={value=>updateRange(value,stop)} onEnd={value=>updateRange(start,value)} onDuration={adjustDuration} onShift={shiftRange} startExtra={offsetField("Start",start,startChoice,setStartChoice)} endExtra={offsetField("End",stop,stopChoice,setStopChoice)}/>
+                <MobileTimeControls start={start} end={stop || localValue(new Date(now).toISOString(),zone.current)} running={running && !stop} duration={displayedDuration} onStart={value=>updateRange(value,stop)} onEnd={value=>updateRange(start,value)} onDuration={adjustDuration} onShift={shiftRange} startExtra={offsetField("Start",start,startChoice,setStartChoice)} endExtra={offsetField("End",stop,stopChoice,setStopChoice)}/>
               </>}
               {displayedField === "project" && <MobileProjectChoices projects={projects} value={project} onChange={name => { if (name !== (entry.project_name || "No Project")) onProject(name); setField(null); }} />}
               {displayedField === "tags" && <details open={displayedField === "tags" ? true : undefined} className="rounded-xl border p-3"><summary className="min-h-11 cursor-pointer text-sm font-medium">Tags · {tagNames.length} selected</summary><MobileTagChoices names={[...tags.map(t => t.name), ...(entry.tags || [])]} value={tagNames} onChange={setTagNames} /></details>}
