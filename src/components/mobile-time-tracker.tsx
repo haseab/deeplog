@@ -241,10 +241,10 @@ export function MobileTimeTracker({
       {typeof document !== "undefined" &&
         createPortal(
           <div
-            className="fixed inset-x-2 bottom-[max(0.5rem,env(safe-area-inset-bottom))] z-30 mx-auto max-w-2xl rounded-2xl border border-border/70 bg-background px-4 py-3 shadow-lg backdrop-blur-xl"
+            className="fixed inset-x-2 bottom-[max(0.5rem,env(safe-area-inset-bottom))] z-30 mx-auto max-w-2xl rounded-2xl border border-border/70 bg-background dark:bg-black px-4 py-3 shadow-lg backdrop-blur-xl"
             data-testid="mobile-timer-dock"
           >
-            {current ? <MobileEntrySwipe surfaceClassName="bg-background" key={current.tempId ?? current.id} disabled={locked || !account || !!current.bulkLocked || !onContinueCurrent} onStart={minutes => onContinueCurrent?.(minutes)} onSplit={onSplitCurrent} onCombine={onCombineCurrent}>{dockControls}</MobileEntrySwipe> : dockControls}
+            {current ? <MobileEntrySwipe surfaceClassName="bg-background dark:bg-black" key={current.tempId ?? current.id} disabled={locked || !account || !!current.bulkLocked || !onContinueCurrent} onStart={minutes => onContinueCurrent?.(minutes)} onSplit={onSplitCurrent} onCombine={onCombineCurrent}>{dockControls}</MobileEntrySwipe> : dockControls}
           </div>,
           deepLogFrontendHost().getPortalContainer?.() ?? document.body,
         )}
