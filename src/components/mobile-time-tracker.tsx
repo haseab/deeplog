@@ -203,9 +203,22 @@ export function MobileTimeTracker({
       launching.current = false;
     }, 700);
   };
+  const currentProject = projects.find(project => project.id === current?.project_id);
+  const currentProjectName = current?.project_name || currentProject?.name || (current?.project_id != null ? "Project" : "No Project");
+  const currentProjectColor = current?.project_color || currentProject?.color || "#6b7280";
   const dockControls = (
             <div className="mx-auto flex min-h-16 max-w-2xl items-center gap-3">
-              {current && <button type="button" aria-label="Edit running timer" onClick={onEditCurrent} className="min-h-16 min-w-0 flex-1 pr-1 text-left"><p className="line-clamp-2 break-words text-base font-medium leading-6">{current.description || "Untitled activity"}</p><div className="mt-1 flex items-center gap-2 text-sm text-muted-foreground"><span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" /><RunningClock start={current.start} compact /></div></button>}
+              {current && <button type="button" aria-label="Edit running timer" onClick={onEditCurrent} className="min-h-16 min-w-0 flex-1 pr-1 text-left">
+                <div data-testid="current-timer-project" className="mb-1 flex min-w-0 items-center gap-1.5 text-xs font-semibold" style={{ color: currentProjectColor }}>
+                  <span aria-hidden="true" className="size-2 shrink-0 rounded-full" style={{ backgroundColor: currentProjectColor }}/>
+                  <span className="truncate">{currentProjectName}</span>
+                </div>
+                <p className="line-clamp-2 break-words text-base font-medium leading-6">{current.description || "Untitled activity"}</p>
+                <div className="mt-1 flex items-center gap-2 text-sm text-muted-foreground">
+                  <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
+                  <RunningClock start={current.start} compact />
+                </div>
+              </button>}
               {!current && <span className="min-w-0 flex-1 truncate text-base text-muted-foreground">{checking ? "Checking timer…" : "No timer running"}</span>}
               <Button
                 aria-label={current ? "New timer" : checking ? unavailable ? "Retry timer check" : "Checking timer…" : "Start timer"}

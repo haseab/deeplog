@@ -261,3 +261,14 @@ it("uses the same four swipe actions on the live timer and preserves tap editing
   await pointer("pointerdown",10);await pointer("pointermove",330);await pointer("pointerup",330);
   expect(p.onContinueCurrent).toHaveBeenLastCalledWith(0);expect(p.onStart).not.toHaveBeenCalled();
 });
+
+it("shows the live timer project and color and follows optimistic project changes", async () => {
+ const p={...props(),current:{...entry,stop:"",duration:-1}};
+ await React.act(async()=>root.render(<MobileTimeTracker {...p}/>));
+ const project=()=>document.querySelector<HTMLElement>('[data-testid="current-timer-project"]')!;
+ expect(project().textContent).toBe("Example project");expect(project().style.color).toBe("rgb(18, 52, 86)");
+ await React.act(async()=>root.render(<MobileTimeTracker {...p} current={{...p.current,project_id:32,project_name:"Another project",project_color:"#abcdef"}}/>));
+ expect(project().textContent).toBe("Another project");expect(project().style.color).toBe("rgb(171, 205, 239)");
+ await React.act(async()=>root.render(<MobileTimeTracker {...p} current={{...p.current,project_id:null,project_name:"No Project",project_color:"#6b7280"}}/>));
+ expect(project().textContent).toBe("No Project");expect(project().style.color).toBe("rgb(107, 114, 128)");
+});
