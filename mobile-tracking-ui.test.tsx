@@ -110,7 +110,7 @@ it("shows one prominent New action in the live dock and opens a draft without st
   const p = { ...props(), current: { ...entry, stop: "", duration: -1 } };
   await React.act(async () => root.render(<MobileTimeTracker {...p} />));
   const dock = document.querySelector('[data-testid="mobile-timer-dock"]')!;
-  expect(dock.querySelectorAll('button:not([aria-label="Edit running timer"])')).toHaveLength(1);
+  expect([...dock.querySelectorAll('button:not([aria-label="Edit running timer"])')].filter(button => !button.closest('[inert]'))).toHaveLength(1);
   expect(dock.querySelector('[aria-label="Stop timer"]')).toBeNull();
   const create = button("New timer");
   expect(create.textContent).toBe("New");
@@ -241,4 +241,23 @@ it("confirms a context project while retaining the draft tags", async () => {
   expect(p.onStart).toHaveBeenCalledWith(expect.objectContaining({
     description: "Writing - Release notes - Office", projectId: 31, tagIds: [51],
   }), expect.any(Function));
+});
+
+it("uses the same four swipe actions on the live timer and preserves tap editing", async () => {
+  const p={...props(),current:{...entry,stop:"",duration:-1},onContinueCurrent:vi.fn(),onSplitCurrent:vi.fn(),onCombineCurrent:vi.fn(),onEditCurrent:vi.fn()};
+  await React.act(async()=>root.render(<MobileTimeTracker {...p}/>));
+  const dock=document.querySelector('[data-testid="mobile-timer-dock"]')!;
+  const edit=dock.querySelector<HTMLButtonElement>('[aria-label="Edit running timer"]')!;
+  await click(edit);expect(p.onEditCurrent).toHaveBeenCalledTimes(1);
+  const pointer=async(type:string,x:number)=>React.act(async()=>{const event=new MouseEvent(type,{bubbles:true,cancelable:true,clientX:x,clientY:0,button:0});Object.defineProperties(event,{pointerId:{value:1},isPrimary:{value:true}});edit.dispatchEvent(event);});
+  const reveal=async()=>{await pointer("pointerdown",10);await pointer("pointermove",160);await pointer("pointerup",160);};
+  await reveal();expect(dock.querySelector('[data-open="true"]')).not.toBeNull();
+  for(const label of ["Split","Combine"]){await click([...dock.querySelectorAll("button")].find(button=>button.textContent===label)!);await reveal();}
+  expect(p.onSplitCurrent).toHaveBeenCalledTimes(1);expect(p.onCombineCurrent).toHaveBeenCalledTimes(1);expect(p.onContinueCurrent).not.toHaveBeenCalled();
+  await click(dock.querySelector('[aria-label="Choose how many minutes ago to start"]')!);
+  await setInput(document.querySelector<HTMLInputElement>('[aria-label="Minutes ago"]')!,"8");
+  await React.act(async()=>document.querySelector('[aria-label="Minutes ago"]')!.closest("form")!.dispatchEvent(new Event("submit",{bubbles:true,cancelable:true})));
+  expect(p.onContinueCurrent).toHaveBeenCalledWith(8);
+  await pointer("pointerdown",10);await pointer("pointermove",330);await pointer("pointerup",330);
+  expect(p.onContinueCurrent).toHaveBeenLastCalledWith(0);expect(p.onStart).not.toHaveBeenCalled();
 });

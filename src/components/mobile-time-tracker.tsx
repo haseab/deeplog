@@ -2,6 +2,7 @@
 import * as React from "react";
 import { deepLogFrontendHost } from "@/lib/frontend-runtime";
 import { MobileEntryDescription, MobileEntryToolbar } from "./mobile-entry-fields";
+import { MobileEntrySwipe } from "./mobile-entry-swipe";
 import { MobileDrawerContent } from "@/components/ui/mobile-drawer";
 import { useMobileDrawerViewport } from "@/hooks/use-mobile-drawer-viewport";
 import { createPortal } from "react-dom";
@@ -41,6 +42,9 @@ type Props = {
   onStop: (entry: TimeEntry) => Promise<boolean>;
   onToday: () => void;
   onEditCurrent?: () => void;
+  onContinueCurrent?: (minutesAgo: number) => void;
+  onSplitCurrent?: () => void;
+  onCombineCurrent?: () => void;
 };
 function elapsed(start: string, now: number) {
   const seconds = Math.max(0, Math.floor((now - Date.parse(start)) / 1000));
@@ -73,6 +77,9 @@ export function MobileTimeTracker({
   onRetryCurrent,
   onStart,
   onEditCurrent,
+  onContinueCurrent,
+  onSplitCurrent,
+  onCombineCurrent,
 }: Props) {
   const [open, setOpen] = React.useState(false),
     [manual, setManual] = React.useState(false);
@@ -196,14 +203,7 @@ export function MobileTimeTracker({
       launching.current = false;
     }, 700);
   };
-  return (
-    <section className="md:hidden" aria-label="Mobile time tracking">
-      {typeof document !== "undefined" &&
-        createPortal(
-          <div
-            className="fixed inset-x-2 bottom-[max(0.5rem,env(safe-area-inset-bottom))] z-30 mx-auto max-w-2xl rounded-2xl border border-border/70 bg-background/90 px-4 py-3 shadow-lg backdrop-blur-xl"
-            data-testid="mobile-timer-dock"
-          >
+  const dockControls = (
             <div className="mx-auto flex min-h-16 max-w-2xl items-center gap-3">
               {current && <button type="button" aria-label="Edit running timer" onClick={onEditCurrent} className="min-h-16 min-w-0 flex-1 pr-1 text-left"><p className="line-clamp-2 break-words text-base font-medium leading-6">{current.description || "Untitled activity"}</p><div className="mt-1 flex items-center gap-2 text-sm text-muted-foreground"><span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" /><RunningClock start={current.start} compact /></div></button>}
               {!current && <span className="min-w-0 flex-1 truncate text-base text-muted-foreground">{checking ? "Checking timer…" : "No timer running"}</span>}
@@ -221,6 +221,16 @@ export function MobileTimeTracker({
                 {!current && checking ? unavailable ? "Retry" : "…" : "New"}
               </Button>
             </div>
+  );
+  return (
+    <section className="md:hidden" aria-label="Mobile time tracking">
+      {typeof document !== "undefined" &&
+        createPortal(
+          <div
+            className="fixed inset-x-2 bottom-[max(0.5rem,env(safe-area-inset-bottom))] z-30 mx-auto max-w-2xl rounded-2xl border border-border/70 bg-background/90 px-4 py-3 shadow-lg backdrop-blur-xl"
+            data-testid="mobile-timer-dock"
+          >
+            {current ? <MobileEntrySwipe key={current.tempId ?? current.id} disabled={locked || !account || !!current.bulkLocked || !onContinueCurrent} onStart={minutes => onContinueCurrent?.(minutes)} onSplit={onSplitCurrent} onCombine={onCombineCurrent}>{dockControls}</MobileEntrySwipe> : dockControls}
           </div>,
           deepLogFrontendHost().getPortalContainer?.() ?? document.body,
         )}

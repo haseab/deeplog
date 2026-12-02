@@ -8889,6 +8889,13 @@ export function TimeTrackerTable({
             if (row) row.click();
             else { mobileToday(); toast.info("Showing today. Tap the running timer again to edit it."); }
           }}
+          onContinueCurrent={minutes => {
+            if (!mobileCurrent) return;
+            if (bulk.store.hasUnsettled()) { toast.info("Finish or undo pending bulk edits before starting a timer."); return; }
+            handleCopyAndStartEntry(mobileCurrent, minutes);
+          }}
+          onSplitCurrent={() => { if (mobileCurrent) handleSplit(mobileCurrent); }}
+          onCombineCurrent={() => { if (mobileCurrent) handleCombine(mobileCurrent); }}
           onStart={(input,onSaved) => {
             if (bulk.store.hasUnsettled() || (searchOpen && (pendingEntryMutationsRef.current.size || pendingCreateEntryIdsRef.current.size || [...(descriptionDrafts?.drafts.values() ?? [])].some(draft => draft.status !== "synced")))) {
               toast.info("Finish or undo pending edits before starting a timer from search."); return false;
