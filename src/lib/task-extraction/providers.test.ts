@@ -123,3 +123,18 @@ test('invocation cancellation stops new provider calls and interrupts in-flight 
     assert.equal(calls, 1);
   } finally { globalThis.fetch = original; }
 });
+
+test('automatic reviews get four minutes while legacy previews retain their existing allowance', async () => {
+  const originalTimeout = AbortSignal.timeout;
+  const durations: number[] = [];
+  AbortSignal.timeout = (ms: number) => { durations.push(ms); return new AbortController().signal; };
+  const result = () => Response.json({ choices: [{ finish_reason: 'stop', message: { content: '{"decisions":[]}' } }] });
+  try {
+    await mock([result()], async () => { await createProviders(keys).review({ text: 'Example transcript', candidates: [] }); });
+    assert.deepEqual(durations, [240_000]);
+    durations.length = 0;
+    const { createReadProviders } = await import('./providers');
+    await mock([result()], async () => { await createReadProviders(keys).review({ text: 'Example transcript', candidates: [] }); });
+    assert.deepEqual(durations, [120_000]);
+  } finally { AbortSignal.timeout = originalTimeout; }
+});
