@@ -15,12 +15,41 @@ async function requireSuccessfulResponse(
   return resultText;
 }
 
+async function runTaskExtraction(env: CronEnvironment): Promise<boolean> {
+  try {
+    if (!env.DEEPLOG_CRON_SECRET) throw new Error("DEEPLOG_CRON_SECRET is not set");
+    const url = env.DEEPLOG_EXTRACTION_URL || "https://deeplog.app/api/cron/extract-tasks";
+    if (new URL(url).protocol !== "https:") throw new Error("Extraction requires an HTTPS endpoint");
+    const response = await fetch(url, {
+      method: "POST", signal: AbortSignal.timeout(110_000),
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${env.DEEPLOG_CRON_SECRET}` },
+      body: JSON.stringify({}),
+    });
+    const report = await response.json().catch(() => null);
+    // Never log the response body: it contains private candidate task text.
+    console.log("Task extraction status:", {
+      httpStatus: response.status, source: report?.source,
+      counts: report?.counts, deliveredTasks: report?.deliveredTasks,
+    });
+    return response.ok && report?.success === true;
+  } catch {
+    console.error("Task extraction request failed");
+    return false;
+  }
+}
+
 const cron = {
   async scheduled(
-    _event: ScheduledEvent,
+    event: ScheduledEvent,
     env: CronEnvironment
   ) {
     const currentHour = new Date().getUTCHours();
+    // Keep hourly integrations at their original cadence. Extraction has its
+    // own trigger so continuous transcripts do not outgrow the processing rate.
+    if (event.cron === "*/5 * * * *") {
+      const taskExtraction = await runTaskExtraction(env);
+      return { success: taskExtraction, hour: currentHour, tasksRun: { taskExtraction } };
+    }
 
     try {
       const response = await fetch(
@@ -57,42 +86,7 @@ const cron = {
       console.error("Error triggering retrace feedback sync:", error);
     }
 
-    let taskExtraction = false;
-    if (currentHour % 3 === 0) {
-      console.log(`Running task extraction at hour ${currentHour}`);
-      try {
-        if (!env.DEEPLOG_CRON_SECRET) {
-          throw new Error("DEEPLOG_CRON_SECRET is not set");
-        }
-        const extractionUrl = env.DEEPLOG_EXTRACTION_URL || "https://deeplog.app/api/cron/extract-tasks";
-        if (new URL(extractionUrl).protocol !== "https:") {
-          throw new Error("Set DEEPLOG_EXTRACTION_URL to the HTTPS extraction endpoint on the Railway service with a persistent volume");
-        }
-        const response = await fetch(
-          extractionUrl,
-          {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Authorization: `Bearer ${env.DEEPLOG_CRON_SECRET}`,
-            },
-            body: JSON.stringify({}),
-          }
-        );
-        const resultText = await requireSuccessfulResponse(
-          response,
-          "Task extraction"
-        );
-        taskExtraction = true;
-        console.log("Task extraction result:", resultText);
-      } catch (error) {
-        console.error("Error running task extraction:", error);
-      }
-    } else {
-      console.log(
-        `Skipping task extraction at hour ${currentHour} (not a multiple of 3)`
-      );
-    }
+    const taskExtraction = false;
 
     return {
       success: true,

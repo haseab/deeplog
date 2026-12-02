@@ -8,14 +8,14 @@ import { GET, POST } from './route';
 import { ingest } from '@/lib/task-extraction/pipeline';
 import { Ledger, ledgerDirectory } from '@/lib/task-extraction/ledger';
 
-const envNames = ['CRON_SECRET', 'TASK_EXTRACTION_DATA_DIR', 'LIMITLESS_API_KEY', 'OPENAI_API_KEY', 'TODOIST_API_KEY', 'VERCEL', 'RAILWAY_ENVIRONMENT_ID', 'RAILWAY_VOLUME_MOUNT_PATH'];
+const envNames = ['CRON_SECRET', 'TASK_EXTRACTION_DATA_DIR', 'LIMITLESS_API_KEY', 'OPENAI_API_KEY', 'TODOIST_API_KEY', 'VERCEL', 'RAILWAY_ENVIRONMENT_ID', 'RAILWAY_VOLUME_MOUNT_PATH', 'SUPABASE_URL', 'SUPABASE_SECRET_KEY', 'APP_OWNER_ID', 'TASK_EXTRACTION_DELIVERY_PAUSED'];
 async function fixture(action: (directory: string) => Promise<void>) {
   const directory = await mkdtemp(join(tmpdir(), 'deeplog-route-'));
   const saved = Object.fromEntries(envNames.map(name => [name, process.env[name]]));
   const originalFetch = globalThis.fetch;
   try {
     for (const name of envNames) delete process.env[name];
-    Object.assign(process.env, { CRON_SECRET: 'test-secret', TASK_EXTRACTION_DATA_DIR: directory, LIMITLESS_API_KEY: 'test', OPENAI_API_KEY: 'test', TODOIST_API_KEY: 'test' });
+    Object.assign(process.env, { CRON_SECRET: 'test-secret', TASK_EXTRACTION_DATA_DIR: directory, OPENAI_API_KEY: 'test', TODOIST_API_KEY: 'test', SUPABASE_URL: 'https://archive.example.com', SUPABASE_SECRET_KEY: 'test', APP_OWNER_ID: 'example-owner' });
     globalThis.fetch = async () => { throw Error('Unexpected network request'); };
     await action(directory);
   } finally {
@@ -23,6 +23,23 @@ async function fixture(action: (directory: string) => Promise<void>) {
     for (const [name, value] of Object.entries(saved)) if (value === undefined) delete process.env[name]; else process.env[name] = value;
     await rm(directory, { recursive: true, force: true });
   }
+}
+// Model durable source receipts while provider calls remain fully mocked.
+function mockProviders(handler: typeof fetch) {
+  const acknowledged = new Set<string>();
+  globalThis.fetch = async (url, init) => {
+    const path = String(url);
+    if (path.includes('/rpc/acknowledge_task_extraction_sources')) {
+      for (const id of JSON.parse(String(init?.body)).p_ids) acknowledged.add(id);
+      return Response.json(null);
+    }
+    if (path.includes('/rpc/list_task_extraction_sources')) {
+      const batch = await (await handler(url, init)).json();
+      const recordings = batch.recordings.filter((record: { id: string }) => !acknowledged.has(record.id));
+      return Response.json({ recordings, remainingRecordings: recordings.length, waitingRecordings: 0 });
+    }
+    return handler(url, init);
+  };
 }
 function request(body?: unknown, authorized = true, suffix = '') {
   return new NextRequest(`http://localhost:3020/api/cron/extract-tasks${suffix}`, {
@@ -59,9 +76,9 @@ test('Railway must use its mounted volume; real extraction refuses Vercel', () =
 
 test('discovery, draft review, legacy linking and subsequent delivery survive separate requests', () => fixture(async () => {
   let aiCalls = 0, creates = 0;
-  globalThis.fetch = async (url, init) => {
+  mockProviders(async (url, init) => {
     const path = String(url);
-    if (path.includes('limitless.ai')) return Response.json({ data: { lifelogs: [{ id: 'rec', startTime: '2026-11-01T12:00:00Z', contents: [{ type: 'blockquote', content: 'Send a contract.' }] }] } });
+    if (path.includes('list_task_extraction_sources')) return Response.json({ recordings: [{ id: 'rec', startTime: new Date().toISOString(), contents: [{ type: 'blockquote', content: 'Send a contract.' }] }] });
     if (path.includes('openai.com')) {
       aiCalls++;
       const payload = JSON.parse(String(init?.body));
@@ -73,7 +90,7 @@ test('discovery, draft review, legacy linking and subsequent delivery survive se
     if (path.includes('projects/search')) return Response.json({ results: [{ name: 'task-extraction', id: 'project' }] });
     if (path.endsWith('/tasks')) { creates++; return Response.json({ id: 'created' }); }
     throw Error('unexpected URL');
-  };
+  });
   assert.equal((await POST(request({ discoveryOnly: true }))).status, 200);
   assert.equal(aiCalls, 0); assert.equal(creates, 0);
   assert.equal((await POST(request({ draftOnly: true }))).status, 200);
@@ -95,8 +112,8 @@ test('route reports uncertain deliveries as failure and lock contention as 409',
     assert.equal((await GET(request())).status, 409);
     assert.equal((await POST(request({}))).status, 409);
   });
-  globalThis.fetch = async (url, init) => {
-    if (String(url).includes('limitless')) return Response.json({ data: { lifelogs: [{ id: 'rec', startTime: '2026-11-01', contents: [{ type: 'blockquote', content: 'Task' }] }] } });
+  mockProviders(async (url, init) => {
+    if (String(url).includes('list_task_extraction_sources')) return Response.json({ recordings: [{ id: 'rec', startTime: new Date().toISOString(), contents: [{ type: 'blockquote', content: 'Task' }] }] });
     if (String(url).includes('openai')) {
       const payload = JSON.parse(String(init?.body));
       const result = payload.model === 'gpt-6-luna' ? { tasks: ['Task'] } : {
@@ -106,7 +123,7 @@ test('route reports uncertain deliveries as failure and lock contention as 409',
     }
     if (String(url).includes('projects/search')) return Response.json({ results: [{ name: 'task-extraction', id: 'project' }] });
     throw Error('lost response');
-  };
+  });
   const response = await POST(request({}));
   assert.equal(response.status, 503);
   const body = await response.json();
@@ -121,9 +138,9 @@ test('cron resumes pending quality review after enumeration and only delivers ap
   await ledger.saveRecord(record);
   let reviews = 0;
   const created: string[] = [];
-  globalThis.fetch = async (url, init) => {
+  mockProviders(async (url, init) => {
     const path = String(url);
-    if (path.includes('limitless')) return Response.json({ data: { lifelogs: [] } });
+    if (path.includes('list_task_extraction_sources')) return Response.json({ recordings: [] });
     if (path.includes('openai')) {
       assert.equal(JSON.parse(String(init?.body)).model, 'gpt-6.1-sol'); reviews++;
       return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ decisions: [
@@ -134,9 +151,48 @@ test('cron resumes pending quality review after enumeration and only delivers ap
     if (path.includes('projects/search')) return Response.json({ results: [{ name: 'task-extraction', id: 'project' }] });
     if (path.endsWith('/tasks')) { created.push(JSON.parse(String(init?.body)).content); return Response.json({ id: 'created' }); }
     throw Error('Unexpected network request');
-  };
+  });
   const response = await POST(request({}));
   assert.equal(response.status, 200); assert.equal(reviews, 1);
   assert.deepEqual(created, ['Send Alex the contract Friday.']);
   assert.equal((await ledger.record('quality'))!.status, 'completed');
+}));
+
+test('server delivery pause applies to scheduler requests while retaining reviewed drafts', () => fixture(async () => {
+  process.env.TASK_EXTRACTION_DELIVERY_PAUSED = 'true';
+  delete process.env.TODOIST_API_KEY;
+  mockProviders(async (url, init) => {
+    const path = String(url);
+    if (path.includes('list_task_extraction_sources')) return Response.json({ recordings: [{ id: 'paused', startTime: new Date().toISOString(), contents: [{ type: 'blockquote', content: 'I will send the proposal.' }] }] });
+    if (path.includes('openai.com')) {
+      const result = JSON.parse(String(init?.body)).model === 'gpt-6-luna' ? { tasks: ['Send proposal'] } : {
+        decisions: [{ candidate: 0, keep: true, reason: 'Outstanding obligation', evidence: 'I will send the proposal.' }],
+      };
+      return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(result) } }] });
+    }
+    throw Error('Unexpected provider request during delivery pause');
+  });
+  const response = await POST(request({}));
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('X-Extraction-Discovery'), 'archive-receipts-v1');
+  const report = await response.json();
+  assert.equal(report.deliveryPaused, true);
+  assert.equal(report.source, 'archive');
+  assert.equal(report.deliveredTasks, 0);
+  assert.equal(report.issues[0].tasks[0].status, 'pending');
+  assert.equal((await (await GET(request())).json()).deliveryPaused, true);
+}));
+
+test('archive discovery failure is visible and never falls back to the legacy source', () => fixture(async () => {
+  const hosts = new Set<string>();
+  globalThis.fetch = async url => {
+    hosts.add(new URL(String(url)).hostname);
+    return Response.json({ message: 'Database is unavailable' }, { status: 503 });
+  };
+  const response = await POST(request({ discoveryOnly: true }));
+  assert.equal(response.status, 503);
+  const report = await response.json();
+  assert.equal(report.success, false);
+  assert.match(report.discoveryError, /Archive discovery is unavailable/);
+  assert.deepEqual([...hosts], ['archive.example.com']);
 }));

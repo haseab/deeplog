@@ -209,6 +209,7 @@ GRANT USAGE ON SCHEMA public TO authenticated,service_role;`);
     console.log("Tracking COPY, raw source bytes, integer precision and transactional verification passed");
     progress.stage(1,"Checking literal search, pagination, and access isolation");
     console.log((await query(env,fs.readFileSync(path.join(root,"supabase/tests/limitless.sql"),"utf8"))).trim());
+    console.log((await query(env,fs.readFileSync(path.join(root,"supabase/tests/task_extraction.sql"),"utf8"))).trim());
     console.log((await query(env,fs.readFileSync(path.join(root,"supabase/tests/limitless-collection.sql"),"utf8"))).trim());
     console.log((await query(env,fs.readFileSync(path.join(root,"supabase/tests/limitless-mobile.sql"),"utf8"))).trim());
     console.log((await query(env,fs.readFileSync(path.join(root,"supabase/tests/limitless-activity.sql"),"utf8"))).trim());

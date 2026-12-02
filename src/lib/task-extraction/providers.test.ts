@@ -103,3 +103,23 @@ test('delivery writes the reconciliation marker and distinguishes rejection from
     await assert.rejects(createProviders(keys).create(task), error => !(error instanceof RejectedDelivery));
   });
 });
+
+test('invocation cancellation stops new provider calls and interrupts in-flight work', async () => {
+  const controller = new AbortController();
+  const providers = createProviders(keys, controller.signal);
+  const original = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async (_url, init) => {
+    calls++;
+    return new Promise((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal!.reason), { once: true }));
+  };
+  try {
+    const pending = providers.extract('A recording');
+    controller.abort(new Error('Invocation deadline reached'));
+    await assert.rejects(pending, /Invocation deadline reached/);
+    await assert.rejects(providers.review({ text: 'A recording', candidates: ['A task'] }), /Invocation deadline reached/);
+    await assert.rejects(providers.project(), /Invocation deadline reached/);
+    await assert.rejects(providers.create({ id: 'example', content: 'A task', recordingId: 'record', startTime: '2026-01-01', projectId: 'project' }), /Invocation deadline reached/);
+    assert.equal(calls, 1);
+  } finally { globalThis.fetch = original; }
+});
