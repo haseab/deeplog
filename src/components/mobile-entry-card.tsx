@@ -7,11 +7,9 @@ import { MobileTimeControls } from "./mobile-time-controls";
 import { MobileEntryComposer } from "./mobile-entry-composer";
 import { useEntryOpenTiming } from "@/lib/entry-open-timing";
 import { useEntryPressFeedback } from "@/hooks/use-entry-press-feedback";
-import { MobileContinueActions } from "./mobile-continue-actions";
 import { MobileEntrySwipe } from "./mobile-entry-swipe";
 import { MobileDrawerContent } from "@/components/ui/mobile-drawer";
 import { useMobileDrawerViewport } from "@/hooks/use-mobile-drawer-viewport";
-import { Play, Square } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -106,11 +104,9 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
       onProject,
       onTags,
       onStart,
-      onStop,
       onSplit,
       onCombine,
       onEditing,
-      actions,
       status,
     },
     ref,
@@ -236,52 +232,13 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
         setError(cause instanceof Error ? cause.message : "Could not save changes.");
       }
     };
-    const timeField = (
-      label: string,
-      value: string,
-      set: (v: string) => void,
-      choice: string,
-      choose: (v: string) => void,
-    ) => {
+    const offsetField = (label: string, value: string, choice: string, choose: (value: string) => void) => {
       const options = candidates(value, zone.current);
-      return (
-        <label className="block space-y-2 text-sm font-medium">
-          <span>{label}</span>
-          <input
-            name={label === "Start" ? "start" : "stop"}
-            aria-label={label}
-            type="datetime-local"
-            step="1"
-            required={label === "Start"}
-            value={value}
-            onChange={(e) => {
-              set(e.target.value);
-              choose("");
-            }}
-            className="min-h-12 w-full min-w-0 max-w-full rounded-xl border bg-background px-3 text-base"
-          />
-          {options.length > 1 && (
-            <select
-              aria-label={`${label} UTC offset`}
-              value={choice}
-              onChange={(e) => choose(e.target.value)}
-              className="min-h-12 w-full rounded-xl border bg-background px-3 text-base"
-            >
-              <option value="">Keep original offset, or choose</option>
-              {options.map((d) => (
-                <option key={d.toISOString()} value={d.toISOString()}>
-                  {new Intl.DateTimeFormat("en-US", {
-                    timeZone: zone.current,
-                    timeZoneName: "longOffset",
-                    hour: "2-digit",
-                    minute: "2-digit",
-                  }).format(d)}
-                </option>
-              ))}
-            </select>
-          )}
-        </label>
-      );
+      if (options.length <= 1) return null;
+      return <select aria-label={`${label} UTC offset`} value={choice} onChange={event=>choose(event.target.value)} className="h-11 w-full rounded-xl border bg-background px-3 text-sm">
+        <option value="">Choose UTC offset for this repeated time</option>
+        {options.map(option=><option key={option.toISOString()} value={option.toISOString()}>{new Intl.DateTimeFormat("en-US",{timeZone:zone.current,timeZoneName:"longOffset",hour:"2-digit",minute:"2-digit"}).format(option)}</option>)}
+      </select>;
     };
     const running = isRunningTimeEntry(entry);
     const fieldTitle =
@@ -318,20 +275,8 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
     };
     const detailFields = <>
               {["entry", "time", "duration", "description"].includes(displayedField) && <>
-                {displayedField === "time" && !descriptionLocked && <Button type="button" variant="ghost" className="h-9 px-0 text-sm" onClick={() => setField("entry")}>Entry details</Button>}
-                <MobileTimeControls start={start} end={stop || localValue(new Date().toISOString(),zone.current)} running={running && !stop} duration={parseHumanDuration(duration) ?? 0} onStart={value=>updateRange(value,stop)} onEnd={value=>updateRange(start,value)} onDuration={adjustDuration} onShift={shiftRange}/>
-                <details open={candidates(start,zone.current).length>1 || (stop && candidates(stop,zone.current).length>1) ? true : undefined}>
-                  <summary className="cursor-pointer py-2 text-sm text-muted-foreground">Exact times and duration</summary>
-                  <div className="space-y-3 pt-2">
-                    {timeField("Start", start, setStart, startChoice, setStartChoice)}
-                    {timeField("End", stop, setStop, stopChoice, setStopChoice)}
-                    <label className="block space-y-1 text-sm"><span>Duration · 30m or 1h 15m</span><input name="duration" aria-label="Duration" value={duration} onChange={event=>setDuration(event.target.value)} onFocus={event=>event.currentTarget.select()} className="h-11 w-full rounded-xl border bg-background px-3 text-base"/></label>
-                  </div>
-                </details>
+                <MobileTimeControls start={start} end={stop || localValue(new Date().toISOString(),zone.current)} running={running && !stop} duration={parseHumanDuration(duration) ?? 0} onStart={value=>updateRange(value,stop)} onEnd={value=>updateRange(start,value)} onDuration={adjustDuration} onShift={shiftRange} startExtra={offsetField("Start",start,startChoice,setStartChoice)} endExtra={offsetField("End",stop,stopChoice,setStopChoice)}/>
               </>}
-              {displayedField === "entry" && <Button type="button" variant="ghost" className="h-9 px-0 text-sm" onClick={() => setField("time")}>Edit times</Button>}
-              {displayedField === "entry" && !running && !descriptionLocked && <div role="group" aria-label="Continue activity" className="flex gap-2"><MobileContinueActions disabled={!!entry.bulkLocked} onStart={minutes => { setField(null); onStart(minutes); }}/></div>}
-              {displayedField === "entry" && <details><summary className="cursor-pointer py-2 text-sm text-muted-foreground">More actions</summary><div className="flex flex-wrap gap-2 py-2"><Button type="button" variant="outline" className="h-11" onClick={() => { setField(null); onSelect(); }}>Select entry</Button><Button type="button" variant="outline" className="h-11 gap-2" disabled={!!entry.bulkLocked || (descriptionLocked && !running)} onClick={() => { setField(null); if (running) onStop(); else onStart(); }}>{running ? <Square className="h-4 w-4" /> : <Play className="h-4 w-4" />}{running ? "Stop this timer" : "Continue this activity"}</Button>{actions}</div></details>}
               {displayedField === "project" && <MobileProjectChoices projects={projects} value={project} onChange={name => { if (name !== (entry.project_name || "No Project")) onProject(name); setField(null); }} />}
               {displayedField === "tags" && <details open={displayedField === "tags" ? true : undefined} className="rounded-xl border p-3"><summary className="min-h-11 cursor-pointer text-sm font-medium">Tags · {tagNames.length} selected</summary><MobileTagChoices names={[...tags.map(t => t.name), ...(entry.tags || [])]} value={tagNames} onChange={setTagNames} /></details>}
     </>;
@@ -419,7 +364,7 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
                   onPointerDown={event => event.preventDefault()}
                   variant="outline"
                   className="h-11 rounded-lg px-2 text-xs"
-                  onClick={() => { cancelKeyboard.current?.(); descriptionInput.current?.blur(); if (!descriptionLocked) setField("entry"); requestDetails(); }}
+                  onClick={() => { cancelKeyboard.current?.(); const focused = title.current?.ownerDocument.activeElement; if (focused instanceof HTMLElement && title.current?.closest("[data-mobile-entry-drawer]")?.contains(focused)) focused.blur(); if (!descriptionLocked) setField("entry"); requestDetails(); }}
                 >
                   Cancel
                 </Button>

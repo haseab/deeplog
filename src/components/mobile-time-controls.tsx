@@ -10,19 +10,37 @@ export function shiftWallTime(value: string, seconds: number) {
   return Number.isFinite(instant) ? new Date(instant + seconds * 1000).toISOString().slice(0, 19) : value;
 }
 function Digit({ label, value, max, onStep }: { label: string; value: number; max: number; onStep: (steps: number) => void }) {
-  const drag = React.useRef<{ id: number; y: number; steps: number; moved: boolean } | null>(null);
+  const drag = React.useRef<{ id: number; y: number; steps: number } | null>(null);
   const suppress = React.useRef(false);
-  return <input aria-label={label} type="number" inputMode="numeric" min={0} max={max} value={String(value).padStart(2,"0")}
-    onChange={event => { const n = Number(event.target.value); if (Number.isInteger(n) && n >= 0 && n <= max) onStep(n - value); }}
-    onFocus={event => event.currentTarget.select()}
-    onKeyDown={event => { if (event.key === "ArrowUp" || event.key === "ArrowDown") { event.preventDefault(); onStep(event.key === "ArrowUp" ? 1 : -1); } }}
-    onPointerDown={event => { if (event.button !== 0 || event.isPrimary === false) return; event.preventDefault(); suppress.current = false; drag.current = { id:event.pointerId,y:event.clientY,steps:0,moved:false }; try {event.currentTarget.setPointerCapture(event.pointerId);} catch {} }}
-    onPointerMove={event => { const d=drag.current;if(!d||d.id!==event.pointerId)return;const steps=Math.trunc((d.y-event.clientY)/12);if(steps!==d.steps){event.preventDefault();d.moved=true;suppress.current=true;onStep(steps-d.steps);d.steps=steps;} }}
-    onPointerUp={event => { if(drag.current?.id===event.pointerId)drag.current=null; }}
-    onPointerCancel={() => {drag.current=null;suppress.current=true;}}
-    onLostPointerCapture={() => {drag.current=null;}}
-    onClick={event => { if(suppress.current){event.preventDefault();suppress.current=false;}else{event.currentTarget.focus({preventScroll:true});event.currentTarget.select();} }}
-    className="h-12 min-w-0 w-full touch-none select-none appearance-none rounded-xl border bg-muted/30 px-0 text-center text-base tabular-nums [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none" />;
+  const display = React.useRef<HTMLSpanElement>(null);
+  const previous = React.useRef(value);
+  const direction = React.useRef(1);
+  const [editing, setEditing] = React.useState(false);
+  const step = (amount: number) => { direction.current = Math.sign(amount) || 1; onStep(amount); };
+  React.useLayoutEffect(() => {
+    if (previous.current === value) return;
+    previous.current = value;
+    if (editing || !display.current?.animate || (typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches)) return;
+    const animation = display.current.animate([
+      { transform: `translateY(${direction.current * 14}px)`, opacity: 0.3 },
+      { transform: "translateY(0)", opacity: 1 },
+    ], { duration: 140, easing: "cubic-bezier(.2,.8,.2,1)" });
+    return () => animation.cancel();
+  }, [value, editing]);
+  return <div className="relative min-w-0 overflow-hidden rounded-xl border bg-muted/30">
+    <input aria-label={label} type="number" inputMode="numeric" min={0} max={max} value={String(value).padStart(2,"0")}
+      onChange={event => { const n = Number(event.target.value); if (Number.isInteger(n) && n >= 0 && n <= max) step(n - value); }}
+      onFocus={event => { setEditing(true); event.currentTarget.select(); }} onBlur={() => setEditing(false)}
+      onKeyDown={event => { if (event.key === "ArrowUp" || event.key === "ArrowDown") { event.preventDefault(); step(event.key === "ArrowUp" ? 1 : -1); } }}
+      onPointerDown={event => { if (event.button !== 0 || event.isPrimary === false) return; event.preventDefault(); suppress.current = false; drag.current = { id:event.pointerId,y:event.clientY,steps:0 }; try {event.currentTarget.setPointerCapture(event.pointerId);} catch {} }}
+      onPointerMove={event => { const d=drag.current;if(!d||d.id!==event.pointerId)return;const steps=Math.trunc((d.y-event.clientY)/12);if(steps!==d.steps){event.preventDefault();event.currentTarget.blur();setEditing(false);suppress.current=true;step(steps-d.steps);d.steps=steps;} }}
+      onPointerUp={event => { if(drag.current?.id===event.pointerId)drag.current=null; }}
+      onPointerCancel={() => {drag.current=null;suppress.current=true;}} onLostPointerCapture={() => {drag.current=null;}}
+      onClick={event => { if(suppress.current){event.preventDefault();suppress.current=false;}else{event.currentTarget.focus({preventScroll:true});event.currentTarget.select();} }}
+      className={`h-16 min-w-0 w-full touch-none select-none appearance-none bg-transparent px-0 pb-3 text-center text-2xl tabular-nums outline-none focus:ring-2 focus:ring-inset focus:ring-ring [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none ${editing ? "text-foreground" : "text-transparent caret-transparent"}`} />
+    {!editing && <span ref={display} data-time-digit-display aria-hidden="true" className="pointer-events-none absolute inset-0 grid place-items-center pb-3 text-2xl tabular-nums">{String(value).padStart(2,"0")}</span>}
+    <span aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-1 text-center text-[10px] uppercase tracking-wide text-muted-foreground">{label.split(" ").at(-1)}</span>
+  </div>;
 }
 function Digits({ label, seconds, onStep, duration = false }: {label:string;seconds:number;onStep:(seconds:number)=>void;duration?:boolean}) {
   return <div className="grid grid-cols-3 gap-1.5" role="group" aria-label={`${label} controls`}>
@@ -30,7 +48,8 @@ function Digits({ label, seconds, onStep, duration = false }: {label:string;seco
   </div>;
 }
 const secondsOf = (value:string) => { const [h=0,m=0,s=0]=(value.split("T")[1]||"").split(":").map(Number);return h*3600+m*60+s; };
-export function MobileTimeControls({ start, end, running, duration, onStart, onEnd, onDuration, onShift }: {
+export function MobileTimeControls({ start, end, running, duration, onStart, onEnd, onDuration, onShift, startExtra, endExtra }: {
+  startExtra?:React.ReactNode;endExtra?:React.ReactNode;
   start:string;end:string;running:boolean;duration:number;onStart:(value:string)=>void;onEnd:(value:string)=>void;onDuration:(seconds:number)=>void;onShift:(seconds:number)=>void;
 }) {
   const live = React.useRef({ start, end, duration });
@@ -47,12 +66,15 @@ export function MobileTimeControls({ start, end, running, duration, onStart, onE
     onDuration(next);
   };
   return <section className="space-y-4" aria-label="Time controls" data-vaul-no-drag="">
-    <div className="grid grid-cols-2 gap-3">{[{label:"Start",value:start,set:onStart},{label:"End",value:end,set:onEnd}].map(({label,value,set})=><div key={label} className="min-w-0 space-y-2">
-      <p className="text-sm font-medium">{label}{label==="End"&&running&&<span className="ml-1 text-xs text-muted-foreground">Running</span>}</p>
+    {[{label:"Start",value:start,set:onStart,extra:startExtra},{label:"End",value:end,set:onEnd,extra:endExtra}].map(({label,value,set,extra})=><div key={label} className="min-w-0 space-y-2" data-time-row={label.toLowerCase()}>
+      <div className="flex items-center justify-between gap-2"><p className="text-sm font-medium">{label}</p>
+        {label === "End" && running && <span className="ml-auto text-xs text-emerald-600 dark:text-emerald-400">Running</span>}
+        <input aria-label={`${label} date`} type="date" value={value.split("T")[0]} onChange={event=>{if(event.target.value)set(`${event.target.value}T${value.split("T")[1]||"00:00:00"}`);}} className="h-9 min-w-0 w-36 max-w-[50%] rounded-xl border bg-muted/30 px-2 text-center text-sm"/>
+      </div>
       <Digits label={label} seconds={secondsOf(value)} onStep={seconds=>stepTime(label,seconds)}/>
-      <input aria-label={`${label} date`} type="date" value={value.split("T")[0]} onChange={event=>{if(event.target.value)set(`${event.target.value}T${value.split("T")[1]||"00:00:00"}`);}} className="h-10 min-w-0 w-full rounded-xl border bg-muted/30 px-2 text-center text-sm"/>
-    </div>)}</div>
-    <div className="space-y-2"><p className="text-sm font-medium">Duration</p><div className="flex items-center gap-2">
+      {extra}
+    </div>)}
+    <div className="space-y-2" data-time-row="duration"><p className="text-sm font-medium">Duration</p><div className="flex items-center gap-2">
       <Button type="button" variant="outline" size="icon" className="size-11 rounded-full" aria-label="Move time block earlier by one minute" disabled={running} onClick={()=>onShift(-60)}><ArrowLeft className="size-4"/></Button>
       <div className="min-w-0 flex-1"><Digits label="Duration" seconds={Math.max(0,Math.floor(duration))} duration onStep={stepDuration}/></div>
       <Button type="button" variant="outline" size="icon" className="size-11 rounded-full" aria-label="Move time block later by one minute" disabled={running} onClick={()=>onShift(60)}><ArrowRight className="size-4"/></Button>

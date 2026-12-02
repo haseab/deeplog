@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MobileEntryCard } from "./src/components/mobile-entry-card";
 import * as suggestionsModule from "./src/lib/mobile-timer-suggestions";
+import { parseHumanDuration } from "./src/lib/human-duration";
 import type { TimeEntry, Tag } from "./src/types";
 vi.mock("./src/contexts/description-drafts-context", () => ({ useDescriptionDrafts: () => null }));
 const entry: TimeEntry = {
@@ -60,19 +61,25 @@ const click = async (label: string) => {
     await React.act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Edit entry"]')!.click());
     el = find();
   }
-  if (!el && ["Edit times", "Edit duration"].includes(label)) {
-    const options = [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.getAttribute("aria-label") === "Entry options");
-    if (options) await React.act(async () => options.click());
-    el = find();
-  }
-  if (!el && ["Edit description", "Edit duration"].includes(label)) {
-    expect(document.querySelector(label === "Edit description" ? "textarea" : '[aria-label="Duration"]')).not.toBeNull();
-    return;
-  }
   expect(el).toBeTruthy();
   await React.act(async () => el!.click());
 };
 const change = async (label: string, value: string) => {
+  if (label === "Start" || label === "End") {
+    if (!document.querySelector(`[aria-label="${label} hours"]`)) await click("Entry options");
+    const [date,time] = value.split("T");
+    if (!value) return;
+    await change(`${label} date`,date);
+    const [h="0",m="0",sec="0"]=(time||"00:00:00").split(":");
+    await change(`${label} hours`,String(Number(h)));await change(`${label} minutes`,String(Number(m)));await change(`${label} seconds`,String(Number(sec)));
+    return;
+  }
+  if (label === "Duration") {
+    if (!document.querySelector('[aria-label="Duration hours"]')) await click("Entry options");
+    const seconds=parseHumanDuration(value);if(seconds===null)throw Error("Use numeric time controls in this test");
+    await change("Duration hours",String(Math.floor(seconds/3600)));await change("Duration minutes",String(Math.floor(seconds/60)%60));await change("Duration seconds",String(seconds%60));return;
+  }
+
   if (!document.querySelector(`[aria-label="${label}"]`)) {
     if (label === "Duration") await click("Entry options");
     if (label === "Find projects") await click("Choose project");
@@ -97,7 +104,7 @@ it("keeps list read-only and cancels description changes without saving", async 
   const p = props();
   await React.act(async () => root.render(<MobileEntryCard {...p} />));
   expect(host.querySelector("textarea, input, [contenteditable] ")).toBeNull();
-  await click("Edit description");
+  await click("Edit entry");
   expect(document.querySelector('[role="dialog"]')?.getAttribute("aria-modal")).toBe("true");
   expect(document.activeElement).toBe(document.querySelector("textarea"));
   await change("Activity description", "Changed");
@@ -110,7 +117,7 @@ it("keeps list read-only and cancels description changes without saving", async 
 it("saves complete multiline descriptions exactly through the existing draft handler", async () => {
   const p = props();
   await React.act(async () => root.render(<MobileEntryCard {...p} />));
-  await click("Edit description");
+  await click("Edit entry");
   const text = "**Example**\n\n" + "Long description 🪴 ".repeat(300);
   await change("Activity description", text);
   await save();
@@ -120,9 +127,9 @@ it("saves complete multiline descriptions exactly through the existing draft han
 it("converts edited wall times using the displayed timezone and rejects reversed times", async () => {
   const p = props();
   await React.act(async () => root.render(<MobileEntryCard {...p} />));
-  await click("Edit times");
-  expect(document.querySelector<HTMLInputElement>('[aria-label="Start"]')!.value).toBe(
-    "2026-01-01T02:00",
+  await click("Entry options");
+  expect(document.querySelector<HTMLInputElement>('[aria-label="Start hours"]')!.value).toBe(
+    "02",
   );
   await change("Start", "2026-01-01T04:00:00");
   await save();
@@ -136,7 +143,7 @@ it("keeps an empty end time running and does not invoke Stop", async () => {
   const p = props();
   p.entry = { ...entry, stop: "", duration: -1 };
   await React.act(async () => root.render(<MobileEntryCard {...p} />));
-  await click("Edit times");
+  await click("Entry options");
   await change("Start", "2026-01-01T01:30:00");
   await save();
   expect(p.onTime).toHaveBeenCalledWith("2026-01-01T09:30:00.000Z", null);
@@ -145,9 +152,9 @@ it("keeps an empty end time running and does not invoke Stop", async () => {
 it("requires an explicit offset for a newly ambiguous daylight saving time", async () => {
   const p = props();
   await React.act(async () => root.render(<MobileEntryCard {...p} />));
-  await click("Edit times");
+  await click("Entry options");
   await change("Start", "2026-11-01T01:30:00");
-  await change("End", "");
+  await change("End", "2026-11-01T02:30:00");
   await save();
   expect(p.onTime).not.toHaveBeenCalled();
   expect(document.querySelector('[role="alert"]')?.textContent).toContain("occurs twice");
@@ -157,28 +164,28 @@ it("requires an explicit offset for a newly ambiguous daylight saving time", asy
     select.dispatchEvent(new Event("change", { bubbles: true }));
   });
   await save();
-  expect(p.onTime).toHaveBeenCalledWith("2026-11-01T09:30:00.000Z", null);
+  expect(p.onTime).toHaveBeenCalledWith("2026-11-01T09:30:00.000Z", "2026-11-01T10:30:00.000Z");
 });
 it("rejects nonexistent wall times and accepts zero duration explicitly", async () => {
   const p = props();
   await React.act(async () => root.render(<MobileEntryCard {...p} />));
-  await click("Edit times");
+  await click("Entry options");
   await change("Start", "2026-03-08T02:30:00");
   await save();
   expect(p.onTime).not.toHaveBeenCalled();
   expect(document.querySelector('[role="alert"]')?.textContent).toContain("does not exist");
   await click("Close");
-  await click("Edit duration");
+  await click("Entry options");
   await change("Duration", "0:00:00");
   await save();
-  expect(p.onDuration).toHaveBeenCalledExactlyOnceWith(0);
+  expect(p.onTime).toHaveBeenCalledExactlyOnceWith(entry.start,"2026-01-01T10:00:00.000Z");
 });
 it("keeps encrypted descriptions locked while allowing time corrections", async () => {
   const p = props(); p.descriptionLocked = true;
   await React.act(async () => root.render(<MobileEntryCard {...p} />));
   await click("Edit entry");
   expect(document.querySelector("textarea")).toBeNull();
-  expect(document.querySelector('[aria-label="Start"]')).not.toBeNull();
+  expect(document.querySelector('[aria-label="Start hours"]')).not.toBeNull();
   expect(p.onDescription).not.toHaveBeenCalled();
 });
 
@@ -196,15 +203,15 @@ it("edits four fields in one sheet and one Save, without touching times", async 
   expect(p.onDescription).not.toHaveBeenCalled();
   await save();
   expect(p.onDescription).toHaveBeenCalledExactlyOnceWith("Updated activity", true, entry.description);
-  expect(p.onDuration).toHaveBeenCalledExactlyOnceWith(4500);
+  expect(p.onTime).toHaveBeenCalledExactlyOnceWith(entry.start,"2026-01-01T11:15:00.000Z");
   expect(p.onProject).toHaveBeenCalledExactlyOnceWith("Second project");
   expect(p.onTags).toHaveBeenCalledExactlyOnceWith(["Example tag"]);
-  expect(p.onTime).not.toHaveBeenCalled();
+  expect(p.onDuration).not.toHaveBeenCalled();
 });
 it("validates the combined form before applying any fields", async () => {
   const p = props();
   await React.act(async () => root.render(<MobileEntryCard {...p} />));
-  await click("Edit entry"); await change("Activity description", "Keep draft"); await change("Duration", "bad duration"); await save();
+  await click("Edit entry"); await change("Activity description", "Keep draft"); await click("Cancel"); await change("Start", "2026-01-01T04:00:00"); await save();
   expect(document.querySelector('[role="alert"]')).not.toBeNull();
   for (const fn of [p.onDescription,p.onDuration,p.onProject,p.onTags]) expect(fn).not.toHaveBeenCalled();
   await click("Cancel"); expect(p.onDescription).not.toHaveBeenCalled();
@@ -250,7 +257,7 @@ it("puts fields first and keeps Save and Cancel outside their scroll area", asyn
 it("retains a description draft when moving to times and back", async () => {
   const p = props(); await React.act(async () => root.render(<MobileEntryCard {...p} />));
   await click("Edit entry"); await change("Activity description", "Unsaved description");
-  await click("Edit times"); await click("Entry details");
+  await click("Entry options"); await React.act(async()=>document.querySelector<HTMLTextAreaElement>("textarea")!.focus());
   expect(document.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("Unsaved description");
   await save(); expect(p.onDescription).toHaveBeenCalledExactlyOnceWith("Unsaved description", true, entry.description);
 });
@@ -276,7 +283,7 @@ it("cancels autocomplete and project/tag draft changes together",async()=>{
   await change("Activity description","Temporary activity");await click("Choose project");await click("No Project");await click("Choose tags");
   await React.act(async()=>document.querySelector<HTMLInputElement>('input[type="checkbox"][name="tags"]')!.click());
   await click("Cancel");for(const callback of [p.onDescription,p.onProject,p.onTags])expect(callback).not.toHaveBeenCalled();
-  await click("Edit entry");expect(document.querySelector("textarea")?.value).toBe(entry.description);
+  await click("Close"); await click("Edit entry");expect(document.querySelector("textarea")?.value).toBe(entry.description);
   expect(document.querySelector('[aria-label="Choose project"]')?.textContent).toContain(entry.project_name);
 });
 
@@ -295,7 +302,7 @@ it("uses the project color in the picker and suggestions and keeps actions out o
   expect(suggestions.querySelector<HTMLElement>('[aria-hidden="true"]')!.style.backgroundColor).toBe("rgb(18, 52, 86)");
   expect(drawer.querySelector<HTMLTextAreaElement>("textarea")!.rows).toBe(1);
   await click("Entry options");
-  expect(drawer.querySelector('[aria-label="Extra entry actions"]')).not.toBeNull();
+  expect(drawer.querySelector('[aria-label="Extra entry actions"]')).toBeNull();
 });
 
 it("opens and edits offline before optional history work and cancels stale searches", async () => {
@@ -471,4 +478,27 @@ it("duration adjustments on a running timer move its start without stopping it",
  const p={...props(),entry:{...entry,stop:"",duration:-1}};await React.act(async()=>root.render(<MobileEntryCard {...p}/>));await click("Edit entry");await click("Cancel");
  expect(document.querySelector<HTMLButtonElement>('[aria-label="Move time block later by one minute"]')!.disabled).toBe(true);
  await digitSwipe("Duration minutes",12);await save();expect(p.onTime).toHaveBeenCalledExactlyOnceWith("2026-01-01T09:59:00.000Z",null);expect(p.onStop).not.toHaveBeenCalled();
+});
+
+it("has only Start, End and Duration rows and animates swiped digits",async()=>{
+ const p=props();await React.act(async()=>root.render(<MobileEntryCard {...p}/>));await click("Edit entry");await click("Cancel");
+ const controls=document.querySelector('[aria-label="Time controls"]')!;
+ expect(Array.from(controls.querySelectorAll('[data-time-row]')).map(row=>row.getAttribute('data-time-row'))).toEqual(["start","end","duration"]);
+ expect(document.querySelector('[data-mobile-entry-fields]')!.textContent).not.toMatch(/Exact times and duration|Edit times|More actions/);
+ const input=document.querySelector('[aria-label="Start minutes"]')!,display=input.parentElement!.querySelector('[data-time-digit-display]')!;
+ const animate=vi.fn(()=>({cancel:vi.fn()}));Object.defineProperty(display,"animate",{value:animate,configurable:true});
+ await digitSwipe("Start minutes",12);expect(animate).toHaveBeenCalledTimes(1);expect(p.onTime).not.toHaveBeenCalled();
+});
+it("respects reduced motion while still adjusting digits",async()=>{
+ vi.stubGlobal("matchMedia",(query:string)=>({matches:query.includes("prefers-reduced-motion"),addEventListener:vi.fn(),removeEventListener:vi.fn()}));
+ await React.act(async()=>root.render(<MobileEntryCard {...props()}/>));await click("Edit entry");await click("Cancel");
+ const input=document.querySelector<HTMLInputElement>('[aria-label="Start minutes"]')!,display=input.parentElement!.querySelector('[data-time-digit-display]')!;
+ const animate=vi.fn(()=>({cancel:vi.fn()}));Object.defineProperty(display,"animate",{value:animate,configurable:true});
+ await digitSwipe("Start minutes",12);expect(input.value).toBe("01");expect(animate).not.toHaveBeenCalled();
+});
+it("Cancel also dismisses a focused time digit without closing the editor",async()=>{
+ await React.act(async()=>root.render(<MobileEntryCard {...props()}/>));await click("Edit entry");await click("Cancel");
+ const minutes=document.querySelector<HTMLInputElement>('[aria-label="Start minutes"]')!;
+ await React.act(async()=>minutes.focus());expect(document.activeElement).toBe(minutes);
+ await click("Cancel");expect(document.activeElement).not.toBe(minutes);expect(document.querySelector('[role="dialog"]')).not.toBeNull();
 });
