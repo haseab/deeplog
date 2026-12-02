@@ -3,6 +3,7 @@
 import * as React from "react";
 import { ArrowLeft, ArrowRight } from "lucide-react";
 import { Button } from "./ui/button";
+import { useTimeFieldScroll } from "@/hooks/use-time-field-scroll";
 
 /** Wall-clock edits stay local; the owning editor resolves timezone/DST on Save. */
 export function shiftWallTime(value: string, seconds: number) {
@@ -53,6 +54,8 @@ export function MobileTimeControls({ start, end, running, duration, onStart, onE
   startExtra?:React.ReactNode;endExtra?:React.ReactNode;beforeStart?:React.ReactNode;
   start:string;end:string;running:boolean;duration:number;onStart:(value:string)=>void;onEnd:(value:string)=>void;onDuration:(seconds:number)=>void;onShift:(seconds:number)=>void;
 }) {
+  const controls = React.useRef<HTMLElement>(null);
+  useTimeFieldScroll(controls);
   const live = React.useRef({ start, end, duration });
   React.useLayoutEffect(() => { live.current = { start, end, duration }; }, [start, end, duration]);
   const stepTime = (label: string, seconds: number) => {
@@ -66,17 +69,17 @@ export function MobileTimeControls({ start, end, running, duration, onStart, onE
     live.current.duration = next;
     onDuration(next);
   };
-  return <section className="flex min-h-full flex-1 flex-col justify-evenly gap-6 py-6" aria-label="Time controls" data-vaul-no-drag="">
+  return <section ref={controls} className="flex min-h-full flex-1 flex-col justify-evenly gap-6 py-6" aria-label="Time controls" data-vaul-no-drag="">
     {[{label:"Start",value:start,set:onStart,extra:startExtra},{label:"End",value:end,set:onEnd,extra:endExtra}].map(({label,value,set,extra})=><div key={label} className="min-w-0 space-y-2" data-time-row={label.toLowerCase()}>
       {label === "Start" && beforeStart && <div className="pb-3">{beforeStart}</div>}
-      <div className="flex items-center justify-between gap-2"><p className="text-sm font-medium">{label}</p>
+      <div data-time-row-heading className="flex items-center justify-between gap-2"><p className="text-sm font-medium">{label}</p>
         {label === "End" && running && <span className="ml-auto text-xs text-emerald-600 dark:text-emerald-400">Running</span>}
         <input aria-label={`${label} date`} type="date" value={value.split("T")[0]} onChange={event=>{if(event.target.value)set(`${event.target.value}T${value.split("T")[1]||"00:00:00"}`);}} className="h-9 min-w-0 w-36 max-w-[50%] rounded-xl border bg-muted/30 px-2 text-center text-sm"/>
       </div>
       <Digits label={label} ticking={running && label === "End"} seconds={secondsOf(value)} onStep={seconds=>stepTime(label,seconds)}/>
       {extra}
     </div>)}
-    <div className="space-y-2" data-time-row="duration"><p className="text-sm font-medium">Duration</p><div className="flex items-center gap-2">
+    <div className="space-y-2" data-time-row="duration"><p data-time-row-heading className="text-sm font-medium">Duration</p><div className="flex items-center gap-2">
       <Button type="button" variant="outline" size="icon" className="size-11 rounded-full" aria-label="Move time block earlier by one minute" onClick={()=>onShift(-60)}><ArrowLeft className="size-4"/></Button>
       <div className="min-w-0 flex-1"><Digits label="Duration" seconds={Math.max(0,Math.floor(duration))} duration ticking={running} onStep={stepDuration}/></div>
       <Button type="button" variant="outline" size="icon" className="size-11 rounded-full" aria-label="Move time block later by one minute" onClick={()=>onShift(60)}><ArrowRight className="size-4"/></Button>

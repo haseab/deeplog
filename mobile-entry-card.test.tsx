@@ -559,3 +559,27 @@ it("shows only the nearest previous entry as a timeline row without changing the
  expect(context.closest('[data-time-row]')?.getAttribute('data-time-row')).toBe("start");
  expect(p.onTime).not.toHaveBeenCalled();expect(document.querySelector<HTMLInputElement>('[aria-label="Start minutes"]')!.value).toBe("00");
 });
+
+
+it("scrolls the focused time row into the editor pane as the keyboard resizes it", async () => {
+ const viewport=Object.assign(new EventTarget(),{height:900,offsetTop:0});vi.stubGlobal("visualViewport",viewport);
+ const p=props();await React.act(async()=>root.render(<MobileEntryCard {...p}/>));await click("Edit entry");await click("Hide keyboard");
+ const pane=document.querySelector<HTMLElement>('[data-mobile-entry-choices]')!;
+ const input=document.querySelector<HTMLInputElement>('[aria-label="End minutes"]')!;
+ const heading=input.closest('[data-time-row]')!.querySelector('[data-time-row-heading]')!;
+ let height=400;
+ Object.defineProperties(pane,{scrollHeight:{get:()=>1200},clientHeight:{get:()=>height}});
+ const rect=(top:number,bottom:number)=>({top,bottom,left:0,right:300,width:300,height:bottom-top,x:0,y:top,toJSON:()=>({})});
+ vi.spyOn(pane,"getBoundingClientRect").mockImplementation(()=>rect(200,200+height));
+ vi.spyOn(input,"getBoundingClientRect").mockImplementation(()=>rect(700-pane.scrollTop,756-pane.scrollTop));
+ vi.spyOn(heading,"getBoundingClientRect").mockImplementation(()=>rect(650-pane.scrollTop,686-pane.scrollTop));
+ vi.spyOn(document.querySelector('[data-mobile-entry-footer]')!,"getBoundingClientRect").mockImplementation(()=>rect(200+height,260+height));
+ const frame=()=>new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()));
+ await React.act(async()=>{input.focus();await frame();});
+ const before=pane.scrollTop;expect(before).toBeGreaterThan(0);
+ await React.act(async()=>{height=250;viewport.height=500;viewport.dispatchEvent(new Event("resize"));await frame();});
+ expect(pane.scrollTop).toBeGreaterThan(before);expect(input.getBoundingClientRect().bottom).toBeLessThanOrEqual(438);expect(heading.getBoundingClientRect().top).toBeGreaterThanOrEqual(212);
+ const after=pane.scrollTop;
+ await React.act(async()=>{input.blur();viewport.dispatchEvent(new Event("resize"));await frame();});
+ expect(pane.scrollTop).toBe(after);expect(p.onTime).not.toHaveBeenCalled();
+});
