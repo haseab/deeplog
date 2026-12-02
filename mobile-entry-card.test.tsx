@@ -615,3 +615,19 @@ it("groups timeline boundaries under a shared editable date and keeps individual
  await click("Edit dates");expect(document.querySelector('[aria-label="End date"]')).not.toBeNull();
  expect(p.onTime).not.toHaveBeenCalled();
 });
+
+
+it("opens Details at the bottom and preserves scrolling up through subsequent updates", async () => {
+ const p=props();await React.act(async()=>root.render(<MobileEntryCard {...p}/>));await click("Edit entry");
+ const input=document.querySelector<HTMLTextAreaElement>("textarea")!;
+ await React.act(async()=>input.focus());
+ const pane=document.querySelector<HTMLElement>('[data-mobile-entry-choices]')!;
+ Object.defineProperties(pane,{scrollHeight:{get:()=>1200},clientHeight:{get:()=>300}});
+ await React.act(async()=>input.blur());
+ await React.act(async()=>{await new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()));});
+ expect(pane.scrollTop).toBe(900);
+ pane.scrollTop=200;
+ await React.act(async()=>{root.render(<MobileEntryCard {...p} entry={{...entry,duration:3601}}/>);});
+ await React.act(async()=>{await new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()));});
+ expect(pane.scrollTop).toBe(200);expect(p.onTime).not.toHaveBeenCalled();
+});

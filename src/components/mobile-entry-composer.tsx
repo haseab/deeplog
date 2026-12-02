@@ -24,6 +24,19 @@ export function MobileEntryComposer({ inputRef, description, onDescription, proj
   const selectedProject = projects.find(item => item.name === project);
   const [pane, setPane] = React.useState<"suggestions" | "project" | "tags" | "details">("details");
   const [focused, setFocused] = React.useState(false);
+  const choices = React.useRef<HTMLDivElement>(null);
+  React.useLayoutEffect(() => {
+    if (pane !== "details" || focused) return;
+    const frame = requestAnimationFrame(() => {
+      const body = choices.current;
+      if (!body) return;
+      const active = body.ownerDocument.activeElement;
+      // A time field's own keyboard-scroll behavior takes priority.
+      if (active instanceof HTMLElement && body.contains(active) && active.matches("input,textarea,select")) return;
+      body.scrollTop = Math.max(0, body.scrollHeight - body.clientHeight);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [pane, focused, detailsRequest]);
   const previousDetailsRequest = React.useRef(detailsRequest);
   React.useEffect(() => { if (previousDetailsRequest.current !== detailsRequest) { previousDetailsRequest.current = detailsRequest; setPane("details"); } }, [detailsRequest]);
   const [caret, setCaret] = React.useState(description.length);
@@ -94,7 +107,7 @@ export function MobileEntryComposer({ inputRef, description, onDescription, proj
     <MobileEntryToolbar project={selectedProject} tagCount={tagNames.length} projectOpen={pane === "project"} tagsOpen={pane === "tags"} onProject={() => toggle("project")} onTags={() => toggle("tags")}>
       <MobileEntryPanelButton active={pane === "details"} aria-label="Entry options" aria-expanded={pane === "details"} onClick={() => toggle("details")}><SlidersHorizontal className="size-3.5"/>Details</MobileEntryPanelButton>
     </MobileEntryToolbar>
-    <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain" data-mobile-entry-choices>
+    <div ref={choices} className="min-h-0 flex-1 overflow-y-auto overscroll-contain" data-mobile-entry-choices>
       {pane === "project" ? <MobileProjectChoices projects={projects} value={project} onChange={name => { onProject(name); setPane("details"); }}/>
         : pane === "tags" ? <><div className="flex items-center justify-between"><span className="text-xs text-muted-foreground">Choose tags</span><Button type="button" variant="ghost" size="sm" onClick={() => { setPane("details"); }}>Done</Button></div><MobileTagChoices names={[...tags.map(tag => tag.name), ...tagNames]} value={tagNames} onChange={onTags}/></>
         : pane === "details" || !focused ? <div className="flex min-h-full flex-col">{children}</div>
