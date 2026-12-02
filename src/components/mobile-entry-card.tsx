@@ -288,21 +288,28 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
         updateRange(localValue(new Date(Date.parse(a)+seconds*1000).toISOString(),zone.current),localValue(new Date(Date.parse(b)+seconds*1000).toISOString(),zone.current));
       } catch (cause) { setError(cause instanceof Error ? cause.message : "Choose valid times."); }
     };
-    const previousContext = previousEntries.length ? <aside aria-label="Previous entries" className="rounded-xl border border-border/60 bg-muted/20 px-3 py-2.5">
-      <p className="mb-2 text-[11px] font-medium text-muted-foreground">Previous entries · start → end</p>
-      <div className="space-y-2.5">{previousEntries.slice(0, 2).map(previous => {
+    const previousContext = previousEntries.length ? <aside aria-label="Previous entry">
+      <p className="mb-2 text-xs font-medium text-muted-foreground">Previous entry</p>
+      {previousEntries.slice(0, 1).map(previous => {
         const startDay = formatDateInTimeZone(previous.start, zone.current);
         const endDay = previous.stop ? formatDateInTimeZone(previous.stop, zone.current) : startDay;
         const showDate = startDay !== start.split("T")[0] || startDay !== endDay;
         const date = (instant: string) => new Intl.DateTimeFormat("en", { timeZone: zone.current, month: "short", day: "numeric" }).format(new Date(instant));
-        return <div key={previous.id} className="min-w-0">
-          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-            <span className="flex min-w-0 flex-1 items-center gap-1.5 text-xs"><span aria-hidden="true" className="size-2 shrink-0 rounded-full" style={{backgroundColor:previous.project_color || "#6b7280"}}/><span className="truncate">{descriptionLocked ? "Locked description" : previous.description || previous.project_name || "No description"}</span></span>
-            <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs tabular-nums"><time dateTime={previous.start}>{localValue(previous.start, zone.current).slice(11)}</time><span className="text-muted-foreground" aria-label="to">→</span>{previous.stop ? <time dateTime={previous.stop}>{localValue(previous.stop, zone.current).slice(11)}</time> : <span className="text-emerald-500">Running</span>}</span>
+        return <div key={previous.id} className="rounded-xl border border-border/60 bg-muted/20 px-3 py-3">
+          <div className="flex min-h-14 items-center gap-3">
+            <span aria-hidden="true" className="size-2.5 shrink-0 rounded-full" style={{backgroundColor:previous.project_color || "#6b7280"}}/>
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-sm font-semibold leading-5" style={{color:previous.project_color || undefined}}>{previous.project_name || "No Project"}</p>
+              <p className="mt-1 line-clamp-2 break-words text-sm leading-5">{descriptionLocked ? "Locked description" : previous.description || "No description"}</p>
+            </div>
+            <div className="shrink-0 text-right">
+              <p className="font-mono text-sm tabular-nums">{durationText(((previous.stop ? Date.parse(previous.stop) : now) - Date.parse(previous.start)) / 1000)}</p>
+              <p className="mt-1 whitespace-nowrap text-xs tabular-nums text-muted-foreground"><time dateTime={previous.start}>{localValue(previous.start, zone.current).slice(11)}</time><span aria-label="to"> – </span>{previous.stop ? <time dateTime={previous.stop}>{localValue(previous.stop, zone.current).slice(11)}</time> : <span className="text-emerald-500">Running</span>}</p>
+            </div>
           </div>
-          {showDate && <p className="mt-1 pl-3.5 text-[10px] text-muted-foreground">{date(previous.start)}{startDay !== endDay && previous.stop ? ` → ${date(previous.stop)}` : ""}</p>}
+          {showDate && <p className="mt-2 pl-5 text-[10px] text-muted-foreground">{date(previous.start)}{startDay !== endDay && previous.stop ? ` → ${date(previous.stop)}` : ""}</p>}
         </div>;
-      })}</div>
+      })}
     </aside> : undefined;
     const detailFields = <>
               {["entry", "time", "duration", "description"].includes(displayedField) && <>

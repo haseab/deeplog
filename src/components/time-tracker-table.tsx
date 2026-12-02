@@ -9104,7 +9104,7 @@ export function TimeTrackerTable({
                       entry={entry}
                       timeZone={timeZone}
                       rowIndex={rowIndex}
-                      previousEntries={searchMode ? undefined : decryptedEntries.slice(rowIndex + 1, rowIndex + 3)}
+                      previousEntries={searchMode ? undefined : decryptedEntries.slice(rowIndex + 1, rowIndex + 2)}
                       prevEntryEnd={prevEntry?.stop || null}
                       nextEntryStart={nextEntry?.start || null}
                       selectedCell={selectedCell}

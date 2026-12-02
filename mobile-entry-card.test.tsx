@@ -546,15 +546,16 @@ it("shifts both boundaries of a running draft by one minute and preserves durati
 });
 
 
-it("shows two previous entry ranges in the editor timezone without changing the draft", async () => {
- const previous={...entry,id:40,description:"Earlier activity",start:"2026-01-01T09:30:00Z",stop:"2026-01-01T09:55:00Z"};
- const older={...previous,id:39,description:"Older activity",start:"2026-01-01T07:45:00Z",stop:"2026-01-01T08:15:00Z"};
+it("shows only the nearest previous entry as a timeline row without changing the draft", async () => {
+ const previous={...entry,id:40,description:"Earlier activity",start:"2026-01-01T07:45:00Z",stop:"2026-01-01T08:15:00Z"};
+ const older={...previous,id:39,description:"Older activity",start:"2026-01-01T07:00:00Z",stop:"2026-01-01T07:30:00Z"};
  const p={...props(),previousEntries:[previous,older]};
  await React.act(async()=>root.render(<MobileEntryCard {...p}/>));await click("Edit entry");await click("Hide keyboard");
- const context=document.querySelector('[aria-label="Previous entries"]')!;
- expect(context.textContent).toContain("Earlier activity");expect(context.textContent).toContain("Older activity");
- expect(context.textContent).toContain("01:30:00");expect(context.textContent).toContain("01:55:00");expect(context.textContent).toContain("Dec 31 → Jan 1");
- expect(context.querySelectorAll("time").length).toBe(4);
+ const context=document.querySelector('[aria-label="Previous entry"]')!;
+ expect(context.textContent).toContain("Earlier activity");expect(context.textContent).not.toContain("Older activity");
+ expect(context.textContent).toContain("23:45:00");expect(context.textContent).toContain("00:15:00");expect(context.textContent).toContain("Dec 31 → Jan 1");
+ expect(context.textContent).toContain("Example project");expect(context.textContent).toContain("0:30:00");
+ expect(context.querySelectorAll("time").length).toBe(2);
  expect(context.closest('[data-time-row]')?.getAttribute('data-time-row')).toBe("start");
  expect(p.onTime).not.toHaveBeenCalled();expect(document.querySelector<HTMLInputElement>('[aria-label="Start minutes"]')!.value).toBe("00");
 });
