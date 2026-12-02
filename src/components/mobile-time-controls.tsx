@@ -66,7 +66,7 @@ export function MobileTimeControls({ start, end, running, duration, onStart, onE
     live.current.duration = next;
     onDuration(next);
   };
-  return <section className="flex min-h-full flex-1 flex-col justify-between gap-5" aria-label="Time controls" data-vaul-no-drag="">
+  return <section className="flex min-h-full flex-1 flex-col justify-evenly gap-6 py-6" aria-label="Time controls" data-vaul-no-drag="">
     {[{label:"Start",value:start,set:onStart,extra:startExtra},{label:"End",value:end,set:onEnd,extra:endExtra}].map(({label,value,set,extra})=><div key={label} className="min-w-0 space-y-2" data-time-row={label.toLowerCase()}>
       <div className="flex items-center justify-between gap-2"><p className="text-sm font-medium">{label}</p>
         {label === "End" && running && <span className="ml-auto text-xs text-emerald-600 dark:text-emerald-400">Running</span>}
