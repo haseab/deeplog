@@ -2,6 +2,52 @@
 
 A native iPhone timeline, transcript reader and background Pendant collector. Requires iOS 17 or newer. AccessorySetupKit recovery requires iOS 18 or newer.
 
+Normal collection enables concurrent live delivery and stored-page backfill.
+Backfill freezes its device page range and tracks unique observations within it;
+new live pages outside that range never complete or refresh its watchdog. Failed
+reads count only as traversal evidence, never saved audio. During backfill retry
+pauses, live-only mode remains enabled. Newly saved live pages get a separate
+two-second packaging opportunity even while duplicate backlog receipts continue.
+`transfer-cursors.json` provides content-free live and backfill diagnostics.
+All storage acknowledgements and deletions still require contiguous confirmed
+custody. Restarting the app records an interruption without adding a new retry
+penalty; actual transport and storage faults retain their backoff.
+
+An opt-in `--pendant-dual-mode-probe` launch argument runs one transport test:
+30 seconds of batch-only transfer, 60 seconds with batch and live flags enabled,
+then a 30-second batch restoration sample before returning to normal combined delivery. Metadata is saved locally in
+`transfer-mode-probe.json`. Normal launches enable batch and live delivery together. During the probe,
+interleaved live page IDs do not drive the sequential batch-read watchdog; GATT,
+status and connection checks remain active. Missed restoration or a connection
+interruption produces an incomplete result, not a successful comparison.
+Separate live packets, if supplied, are durably retained in a private bounded
+capture before live-flow ACKs; they do not authorize flash deletion and are not
+counted as archived/transcribed audio. Probe receipts, mode-write timestamps and
+recording timestamps establish observations only, not universal firmware support
+or a throughput benchmark. Test audio is excluded from metadata reports.
+A private `transfer-probe-request.json` containing `kind: "batch-live"` and an
+`expiresAtMs` within five minutes can request the same test once on launch. The
+request must be consumed successfully before activation. Incoming status alone
+does not mark a restored connection ready before its write characteristic is
+available; the probe establishes an acknowledged batch baseline with bounded
+startup attempts.
+
+Gap recovery records bounded, content-free replay evidence in `gap-recovery.json`:
+the missing range, first/highest verified receipts, duplicates, and firmware,
+parser and save errors. Diagnostics export includes the latest eight attempts
+and at most 32 recent page errors. Error replies are never counted as saved audio.
+For holes followed by saved pages, each batch replay has a frozen end page and a
+35-second forward-progress watchdog checked while the app has runtime. Healthy
+replays can exceed 45 minutes to reach newer recordings. Repeated identical
+page IDs do not extend the watchdog. Two unsuccessful
+attempts trigger 1, 2, 4, then 5-minute retry pauses. Retry state survives relaunch
+and reconnect; a shrinking gap resets backoff. Normal live tails keep streaming.
+During pauses the pendant retains new recordings, while phone uploads and cloud
+transcription continue. Neither exhaustion nor a firmware error authorizes
+storage release, skips missing pages, or proves permanent loss. A batch receipt
+range that excludes a hole is evidence of non-observation, not proof of a
+firmware skip. No selective page-read command is assumed.
+
 Generate and build with XcodeGen and an Apple signing profile:
 
     swift test
@@ -22,3 +68,7 @@ Run swift test --jobs 2 for the queue, custody and transport-state regression su
 Page ingestion reuses validated stream metadata in the store actor and creates complete upload batches during active transfers. Cached mutations become visible only after their synchronized manifest write succeeds. Raw pages remain durable before handoff, and release still requires the verified transcript checkpoint. Diagnostics distinguish store service time from time waiting outside the store, count duplicate pages and report upload handoffs. Timing includes bundle creation when the page completes a batch; it is not a disk-only measurement.
 
 The transfer watchdog recognizes increasing page indices only after their saved bytes have been verified, including identical retained duplicates. Replaying a long retained prefix therefore does not restart every stall interval. Repeated identical indices still time out. The replay goal remains bounded until contiguous custody catches up, so continuing live pages beyond an unresolved hole cannot keep postponing recovery.
+
+The Pendant tab includes a rolling hour of phone-transfer receipts, with separate new-page and replay counts. Only successful page-store completions are counted; replay is not additional audio coverage. Minute bars support touch and VoiceOver inspection. History starts when tracking begins, persists locally in a bounded metadata file, and appears in diagnostic exports. UI updates are coalesced to one per second; history writes are limited to every five seconds plus background flushes. An abrupt termination can lose the most recent unflushed diagnostic counts without affecting stored audio.
+
+Phone inventory counts the actual missing raw-page ranges, including holes, rather than treating every page after the contiguous checkpoint as absent. A cached interval inventory is updated only after successful raw writes. The active stream can package later contiguous saved ranges while retaining its original origin and missing prefix; late prefix pages can be packaged afterward. Contiguous upload/transcription acknowledgement gates still prevent release across gaps. Archived recovery copies retain prefix-only packaging. The main Pendant screen shows inventory, transfer bars, upload and processing status; explanations and recovery actions live under Details.

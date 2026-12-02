@@ -6,6 +6,7 @@ struct CollectorRoot: View {
     @ObservedObject var session: CollectorSession
     @Environment(\.scenePhase) private var scenePhase
     @State private var selection = 0
+    @AppStorage("collector.cellular") private var cellular = true
     var body: some View {
         Group {
             if session.signedIn || model.hasPairedPendant {
@@ -17,6 +18,8 @@ struct CollectorRoot: View {
                         .tabItem { Label("Timeline", systemImage: "rectangle.stack") }.tag(0)
                     PendantDeviceView(model: model, session: session)
                         .tabItem { Label("Pendant", systemImage: "waveform") }.tag(1)
+                    PendantSettingsView(model:model,session:session)
+                        .tabItem { Label("Settings",systemImage:"gearshape") }.tag(2)
                 }
             } else { SignInView(session: session) }
         }
@@ -27,10 +30,14 @@ struct CollectorRoot: View {
         .toolbarColorScheme(.dark, for: .tabBar)
         .onOpenURL { url in Task { await session.receive(url); if session.signedIn && model.enabled { model.start() } } }
         .task { model.refreshConnection() }
+        .alert("Finish background recovery",isPresented:Binding(get:{model.setupNeedsRelaunch},set:{model.setupNeedsRelaunch=$0})) {
+            Button("OK",role:.cancel){}
+        } message:{Text("Close Pendant from the app switcher, then reopen it and tap Enable background recovery. Your recordings and pairing stay intact.")}
+        .onChange(of:cellular){_,_ in model.cellularPolicyChanged()}
         .onChange(of:model.needsAccessorySetup){_,needed in if needed {selection=1}}
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { model.refresh() }
-            else if phase == .background { BackgroundWork.perform { await model.backgroundWake() } }
+            else if phase == .background { model.persistTransferActivity(force:true);BackgroundWork.perform { await model.backgroundWake() } }
         }
     }
 }
@@ -83,6 +90,7 @@ struct SignInView: View {
                     }
                     Text(session.message.isEmpty ? "A private archive, accessible only to your account." : session.message)
                         .font(.footnote).foregroundStyle(DeepTheme.muted)
+                    Text("Version "+CollectorBuild.label).font(.caption).foregroundStyle(DeepTheme.muted).monospacedDigit()
                 }.padding(24).frame(maxWidth: 520)
                     .frame(maxWidth: .infinity)
             }

@@ -2,7 +2,7 @@ import Foundation
 
 public enum Wire {
     public enum Command: Equatable, Sendable {
-        case status, info, syncClock(UInt64), download, recordOnly, acknowledge(UInt64)
+        case status, info, syncClock(UInt64), download, downloadAndLive, liveOnly, recordOnly, acknowledge(UInt64), acknowledgeLive(UInt64), manualDelete(UInt64)
 
         public func packet(_ counter: UInt64) -> Data {
             let request: Data
@@ -11,8 +11,12 @@ public enum Wire {
             case .info: request = bytes(14, Data())
             case .syncClock(let epochMs): request = bytes(6, int(1, epochMs))
             case .download: request = bytes(8, int(1, 1) + int(2, 0))
+            case .downloadAndLive: request = bytes(8, int(1, 1) + int(2, 1))
+            case .liveOnly: request = bytes(8, int(1, 0) + int(2, 1))
             case .recordOnly: request = bytes(8, int(1, 0) + int(2, 0))
+            case .manualDelete(let page): request = bytes(7, int(1, page))
             case .acknowledge(let through): request = bytes(7, int(1, through))
+            case .acknowledgeLive(let sequence): request = bytes(33, int(1, sequence))
             }
             return int(1, counter) + int(2, 0) + int(3, 1)
                 + bytes(4, request + bytes(30, int(1, counter + 1) + int(2, 0)))
@@ -107,12 +111,13 @@ public enum Wire {
     public struct Battery: Codable, Sendable {
         public let percent: UInt64
         public let state: UInt64
-        public var charging: Bool {state==1 || state==4}
+        public var externalPower:Bool?=nil
+        public var charging: Bool {state==1 || externalPower==true}
     }
     private static func battery(_ fields:[Field]) -> Battery? {
         let percent=value(5,fields) ?? 0
         guard percent<=100 else{return nil}
-        return Battery(percent:percent,state:value(1,fields) ?? 0)
+        return Battery(percent:percent,state:value(1,fields) ?? 0,externalPower:value(9,fields).map{$0==1})
     }
     public static func pageBattery(_ payload:Data)->Battery? {
         guard let envelope=fields(payload),let page=blob(2,envelope).flatMap(fields),
@@ -177,6 +182,30 @@ public enum Wire {
         public let hadAudioFields: Bool
     }
 
+    public enum StorageReceipt: Equatable, Sendable {
+        case page(UInt64)
+        case rejected(page: UInt64?, reason: String, firmwareCode: UInt64?)
+    }
+    public static func storageReceipt(_ payload: Data) -> StorageReceipt? {
+        guard let envelope=fields(payload),let raw=blob(2,envelope),let page=fields(raw),
+              value(5,page) != nil || blob(6,page) != nil || value(7,page) != nil else { return nil }
+        let index=value(5,page).flatMap { $0 < UInt32.max ? $0 : nil }
+        if let code=value(7,page),code != 0 { return .rejected(page:index,reason:"firmware_read_error",firmwareCode:code) }
+        guard let index,let body=blob(6,page),fields(body) != nil else {
+            return .rejected(page:index,reason:"malformed_page",firmwareCode:nil)
+        }
+        return .page(index)
+    }
+    public static func pageRecordedMs(_ payload:Data)->UInt64? {
+        guard let outer=fields(payload),let page=blob(2,outer).flatMap(fields),
+              let body=blob(6,page).flatMap(fields) else{return nil}
+        return value(1,body)
+    }
+    public static func liveAudio(_ payload:Data)->(sequence:UInt64,data:Data)? {
+        guard let outer=fields(payload),let live=blob(9,outer).flatMap(fields),
+              let sequence=value(2,live),let data=blob(1,live),!data.isEmpty else{return nil}
+        return (sequence,data)
+    }
     public static func storagePageIndex(_ payload:Data)->UInt64? {
         guard let envelope=fields(payload),let raw=blob(2,envelope),let page=fields(raw),blob(6,page) != nil,let index=value(5,page),index<UInt32.max else{return nil}
         return index
