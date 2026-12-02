@@ -54,7 +54,9 @@ public struct TransportRecovery: Sendable {
     public mutating func expectStatus(at now: Date) {
         if statusDeadline == nil { statusDeadline = now.addingTimeInterval(20) }
     }
-    public mutating func receivedStatus(at now: Date) {
+    public mutating func receivedStatus(at now: Date,transportReady:Bool=true) {
+        statusDeadline=nil
+        guard transportReady else{return}
         stage = .ready; deadline = nil; statusDeadline = nil
         retryAt = nil; failures = 0
     }

@@ -51,8 +51,12 @@ public struct PageSaveResult: Sendable {
 }
 
 public actor PageStore {
+    public nonisolated let transferProbeRequested:Bool
     public nonisolated let initialGapRecovery:GapRecovery
     private var gapRecoveryRevision:UInt64
+    private var probeBytes=0
+    private var probePackets=0
+    private var probeRevision:UInt64=0
     public nonisolated let initialTransferActivity:TransferActivity
     private var transferActivityRevision:UInt64
     private let root: URL
@@ -65,6 +69,16 @@ public actor PageStore {
     private var rawCoverage:[String:PageCoverage]=[:]
     private var packagedCoverage:[String:PageCoverage]=[:]
     public init(root: URL) throws {
+        let request=root.appendingPathComponent("transfer-probe-request.json")
+        var requested=false
+        if let bytes=try? Data(contentsOf:request),bytes.count<2048,
+           let object=(try? JSONSerialization.jsonObject(with:bytes)) as? [String:Any],
+           object["kind"] as? String == "batch-live",
+           let expires=object["expiresAtMs"] as? Double,
+           expires>Date().timeIntervalSince1970*1000,expires<Date().addingTimeInterval(300).timeIntervalSince1970*1000 {
+            do {try FileManager.default.removeItem(at:request);requested=true}catch{}
+        }
+        self.transferProbeRequested=requested
         let gap=(try? Data(contentsOf:root.appendingPathComponent("gap-recovery.json")))
             .flatMap{try? JSONDecoder().decode(GapRecovery.self,from:$0)} ?? GapRecovery()
         self.initialGapRecovery=gap;self.gapRecoveryRevision=gap.revision
@@ -86,6 +100,16 @@ public actor PageStore {
         guard recovery.revision>=gapRecoveryRevision else{return}
         try save(recovery,to:root.appendingPathComponent("gap-recovery.json"))
         gapRecoveryRevision=recovery.revision
+    }
+    public func saveTransferProbe(_ probe:TransferModeProbe,revision:UInt64) throws {
+        guard revision>=probeRevision else{return}
+        try save(probe,to:root.appendingPathComponent("transfer-mode-probe.json"));probeRevision=revision
+    }
+    public func saveLiveProbePacket(_ payload:Data,run:String) throws {
+        guard UUID(uuidString:run) != nil,probePackets<4096,probeBytes+payload.count<=16*1024*1024 else {throw CustodyError.invalidPage}
+        let file=root.appendingPathComponent("transfer-probe/"+run+"/"+String(probePackets)+".bin")
+        try FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
+        try durable(payload,to:file);probePackets += 1;probeBytes += payload.count
     }
     private func directory(_ pendant: String, _ stream: String) -> URL {
         root.appendingPathComponent(pendant, isDirectory:true).appendingPathComponent(stream, isDirectory:true)

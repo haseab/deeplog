@@ -22,6 +22,13 @@ import CollectorCore
     private(set) var gapRecoverySaveFailed=false
     @ObservationIgnored private var gapReplay=GapRecovery()
     @ObservationIgnored private var gapHistorySavedAt=Date.distantPast
+    @ObservationIgnored private var modeProbe:TransferModeProbe?=ProcessInfo.processInfo.arguments.contains("--pendant-dual-mode-probe") ? TransferModeProbe():nil
+    @ObservationIgnored private var probeRequestedMode=0
+    @ObservationIgnored private var probeRevision:UInt64=0
+    @ObservationIgnored private var probeSavedAt=Date.distantPast
+    @ObservationIgnored private var probeRun=UUID().uuidString
+    @ObservationIgnored private var probeStartupAttempts=0
+    @ObservationIgnored private var probeStartupAt=Date.distantPast
     var pendingUploads=0
     var pendingAudioSeconds:Double?=0
     private var control=CollectionControl()
@@ -128,6 +135,8 @@ import CollectorCore
         let folder=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("PendantCollector",isDirectory:true)
         do {store=try PageStore(root:folder)}catch{fatalError("Could not open the durable collection queue. Existing files were preserved.")}
         super.init()
+        if store.transferProbeRequested {modeProbe=TransferModeProbe()}
+        persistModeProbe(force:true)
         transferReceipts=store.initialTransferActivity;transferActivity=transferReceipts
         gapReplay=store.initialGapRecovery;gapReplay.resumeAfterLaunch(at:Date());persistGapRecovery(force:true)
         if let at=UserDefaults.standard.object(forKey:"collector.lastAudioReceived") as? Double {lastAudioReceived=Date(timeIntervalSince1970:at)}
@@ -240,7 +249,7 @@ import CollectorCore
             persistGapRecovery()
         }
         progress=CollectionProgress(oldest:storage.oldest,newest:storage.newest,free:storage.free,total:storage.total,savedThrough:through,missingPages:missing?.count)
-        health.observeRead(lastComplete:downloading ? progress.lastCompletePage:nil,savedThrough:through,at:Date())
+        health.observeRead(lastComplete:downloading && modeProbe?.running != true ? progress.lastCompletePage:nil,savedThrough:through,at:Date())
     }
     private func observeContact() {
         let now=Date()
@@ -385,7 +394,7 @@ import CollectorCore
             switch device.state {
             case .connected:
                 if tx != nil,health.stage == .ready {send(.status)}
-                else if health.stage == .idle || health.stage == .connecting {
+                else if health.stage == .idle || health.stage == .connecting || (tx==nil && health.stage == .ready) {
                     health.enter(.services,at:Date());device.discoverServices([Self.service])
                 }
             case .disconnected:status="Reconnecting…";health.enter(.connecting,at:Date());central.connect(device)
@@ -422,6 +431,7 @@ import CollectorCore
     }
     func centralManager(_ central:CBCentralManager,didDisconnectPeripheral device:CBPeripheral,error:Error?){guard central === self.central else{return};lostConnection(device)}
     private func resetTransport(){
+        if modeProbe?.startedAt != nil,modeProbe?.running==true {modeProbe?.interrupted(at:Date());persistModeProbe(force:true)}
         gapReplay.finish(outcome:"connection_interrupted",at:Date());persistGapRecovery(force:true)
         transportGeneration &+= 1
         tx=nil;writes.reset();counter=0;assembler=Wire.Reassembler();downloading=false
@@ -471,6 +481,10 @@ import CollectorCore
             if case .acknowledge=command {acknowledgements.failed(at:Date())}
             recoverConnection("A Bluetooth request was interrupted.");return
         }
+        if modeProbe?.running==true {
+            if case .download=command {modeProbe?.written(mode:probeRequestedMode==2 ? 2:0,at:Date());persistModeProbe(force:true)}
+            if case .downloadAndLive=command {modeProbe?.written(mode:1,at:Date());persistModeProbe(force:true)}
+        }
         if case .syncClock=command {send(.info)}
         if case .info=command {send(.status)}
         if case .acknowledge=command {
@@ -490,6 +504,22 @@ import CollectorCore
         guard peripheral === device,device.state == .connected,characteristic.uuid==Self.notifyID else{return}
         if error != nil {recoverConnection("Bluetooth data could not be read.");return}
         guard let data=characteristic.value,let payload=assembler.accept(data) else{return}
+        advanceModeProbe()
+        if modeProbe?.running==true,let live=Wire.liveAudio(payload) {
+            let generation=transportGeneration,run=probeRun
+            Task {
+                do {
+                    try await store.saveLiveProbePacket(payload,run:run)
+                    guard generation==transportGeneration else{return}
+                    modeProbe?.liveSaved(bytes:live.data.count);persistModeProbe()
+                    send(.acknowledgeLive(live.sequence))
+                }catch {
+                    modeProbe?.saveFailed();modeProbe?.interrupted(at:Date());persistModeProbe(force:true)
+                    probeRequestedMode=2;send(.download)
+                }
+            }
+            return
+        }
         if downloading,let receipt=Wire.storageReceipt(payload) {
             switch receipt {
             case .page(let index):persistPage(payload,index:index)
@@ -506,7 +536,7 @@ import CollectorCore
         case .firmware:break
         case .battery(let battery):observeBattery(battery)
         case .storage(let storage):
-            health.receivedStatus(at:Date())
+            health.receivedStatus(at:Date(),transportReady:tx != nil)
             if recoveryMessage=="Connection interrupted. Retrying automatically." {recoveryMessage=nil}
             let observation=storageObservations.begin(),generation=transportGeneration
             storageConfirmedGeneration=nil
@@ -562,6 +592,8 @@ import CollectorCore
                 let result=try await store.appendForCollection(payload,index:index,pendant:stream.pendant,stream:stream.id,minimumPages:bundleThreshold)
                 if generation==transportGeneration,self.stream?.id==stream.id {
                     gapReplay.received(page:index,inserted:result.inserted)
+                    modeProbe?.page(index:index,recordedMs:Wire.pageRecordedMs(payload),audio:(Wire.audioDuration(payload) ?? 0)>0,at:Date())
+                    persistModeProbe()
                 }
                 transferReceipts.record(inserted:result.inserted)
                 publishTransferActivity()
@@ -569,7 +601,7 @@ import CollectorCore
                 if !result.inserted {duplicatePageCount+=1}
                 handedOff=result.bundled
                 if result.bundled {uploadHandoffCount+=1}
-                if generation==transportGeneration,self.stream?.id==stream.id,downloading {
+                if generation==transportGeneration,self.stream?.id==stream.id,downloading,modeProbe?.running != true {
                     health.observeRead(lastComplete:progress.lastCompletePage,savedThrough:lastDurablePage,verifiedPage:index,at:Date())
                 }
                 if result.inserted,
@@ -594,6 +626,7 @@ import CollectorCore
                     }
                 }else{saveFailure="file_error_"+String((error as NSError).code)}
                 if generation==transportGeneration,self.stream?.id==stream.id {
+                    modeProbe?.saveFailed();persistModeProbe()
                     gapReplay.rejected(page:index,reason:"save_error")
                     gapReplay.finish(outcome:"save_failed",at:Date());persistGapRecovery(force:true)
                     control.storageFailure(at:Date());downloading=false;health.observeRead(lastComplete:nil,savedThrough:nil,at:Date());send(.recordOnly)
@@ -715,7 +748,7 @@ import CollectorCore
             guard generation==transportGeneration,storageObservations.isCurrent(observation),peripheral === device else{return}
             await updateProgress()
             guard generation==transportGeneration,storageObservations.isCurrent(observation),peripheral === device else{return}
-            if control.mayTransfer(at:Date()),gapReplay.mayBegin(at:Date()),!downloading,saving==0,storage.newest != nil {
+            if control.mayTransfer(at:Date()),(gapReplay.mayBegin(at:Date()) || modeProbe?.running==true),!downloading,saving==0,tx != nil,health.stage == .ready,storage.newest != nil {
                 if let goal=progress.lastCompletePage {gapReplay.begin(goal:goal,at:Date());persistGapRecovery(force:true)}
                 downloading=true;readCount=0;target=progress.lastCompletePage;status="Syncing recordings…";send(.download)
                 await updateProgress()
@@ -818,6 +851,38 @@ import CollectorCore
         }
         await sync()
     }
+    private func persistModeProbe(force:Bool=false) {
+        guard let probe=modeProbe,force || Date().timeIntervalSince(probeSavedAt)>=2 else{return}
+        probeSavedAt=Date();probeRevision &+= 1
+        let revision=probeRevision
+        BackgroundWork.perform{try? await self.store.saveTransferProbe(probe,revision:revision)}
+    }
+    private func advanceModeProbe() {
+        guard modeProbe?.running==true else{return}
+        guard let started=modeProbe?.startedAt else {
+            // A restored connection can be marked downloading before a mode
+            // write is acknowledged. Establish a fresh baseline explicitly.
+            if downloading,stream != nil,storageObservations.validated,!verifyingCounters,
+               peripheral?.state == .connected,tx != nil,health.stage == .ready,Date().timeIntervalSince(probeStartupAt)>=15 {
+                probeStartupAt=Date();probeStartupAttempts += 1
+                send(.recordOnly);send(.download)
+                if probeStartupAttempts>=3 {modeProbe?.interrupted(at:Date());persistModeProbe(force:true)}
+            }
+            return
+        }
+        let desired=modeProbe!.desired(at:Date())
+        if desired != probeRequestedMode,peripheral?.state == .connected,health.stage == .ready {
+            probeRequestedMode=desired;send(desired==1 ? .downloadAndLive:.download)
+        }
+        modeProbe?.completeIfReady(at:Date())
+        if modeProbe?.running==false {
+            // The restored batch command must have been written before completion.
+            persistModeProbe(force:true)
+        }else if Date().timeIntervalSince(started)>=180 {
+            // Failure to restore promptly is explicit, never called a completed test.
+            modeProbe?.interrupted(at:Date());probeRequestedMode=2;send(.download);persistModeProbe(force:true)
+        }
+    }
     private func persistGapRecovery(force:Bool=false) {
         let now=Date()
         guard gapReplay.revision != gapRecovery.revision,force || now.timeIntervalSince(gapHistorySavedAt)>=5 else{return}
@@ -829,6 +894,8 @@ import CollectorCore
         }
     }
     private func stopGapReplayIfNeeded() {
+        advanceModeProbe()
+        if modeProbe?.running==true {return}
         guard downloading,let reason=gapReplay.stopReason(at:Date(),savesDrained:saving==0) else{return}
         gapReplay.finish(outcome:reason,at:Date());persistGapRecovery(force:true)
         let through=completedReadThrough

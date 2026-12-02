@@ -2,6 +2,25 @@
 
 A native iPhone timeline, transcript reader and background Pendant collector. Requires iOS 17 or newer. AccessorySetupKit recovery requires iOS 18 or newer.
 
+An opt-in `--pendant-dual-mode-probe` launch argument runs one transport test:
+30 seconds of batch-only transfer, 60 seconds with batch and live flags enabled,
+then a 30-second batch restoration sample. Metadata is saved locally in
+`transfer-mode-probe.json`. Normal launches remain batch-only. During the probe,
+interleaved live page IDs do not drive the sequential batch-read watchdog; GATT,
+status and connection checks remain active. Missed restoration or a connection
+interruption produces an incomplete result, not a successful comparison.
+Separate live packets, if supplied, are durably retained in a private bounded
+capture before live-flow ACKs; they do not authorize flash deletion and are not
+counted as archived/transcribed audio. Probe receipts, mode-write timestamps and
+recording timestamps establish observations only, not universal firmware support
+or a throughput benchmark. Test audio is excluded from metadata reports.
+A private `transfer-probe-request.json` containing `kind: "batch-live"` and an
+`expiresAtMs` within five minutes can request the same test once on launch. The
+request must be consumed successfully before activation. Incoming status alone
+does not mark a restored connection ready before its write characteristic is
+available; the probe establishes an acknowledged batch baseline with bounded
+startup attempts.
+
 Gap recovery records bounded, content-free replay evidence in `gap-recovery.json`:
 the missing range, first/highest verified receipts, duplicates, and firmware,
 parser and save errors. Diagnostics export includes the latest eight attempts
