@@ -49,8 +49,8 @@ function Digits({ label, seconds, onStep, duration = false, ticking = false }: {
   </div>;
 }
 const secondsOf = (value:string) => { const [h=0,m=0,s=0]=(value.split("T")[1]||"").split(":").map(Number);return h*3600+m*60+s; };
-export function MobileTimeControls({ start, end, running, duration, onStart, onEnd, onDuration, onShift, startExtra, endExtra }: {
-  startExtra?:React.ReactNode;endExtra?:React.ReactNode;
+export function MobileTimeControls({ start, end, running, duration, onStart, onEnd, onDuration, onShift, startExtra, endExtra, beforeStart }: {
+  startExtra?:React.ReactNode;endExtra?:React.ReactNode;beforeStart?:React.ReactNode;
   start:string;end:string;running:boolean;duration:number;onStart:(value:string)=>void;onEnd:(value:string)=>void;onDuration:(seconds:number)=>void;onShift:(seconds:number)=>void;
 }) {
   const live = React.useRef({ start, end, duration });
@@ -68,6 +68,7 @@ export function MobileTimeControls({ start, end, running, duration, onStart, onE
   };
   return <section className="flex min-h-full flex-1 flex-col justify-evenly gap-6 py-6" aria-label="Time controls" data-vaul-no-drag="">
     {[{label:"Start",value:start,set:onStart,extra:startExtra},{label:"End",value:end,set:onEnd,extra:endExtra}].map(({label,value,set,extra})=><div key={label} className="min-w-0 space-y-2" data-time-row={label.toLowerCase()}>
+      {label === "Start" && beforeStart && <div className="pb-3">{beforeStart}</div>}
       <div className="flex items-center justify-between gap-2"><p className="text-sm font-medium">{label}</p>
         {label === "End" && running && <span className="ml-auto text-xs text-emerald-600 dark:text-emerald-400">Running</span>}
         <input aria-label={`${label} date`} type="date" value={value.split("T")[0]} onChange={event=>{if(event.target.value)set(`${event.target.value}T${value.split("T")[1]||"00:00:00"}`);}} className="h-9 min-w-0 w-36 max-w-[50%] rounded-xl border bg-muted/30 px-2 text-center text-sm"/>

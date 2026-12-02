@@ -33,6 +33,7 @@ import type { TimeEntry, Project, Tag } from "@/types";
 type Field = "entry" | "description" | "time" | "duration" | "project" | "tags";
 type Props = {
   entry: TimeEntry;
+  previousEntries?: TimeEntry[];
   projects: Project[];
   tags: Tag[];
   timeZone: string;
@@ -91,6 +92,7 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
   function MobileEntryCard(
     {
       entry,
+      previousEntries = [],
       projects,
       tags,
       timeZone,
@@ -286,9 +288,25 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
         updateRange(localValue(new Date(Date.parse(a)+seconds*1000).toISOString(),zone.current),localValue(new Date(Date.parse(b)+seconds*1000).toISOString(),zone.current));
       } catch (cause) { setError(cause instanceof Error ? cause.message : "Choose valid times."); }
     };
+    const previousContext = previousEntries.length ? <aside aria-label="Previous entries" className="rounded-xl border border-border/60 bg-muted/20 px-3 py-2.5">
+      <p className="mb-2 text-[11px] font-medium text-muted-foreground">Previous entries · start → end</p>
+      <div className="space-y-2.5">{previousEntries.slice(0, 2).map(previous => {
+        const startDay = formatDateInTimeZone(previous.start, zone.current);
+        const endDay = previous.stop ? formatDateInTimeZone(previous.stop, zone.current) : startDay;
+        const showDate = startDay !== start.split("T")[0] || startDay !== endDay;
+        const date = (instant: string) => new Intl.DateTimeFormat("en", { timeZone: zone.current, month: "short", day: "numeric" }).format(new Date(instant));
+        return <div key={previous.id} className="min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+            <span className="flex min-w-0 flex-1 items-center gap-1.5 text-xs"><span aria-hidden="true" className="size-2 shrink-0 rounded-full" style={{backgroundColor:previous.project_color || "#6b7280"}}/><span className="truncate">{descriptionLocked ? "Locked description" : previous.description || previous.project_name || "No description"}</span></span>
+            <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs tabular-nums"><time dateTime={previous.start}>{localValue(previous.start, zone.current).slice(11)}</time><span className="text-muted-foreground" aria-label="to">→</span>{previous.stop ? <time dateTime={previous.stop}>{localValue(previous.stop, zone.current).slice(11)}</time> : <span className="text-emerald-500">Running</span>}</span>
+          </div>
+          {showDate && <p className="mt-1 pl-3.5 text-[10px] text-muted-foreground">{date(previous.start)}{startDay !== endDay && previous.stop ? ` → ${date(previous.stop)}` : ""}</p>}
+        </div>;
+      })}</div>
+    </aside> : undefined;
     const detailFields = <>
               {["entry", "time", "duration", "description"].includes(displayedField) && <>
-                <MobileTimeControls start={start} end={stop || localValue(new Date(now).toISOString(),zone.current)} running={running && !stop} duration={displayedDuration} onStart={value=>updateRange(value,stop)} onEnd={value=>updateRange(start,value)} onDuration={adjustDuration} onShift={shiftRange} startExtra={offsetField("Start",start,startChoice,setStartChoice)} endExtra={offsetField("End",stop,stopChoice,setStopChoice)}/>
+                <MobileTimeControls beforeStart={previousContext} start={start} end={stop || localValue(new Date(now).toISOString(),zone.current)} running={running && !stop} duration={displayedDuration} onStart={value=>updateRange(value,stop)} onEnd={value=>updateRange(start,value)} onDuration={adjustDuration} onShift={shiftRange} startExtra={offsetField("Start",start,startChoice,setStartChoice)} endExtra={offsetField("End",stop,stopChoice,setStopChoice)}/>
               </>}
               {displayedField === "project" && <MobileProjectChoices projects={projects} value={project} onChange={name => { if (name !== (entry.project_name || "No Project")) onProject(name); setField(null); }} />}
               {displayedField === "tags" && <details open={displayedField === "tags" ? true : undefined} className="rounded-xl border p-3"><summary className="min-h-11 cursor-pointer text-sm font-medium">Tags · {tagNames.length} selected</summary><MobileTagChoices names={[...tags.map(t => t.name), ...(entry.tags || [])]} value={tagNames} onChange={setTagNames} /></details>}
