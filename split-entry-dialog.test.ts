@@ -42,3 +42,16 @@ it("confirms once per opening even if Enter repeats before the dialog unmounts",
     vi.unstubAllGlobals();
   }
 });
+
+it("offers beginning and end offsets without starting a timer", async () => {
+ vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+ const host=document.createElement("div");document.body.append(host);const root=createRoot(host);const confirm=vi.fn();
+ try {
+  await React.act(async()=>root.render(React.createElement(SplitEntryDialog,{open:true,onOpenChange:vi.fn(),onConfirm:confirm,entryDuration:10})));
+  const end=Array.from(document.querySelectorAll("button")).find(button=>button.textContent==="From end")!;
+  await React.act(async()=>end.click());
+  expect(end.getAttribute("aria-pressed")).toBe("true");
+  await React.act(async()=>document.querySelector("input")!.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true})));
+  expect(confirm).toHaveBeenCalledExactlyOnceWith(5,false);
+ } finally {await React.act(async()=>root.unmount());host.remove();vi.unstubAllGlobals();}
+});

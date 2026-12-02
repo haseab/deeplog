@@ -1596,6 +1596,7 @@ const MemoizedTableRow = React.memo(
               onDescription={onDescriptionSave(entry.id)}
               onTime={onTimeChange(entry.id)} onDuration={onDurationChange(entry.id)}
               onProject={onProjectChange(entry.id)} onTags={onTagsChange(entry.id)}
+              onSplit={() => onSplit(entry)} onCombine={() => onCombine(entry)}
               onStart={minutesAgo => onStartEntry(entry, minutesAgo)} onStop={() => onStopTimer(entry)}
               onEditing={(field, open, instance) => {
                 if (field === "time") setIsTimeEditorOpen(entry.id, open, instance);
@@ -5115,15 +5116,16 @@ export function TimeTrackerTable({
   const handleCombine = React.useCallback(
     (entry: TimeEntry) => {
       if (searchMode) return;
-      const pair = getCombineEntryPair(timeEntries, entry.id);
+      const downward = getCombineEntryPair(timeEntries, entry.id);
+      const pair = downward ?? getCombineEntryPair(timeEntries, entry.id, true);
       if (pair && Object.values(pair).some(candidate => bulkStoreRef.current?.isLocked(candidate.id))) { toast.info("Finish or undo pending bulk edits before combining."); return; }
       if (!pair) {
-        toast.error("No older row below to combine into");
+        toast.error("No adjacent entry to combine with");
         return;
       }
 
       setEntryToCombine(entry);
-      setIsReverseCombineSingle(false);
+      setIsReverseCombineSingle(!downward);
       combineDialogOpenRef.current = true;
       setCombineDialogOpen(true);
     },
@@ -5797,7 +5799,7 @@ export function TimeTrackerTable({
         entry.tags || [],
         undefined,
         minutesAgo === undefined,
-        minutesAgo === undefined ? undefined : new Date(Date.now() - ([0, 1, 5].includes(minutesAgo) ? minutesAgo : 0) * 60000).toISOString()
+        minutesAgo === undefined ? undefined : new Date(Date.now() - (Number.isFinite(minutesAgo) && minutesAgo >= 0 && minutesAgo <= 10080 ? minutesAgo : 0) * 60000).toISOString()
       );
     },
     [startNewTimeEntry, encryption, getCurrentEntries]
@@ -9258,6 +9260,7 @@ export function TimeTrackerTable({
             setSplitDialogOpen(open);
           }}
           onConfirm={handleConfirmSplit}
+          entryDuration={entryToSplit ? (Date.parse(entryToSplit.stop || new Date().toISOString()) - Date.parse(entryToSplit.start)) / 60000 : undefined}
           entryDescription={entryToSplit?.description}
           entryProjectName={entryToSplit?.project_name}
           entryProjectColor={entryToSplit?.project_color}
@@ -9273,6 +9276,9 @@ export function TimeTrackerTable({
           previousEntry={combinePreview?.older ?? null}
           onConfirm={handleConfirmCombine}
           reverse={isReverseCombineSingle}
+          onDirectionChange={reverse => { if (entryToCombine) { if (reverse) handleCombineReverse(entryToCombine); else handleCombine(entryToCombine); } }}
+          canCombineUp={!!entryToCombine && !!getCombineEntryPair(decryptedEntries, entryToCombine.id, true)}
+          canCombineDown={!!entryToCombine && !!getCombineEntryPair(decryptedEntries, entryToCombine.id)}
         />
         <PinDialog
           open={pinDialogOpen}

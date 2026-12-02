@@ -22,6 +22,9 @@ interface CombineEntryDialogProps {
   previousEntry: TimeEntry | null;
   onConfirm: () => void;
   reverse?: boolean;
+  onDirectionChange?: (reverse: boolean) => void;
+  canCombineUp?: boolean;
+  canCombineDown?: boolean;
 }
 
 export function CombineEntryDialog({
@@ -31,6 +34,9 @@ export function CombineEntryDialog({
   previousEntry,
   onConfirm,
   reverse = false,
+  onDirectionChange,
+  canCombineUp = true,
+  canCombineDown = true,
 }: CombineEntryDialogProps) {
   const combineButtonRef = React.useRef<HTMLButtonElement>(null);
   const cancelButtonRef = React.useRef<HTMLButtonElement>(null);
@@ -81,7 +87,7 @@ export function CombineEntryDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[440px] overflow-hidden" onKeyDown={handleKeyDown}>
+      <DialogContent className="sm:max-w-[440px] max-h-[85dvh] overflow-y-auto" onKeyDown={handleKeyDown}>
         <DialogHeader>
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-full bg-orange-100 dark:bg-orange-900/20">
@@ -96,6 +102,10 @@ export function CombineEntryDialog({
           </DialogDescription>
         </DialogHeader>
 
+        {onDirectionChange && <div role="group" aria-label="Combine direction" className="flex gap-2">
+          <Button type="button" className="h-11 flex-1" variant={reverse ? "default" : "outline"} aria-pressed={reverse} disabled={!canCombineUp} onClick={() => onDirectionChange(true)}>Above</Button>
+          <Button type="button" className="h-11 flex-1" variant={!reverse ? "default" : "outline"} aria-pressed={!reverse} disabled={!canCombineDown} onClick={() => onDirectionChange(false)}>Below</Button>
+        </div>}
         <div className="flex items-start gap-2 min-w-0">
           {/* Step 1: Entry to be extended */}
           <div className="flex-1 min-w-0 space-y-1">
