@@ -1,7 +1,7 @@
 "use client";
 import * as React from "react";
 import { deepLogFrontendHost } from "@/lib/frontend-runtime";
-import { MobileEntryDescription, MobileEntryToolbar } from "./mobile-entry-fields";
+import { MobileEntryDescription, MobileEntryToolbar, MobileEntryPanelButton } from "./mobile-entry-fields";
 import { MobileEntrySwipe } from "./mobile-entry-swipe";
 import { MobileDrawerContent } from "@/components/ui/mobile-drawer";
 import { useMobileDrawerViewport } from "@/hooks/use-mobile-drawer-viewport";
@@ -294,7 +294,7 @@ export function MobileTimeTracker({
               placeholder="What are you working on?"
             />
             <MobileEntryToolbar project={projects.find(project => project.id === projectId)} tagCount={tagIds.length} projectOpen={picker === "project"} tagsOpen={picker === "tags"} onProject={() => setPicker(picker === "project" ? null : "project")} onTags={() => setPicker(picker === "tags" ? null : "tags")}>
-              <Button type="button" variant="ghost" size="sm" aria-label={manual ? "Timer" : "Past time"} aria-pressed={manual} onClick={() => setManual(!manual)} className="ml-auto px-2 text-xs">{manual ? "Timer" : "Past time"}</Button>
+              <MobileEntryPanelButton active={manual && !picker} aria-label={manual ? "Timer" : "Past time"} onClick={() => setManual(!manual)}>{manual ? "Timer" : "Past time"}</MobileEntryPanelButton>
             </MobileEntryToolbar>
             <div data-mobile-timer-choices className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
               {picker === "project" ? <MobileProjectChoices projects={projects} value={projects.find(p => p.id === projectId)?.name || "No Project"} onChange={name => { setProjectId(projects.find(p => p.name === name)?.id ?? null); setPicker(null); descriptionRef.current?.focus({ preventScroll: true }); }} />

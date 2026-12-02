@@ -411,3 +411,14 @@ it("starts once by swiping the actual entry button without opening the editor", 
  expect(document.querySelector('[role="dialog"]')).not.toBeNull();
  await click("Cancel");
 });
+
+it("marks only the currently open toolbar panel as selected",async()=>{
+ await React.act(async()=>root.render(<MobileEntryCard {...props()}/>));
+ await click("Edit entry");
+ const active=()=>["Choose project","Choose tags","Entry options"].filter(label=>document.querySelector(`[aria-label="${label}"]`)?.getAttribute("aria-pressed")==="true");
+ expect(active()).toEqual([]);
+ await click("Entry options");expect(active()).toEqual(["Entry options"]);
+ await click("Choose project");expect(active()).toEqual(["Choose project"]);
+ await click("Choose tags");expect(active()).toEqual(["Choose tags"]);
+ await click("Choose tags");expect(active()).toEqual([]);
+});

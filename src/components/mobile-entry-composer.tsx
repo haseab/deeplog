@@ -3,7 +3,7 @@ import * as React from "react";
 import { SlidersHorizontal } from "lucide-react";
 import { Button } from "./ui/button";
 import { MobileProjectChoices, MobileTagChoices } from "./mobile-entry-pickers";
-import { MobileEntryDescription, MobileEntryToolbar } from "./mobile-entry-fields";
+import { MobileEntryDescription, MobileEntryToolbar, MobileEntryPanelButton } from "./mobile-entry-fields";
 import { mobileTimerSuggestions } from "@/lib/mobile-timer-suggestions";
 import { descriptionCompletion } from "@/lib/description-sections";
 import { useRecentTimerRevision } from "@/hooks/use-recent-timer-revision";
@@ -84,7 +84,7 @@ export function MobileEntryComposer({ inputRef, description, onDescription, proj
       }}
       />
     <MobileEntryToolbar project={selectedProject} tagCount={tagNames.length} projectOpen={pane === "project"} tagsOpen={pane === "tags"} onProject={() => toggle("project")} onTags={() => toggle("tags")}>
-      <Button type="button" variant="ghost" size="sm" aria-label="Entry options" aria-expanded={pane === "details"} onPointerDown={event => event.preventDefault()} onClick={() => toggle("details")} className="ml-auto gap-1 px-2"><SlidersHorizontal className="size-3.5"/>Details</Button>
+      <MobileEntryPanelButton active={pane === "details"} aria-label="Entry options" aria-expanded={pane === "details"} onClick={() => toggle("details")}><SlidersHorizontal className="size-3.5"/>Details</MobileEntryPanelButton>
     </MobileEntryToolbar>
     <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain" data-mobile-entry-choices>
       {pane === "project" ? <MobileProjectChoices projects={projects} value={project} onChange={name => { onProject(name); setPane("suggestions"); focus(); }}/>
