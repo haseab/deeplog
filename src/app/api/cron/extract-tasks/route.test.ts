@@ -8,7 +8,7 @@ import { GET, POST } from './route';
 import { ingest } from '@/lib/task-extraction/pipeline';
 import { Ledger, ledgerDirectory } from '@/lib/task-extraction/ledger';
 
-const envNames = ['CRON_SECRET', 'TASK_EXTRACTION_DATA_DIR', 'LIMITLESS_API_KEY', 'OPENAI_API_KEY', 'TODOIST_API_KEY', 'VERCEL', 'RAILWAY_ENVIRONMENT_ID', 'RAILWAY_VOLUME_MOUNT_PATH', 'SUPABASE_URL', 'SUPABASE_SECRET_KEY', 'APP_OWNER_ID', 'TASK_EXTRACTION_DELIVERY_PAUSED'];
+const envNames = ['TASK_EXTRACTION_WORKER_ENABLED', 'CRON_SECRET', 'TASK_EXTRACTION_DATA_DIR', 'LIMITLESS_API_KEY', 'OPENAI_API_KEY', 'TODOIST_API_KEY', 'VERCEL', 'RAILWAY_ENVIRONMENT_ID', 'RAILWAY_VOLUME_MOUNT_PATH', 'SUPABASE_URL', 'SUPABASE_SECRET_KEY', 'APP_OWNER_ID', 'TASK_EXTRACTION_DELIVERY_PAUSED'];
 async function fixture(action: (directory: string) => Promise<void>) {
   const directory = await mkdtemp(join(tmpdir(), 'deeplog-route-'));
   const saved = Object.fromEntries(envNames.map(name => [name, process.env[name]]));
@@ -106,10 +106,10 @@ test('discovery, draft review, legacy linking and subsequent delivery survive se
   assert.equal((await final.json()).status, 'completed');
 }));
 
-test('route reports uncertain deliveries as failure and lock contention as 409', () => fixture(async directory => {
+test('route reports uncertain deliveries and rejects concurrent writes while status stays readable', () => fixture(async directory => {
   const ledger = new Ledger(directory);
   await ledger.withLock(async () => {
-    assert.equal((await GET(request())).status, 409);
+    assert.equal((await GET(request())).status, 200);
     assert.equal((await POST(request({}))).status, 409);
   });
   mockProviders(async (url, init) => {
@@ -195,4 +195,17 @@ test('archive discovery failure is visible and never falls back to the legacy so
   assert.equal(report.success, false);
   assert.match(report.discoveryError, /Archive discovery is unavailable/);
   assert.deepEqual([...hosts], ['archive.example.com']);
+}));
+
+
+test('worker-managed scheduler and status remain readable during an active recording', () => fixture(async directory => {
+  process.env.TASK_EXTRACTION_WORKER_ENABLED = 'true';
+  const ledger = new Ledger(directory);
+  await ingest(ledger, { id: 'busy', startTime: '2026-01-01', contents: [{ type: 'blockquote', content: 'I will send the proposal.' }] });
+  await ledger.withLock(async () => {
+    const scheduled = await POST(request({}));
+    assert.equal(scheduled.status, 202); assert.equal((await scheduled.json()).workerManaged, true);
+    const status = await GET(request()); assert.equal(status.status, 200);
+    assert.equal((await status.json()).counts.pending, 1);
+  });
 }));

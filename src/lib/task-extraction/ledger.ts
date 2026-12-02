@@ -104,6 +104,8 @@ export function validateRecord(record: Recording, expectedId = record.id) {
     !["pending", "completed", "failed", "needs_review", "awaiting_transcript", "skipped"].includes(record.status) ||
     (record.status === "skipped" && (!record.skip || typeof record.skip.at !== "string" || !Number.isFinite(Date.parse(record.skip.at)) ||
       typeof record.skip.reason !== "string" || !record.skip.reason.trim() || typeof record.skip.backup !== "string" || !record.skip.backup)) ||
+    (record.retry !== undefined && (!Number.isSafeInteger(record.retry.attempts) || record.retry.attempts < 1 ||
+      typeof record.retry.notBefore !== "string" || !Number.isFinite(Date.parse(record.retry.notBefore)))) ||
     !Array.isArray(record.versions) || !Array.isArray(record.tasks) || !Array.isArray(record.events) ||
     !record.versions.some(version => version.hash === record.currentVersion) ||
     record.versions.some(version => typeof version.hash !== "string" || typeof version.sourceHash !== "string" ||
@@ -151,6 +153,7 @@ export interface Recording {
   id: string;
   currentVersion: string;
   status: "pending" | "completed" | "failed" | "needs_review" | "awaiting_transcript" | "skipped";
+  retry?: { attempts: number; notBefore: string };
   skip?: { at: string; reason: string; backup: string };
   versions: Version[];
   tasks: Candidate[];

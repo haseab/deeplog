@@ -59,6 +59,7 @@ export async function ingest(ledger: Ledger, transcript: Transcript) {
     if (task.status === "pending") task.status = "superseded";
   }
   record.currentVersion = versionHash;
+  delete record.retry;
   record.status = record.tasks.some(task => task.status === "sending" || task.status === "needs_review")
     ? "needs_review" : chunks.length ? "pending" : "awaiting_transcript";
   event(record, "discovered_version", versionHash);
@@ -260,6 +261,7 @@ export async function reprocessRecording(ledger: Ledger, id: string) {
     discoveredAt: new Date().toISOString(), chunks: splitTranscript(previous.transcript) });
   for (const task of record.tasks) if (task.status === "pending") task.status = "superseded";
   record.currentVersion = versionHash;
+  delete record.retry;
   record.status = "pending";
   delete record.skip;
   refreshStatus(record);
@@ -292,6 +294,7 @@ export async function resolveDelivery(ledger: Ledger, input: { recordingId: stri
   if (input.todoistId) { task.todoistId = input.todoistId; task.status = "delivered"; }
   else { task.status = task.version === record.currentVersion ? "pending" : "superseded"; }
   delete task.error;
+  delete record.retry;
   refreshStatus(record);
   event(record, "manual_delivery_resolution", JSON.stringify(input));
   await ledger.saveRecord(record);
