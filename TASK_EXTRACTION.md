@@ -24,8 +24,9 @@ coverage and unresolved work. Both require `Authorization: Bearer <CRON_SECRET>`
 4. The scheduler defaults to `https://deeplog.app/api/cron/extract-tasks`, which
    is served by Railway. Set `DEEPLOG_CRON_SECRET` to the same secret. If extraction
    moves to another Railway service, override `DEEPLOG_EXTRACTION_URL` with its
-   full HTTPS endpoint URL. The hourly worker still triggers extraction every
-   three hours (UTC).
+   full HTTPS endpoint URL. The worker has a dedicated extraction trigger every five minutes. Other
+   integrations retain their hourly trigger. Deploy `wrangler.cron.toml` with the
+   route release to activate this cadence.
 5. Enable volume backups and verify GET reports state after a redeployment.
    A volume is persistent storage, not a backup. Never remove the ledger as a
    way of retrying work.
@@ -130,12 +131,14 @@ without available speech are counted separately, and failures remain visible.
 ## Normal catch-up
 
 Send `{}` to POST. Each request acknowledges at most eight archive batches of
-20 recordings and processes at most ten saved recordings, with a 210-second
-work budget plus time for an in-flight provider call. Acknowledgements resume
+20 recordings and processes at most ten saved recordings. Discovery starts no
+new batch after 15 seconds; analysis starts no new work after 65 seconds. All
+upstream calls share a 90-second invocation deadline so state can be saved and
+the lock released before the public proxy closes the connection around 125 seconds. Acknowledgements resume
 across requests. Extraction retries use the saved transcripts without downloading
 them again. Large backlogs need repeated invocations; HTTP success does not mean
-the entire backlog is done. The scheduler's existing three-hour cadence is not a
-throughput guarantee for continuous recording and must be assessed during rollout.
+the entire backlog is done. The dedicated five-minute trigger drains bounded
+batches while leaving other scheduled integrations at their existing cadence.
 
 The legacy Limitless reader remains available for legacy host previews. Automatic
 extraction exclusively reads the archive and never falls back to that upstream.
