@@ -2,13 +2,15 @@ import { BacklogConflictError, skipBacklog } from "@/lib/task-extraction/backlog
 import { hasUnfinishedAnalysis } from "@/lib/task-extraction/quality";
 import { NextRequest } from "next/server";
 import { Ledger, LedgerBusyError, ledgerDirectory, type Recording } from "@/lib/task-extraction/ledger";
-import { discover, processRecording, reprocessRecording, resolveDelivery, status } from "@/lib/task-extraction/pipeline";
+import { processRecording, reprocessRecording, resolveDelivery, status } from "@/lib/task-extraction/pipeline";
 import { createProviders } from "@/lib/task-extraction/providers";
+import { archiveDiscoveryStatus, discoverArchive, extractionArchive } from "@/lib/task-extraction/archive";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
-const json = (body: unknown, code = 200) => Response.json(body, { status: code, headers: { "Cache-Control": "no-store", "X-Extraction-Discovery": "incremental-v2" } });
+const json = (body: unknown, code = 200) => Response.json(body, { status: code, headers: { "Cache-Control": "no-store", "X-Extraction-Discovery": "archive-receipts-v1" } });
 const authorized = (request: NextRequest) => Boolean(process.env.CRON_SECRET && request.headers.get("authorization") === `Bearer ${process.env.CRON_SECRET}`);
+const deliveryPaused = () => process.env.TASK_EXTRACTION_DELIVERY_PAUSED === "true";
 const failure = (error: unknown) => json({ success: false, error: error instanceof Error ? error.message : String(error) }, (error instanceof LedgerBusyError || error instanceof BacklogConflictError) ? 409 : 500);
 
 export async function GET(request: NextRequest) {
@@ -21,7 +23,7 @@ export async function GET(request: NextRequest) {
         const record = await ledger.record(id);
         return record ? json(record) : json({ error: "Recording not found" }, 404);
       }
-      return json(await status(ledger));
+      return json({ ...(await status(ledger)), source: "archive", deliveryPaused: deliveryPaused(), archiveDiscovery: await archiveDiscoveryStatus(ledger) });
     });
   } catch (error) { return failure(error); }
 }
@@ -48,7 +50,7 @@ export async function POST(request: NextRequest) {
       if (body[key] !== undefined && (typeof body[key] !== "string" || !Number.isFinite(Date.parse(body[key])))) return json({ error: `${key} must be a valid ISO timestamp` }, 400);
     }
     if (body.startDate && Date.parse(body.startDate) >= Date.parse(body.endDate || new Date().toISOString())) return json({ error: "startDate must precede endDate" }, 400);
-    const keys = { limitless: process.env.LIMITLESS_API_KEY || "", openai: process.env.OPENAI_API_KEY || "", todoist: process.env.TODOIST_API_KEY || "" };
+    const keys = { limitless: "", openai: process.env.OPENAI_API_KEY || "", todoist: process.env.TODOIST_API_KEY || "" };
     const providers = createProviders(keys);
     if (body.testTranscript !== undefined) {
       if (typeof body.testTranscript !== "string" || !body.testTranscript.trim() || body.testTranscript.length > 20_000) return json({ error: "testTranscript must contain 1–20,000 characters" }, 400);
@@ -74,10 +76,12 @@ export async function POST(request: NextRequest) {
         await resolveDelivery(ledger, input);
         return json({ success: true, ...(await status(ledger)) });
       }
-      if (!keys.limitless || (!body.discoveryOnly && !keys.openai) || (!body.discoveryOnly && !body.draftOnly && !keys.todoist)) return json({ error: "Missing required API keys" }, 400);
+      const draftOnly = body.draftOnly === true || deliveryPaused();
+      if ((!body.discoveryOnly && !keys.openai) || (!body.discoveryOnly && !draftOnly && !keys.todoist)) return json({ error: "Missing required API keys" }, 400);
+      const archive = extractionArchive();
       const deadline = Date.now() + 210_000;
       let discoveryError: string | undefined;
-      try { await discover(ledger, providers, { startDate: body.startDate, endDate: body.endDate, deadline }); }
+      try { await discoverArchive(ledger, archive.client, archive.owner, { startDate: body.startDate, endDate: body.endDate, deadline }); }
       catch (error) { discoveryError = String(error); }
       // Known pending/failed recordings remain eligible regardless of age or scan range.
       if (!body.discoveryOnly) {
@@ -89,12 +93,12 @@ export async function POST(request: NextRequest) {
           .sort((a, b) => (a.events.at(-1)?.at ?? "").localeCompare(b.events.at(-1)?.at ?? ""));
         for (const record of records.slice(0, 10)) {
           if (Date.now() >= deadline) break;
-          await processRecording(ledger, record, providers, { deadline, draftOnly: body.draftOnly === true });
+          await processRecording(ledger, record, providers, { deadline, draftOnly });
         }
       }
       const report = await status(ledger);
       const success = !discoveryError && report.counts.failed === 0 && report.counts.needs_review === 0;
-      return json({ success, discoveryError, ...report }, success ? 200 : 503);
+      return json({ success, discoveryError, ...report, source: "archive", deliveryPaused: deliveryPaused(), archiveDiscovery: await archiveDiscoveryStatus(ledger) }, success ? 200 : 503);
     });
   } catch (error) { return failure(error); }
 }
