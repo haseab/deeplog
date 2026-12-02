@@ -1,6 +1,6 @@
 # Recording task extraction
 
-`POST /api/cron/extract-tasks` inventories Limitless recordings and creates tasks
+`POST /api/cron/extract-tasks` inventories recordings in the DeepLog archive and creates tasks
 in the Todoist project named `task-extraction`. `GET` on the same endpoint reports
 coverage and unresolved work. Both require `Authorization: Bearer <CRON_SECRET>`.
 
@@ -16,8 +16,10 @@ coverage and unresolved work. Both require `Authorization: Bearer <CRON_SECRET>`
    `/app/data/task-extraction`. An optional absolute `TASK_EXTRACTION_DATA_DIR` overrides
    the default but must remain inside the attached volume. Production refuses
    to fall back to the app's ordinary filesystem when no volume/path is configured.
-3. Set `CRON_SECRET`, `LIMITLESS_API_KEY`, `OPENAI_API_KEY`, and `TODOIST_API_KEY` in
-   the service's environment. Create exactly one Todoist project named
+3. Apply `202612020001_limitless_task_extraction.sql` through the database migration
+   runner before deploying the route. Set `CRON_SECRET`, `SUPABASE_URL`,
+   `SUPABASE_SECRET_KEY`, `APP_OWNER_ID`, `OPENAI_API_KEY`, and `TODOIST_API_KEY` in
+   the service's environment. Automatic extraction does not use `LIMITLESS_API_KEY`. Create exactly one Todoist project named
    `task-extraction`. Keep credentials out of source control.
 4. The scheduler defaults to `https://deeplog.app/api/cron/extract-tasks`, which
    is served by Railway. Set `DEEPLOG_CRON_SECRET` to the same secret. If extraction
@@ -41,8 +43,36 @@ The local development server remains `http://localhost:3020` (`npm run dev`).
 
 `data/processed-tasks.json` is now legacy reference only. It is neither read nor
 updated. Its timestamp is not evidence that individual recordings succeeded.
-The new ledger initially scans the last seven days once. It does not automatically
+A fresh installation begins with a seven-day lower bound. It does not automatically
 process the entire historical archive.
+
+When switching from the legacy source, keep the entire existing filesystem ledger.
+The first archive run saves a permanent lower bound in `archive-discovery.json`:
+the latest completed legacy rolling scan's end, or seven days before the first
+archive run when there is no legacy coverage. It does not import the entire
+historical archive. Existing completed, skipped, pending and uncertain recordings
+keep their original transcript versions and delivery history.
+
+Archive discovery uses a server-only receipt table in Supabase,
+`limitless_private.task_extraction_receipts`. It finds unacknowledged recordings
+at or after that lower bound, reads every transcript segment in order, saves each
+new recording durably in the filesystem ledger, then acknowledges the batch.
+An interrupted acknowledgement is safe to retry against the saved ledger.
+An empty scan does not advance a recording-time watermark, so delayed uploads
+and transcriptions remain eligible. Empty speech, provisional transcripts and
+transcripts flagged for review wait in the archive without being acknowledged.
+
+GET reports `source: "archive"` and `archiveDiscovery` with the fixed lower bound,
+last check time, remaining source count and waiting source count. These are source
+discovery counts, separate from extraction/delivery counts in the ledger.
+
+For an initial rollout, set `TASK_EXTRACTION_DELIVERY_PAUSED=true` on the server
+before deploying the route. This forces scheduled and operator runs into draft
+mode while discovery and AI analysis continue; GET/POST report `deliveryPaused`.
+A request body cannot override the server pause. Unset it after reviewing drafts
+and reconciling uncertain deliveries. Review the drafts and reconcile existing Todoist tasks
+before normal delivery. The request modes below apply only to one request; they do not pause another
+scheduler invocation. Use the server setting for a pause across requests.
 
 Existing Todoist tasks from the old extractor have no reliable source mapping.
 They cannot be safely deduplicated automatically. Before enabling the regular
@@ -99,30 +129,16 @@ without available speech are counted separately, and failures remain visible.
 
 ## Normal catch-up
 
-Send `{}` to POST. Discovery and processing have independent checkpoints. The first
-scan bootstraps the last seven days once. Subsequent rolling scans start exactly
-at the last completed rolling scan's end, fetch only uncovered time ranges, and
-resume an unfinished page after failure or restart. There is no seven-day rolling
-rescan or preceding-day overlap. During an outage, the entire missing interval
-remains uncovered and is fetched on recovery.
+Send `{}` to POST. Each request acknowledges at most eight archive batches of
+20 recordings and processes at most ten saved recordings, with a 210-second
+work budget plus time for an in-flight provider call. Acknowledgements resume
+across requests. Extraction retries use the saved transcripts without downloading
+them again. Large backlogs need repeated invocations; HTTP success does not mean
+the entire backlog is done. The scheduler's existing three-hour cadence is not a
+throughput guarantee for continuous recording and must be assessed during rollout.
 
-Discovery treats transcripts as append-only. Source IDs are durably deduplicated,
-including an ID repeated at an inclusive time boundary. Existing saved transcripts
-are not overwritten by ordinary discovery. Explicit historical backfills and
-manual reprocessing remain separate operator actions. Each page's new transcripts
-are saved before its pagination cursor advances. Invalid pages and repeated
-cursors leave coverage incomplete. Extraction failures retry from saved local
-transcripts, independently of discovery coverage and without source downloads.
-
-Content requests use 20-record pages. Live comparison found that 50/100-record
-pages can return metadata with empty content arrays despite speech being available
-for the same recordings on smaller pages.
-
-Each request attempts at most eight pages and ten recordings, with a 210-second
-work budget plus time for an in-flight provider call. Unfinished work remains on
-disk. Repeated POSTs resume pending rolling scans and unfinished backfills, and
-process known pending/failed recordings regardless of their age. Large backlogs
-need repeated invocations; HTTP success does not mean the entire backlog is done.
+The legacy Limitless reader remains available for legacy host previews. Automatic
+extraction exclusively reads the archive and never falls back to that upstream.
 
 All spoken transcript content is analyzed, without a keyword gate. Production
 and previews use the same two-pass pipeline:
@@ -186,23 +202,23 @@ reopen one, use the existing `reprocessRecordingId` operation.
 }
 ```
 
-A fixed range is resumable. Repeat the same body until its scan is completed and
-its recordings have been processed. `endDate` is optional; the first request
-captures a fixed end and subsequent requests with the same start resume it.
-Backfills fetch their requested range without preceding-day overlap. Backfills are
-additive and do not reset
-existing delivery history. Pending work from other ranges can also be processed.
-After migration review, use `{}` to resume automatic delivery.
+The range selects unacknowledged archive sources by recording start time. Repeat
+the request until its ready sources have been saved. Delayed or provisional
+sources remain discoverable on a later invocation of the range. Omitting
+`endDate` leaves the upper bound open. Explicit historical runs do not replace
+the normal discovery lower bound or diagnostics. Backfills are additive and
+preserve delivery history; pending work from other ranges can also be processed.
 
-Responses include `X-Extraction-Discovery: incremental-v2` for deployment verification.
+Responses include `X-Extraction-Discovery: archive-receipts-v1` for deployment
+verification.
 
 ## Ledger and status
 
 - `record-<hashed-source-id>.json`: recording ID, current version, all retained
   transcript versions, chunk results/attempts, task candidates/delivery IDs,
   status, and timestamped events. Source IDs are hashed for filenames.
-- `scan-<uuid>.json`: fixed discovery range, window position, cursor, page count,
-  and completion time. Completed scans remain available for auditing.
+- `scan-<uuid>.json`: retained legacy scans for coverage and auditing.
+- `archive-discovery.json`: fixed archive lower bound, account scope and discovery counts.
 - `run.lock/owner.json`: exclusive run lock with PID and start time.
 
 Recordings are `pending`, `completed`, `failed`, `needs_review`, or
@@ -268,7 +284,14 @@ Restart extraction. Interrupted deliveries will require review. Never remove a
 lock solely because its timestamp is old, and never delete recording files.
 On disk-full/permissions errors, repair storage first, then resume.
 
-Back up the whole ledger together. Restoring an old backup can lose delivery
+Back up the whole ledger together, and preserve the database discovery receipts.
+Receipts acknowledge local custody, not successful extraction or delivery. If a
+filesystem backup is restored to an earlier point, database receipts may reference
+recordings absent from that backup. Pause extraction, compare the receipts with
+the restored ledger, and reconcile Todoist delivery markers before selectively
+reopening discovery. Never bulk-delete receipts or delivery history as a retry.
+
+Restoring an old backup can lose delivery
 acknowledgements; reconcile Todoist before delivering again. Transcript text is
 stored on the volume (files mode 0600); restrict volume/backup access accordingly.
 
@@ -287,5 +310,6 @@ Todoist tasks. `createTestTasks:true` is no longer supported.
 npx tsx --test src/lib/task-extraction/*.test.ts src/app/api/cron/extract-tasks/route.test.ts
 npx tsx --test src/app/api/limitless/extraction-preview/route.test.ts
 node tests/extraction-preview.mjs # local server at localhost:3020; mocked APIs
+npm run db:limitless:check -- --benchmark-rows=10000
 npx tsc --noEmit --incremental false
 ```
