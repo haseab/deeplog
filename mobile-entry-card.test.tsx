@@ -534,6 +534,7 @@ it("ticks the running editor with green digit animation without saving", async (
  now+=1000;
  await React.act(async()=>{await new Promise(resolve=>setTimeout(resolve,1050));});
  expect(end.value).toBe("14");expect(duration.value).toBe("14");
+ expect(document.querySelectorAll('[data-time-changed="true"]')).toHaveLength(0);expect(document.querySelector<HTMLButtonElement>('[aria-label="Reset times"]')!.disabled).toBe(true);
  expect((animate.mock.calls[0][0] as Keyframe[])[0].color).toBe("#10b981");expect(p.onTime).not.toHaveBeenCalled();expect(p.onDuration).not.toHaveBeenCalled();
 });
 it("shifts both boundaries of a running draft by one minute and preserves duration", async () => {
@@ -630,4 +631,20 @@ it("opens Details at the bottom and preserves scrolling up through subsequent up
  await React.act(async()=>{root.render(<MobileEntryCard {...p} entry={{...entry,duration:3601}}/>);});
  await React.act(async()=>{await new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()));});
  expect(pane.scrollTop).toBe(200);expect(p.onTime).not.toHaveBeenCalled();
+});
+
+
+it("lightly marks changed time digits and Reset restores only the times", async () => {
+ const p=props();await React.act(async()=>root.render(<MobileEntryCard {...p}/>));await click("Edit entry");
+ await change("Activity description","Keep this draft");await React.act(async()=>document.querySelector<HTMLTextAreaElement>("textarea")!.blur());
+ expect(document.querySelector<HTMLButtonElement>('[aria-label="Reset times"]')!.disabled).toBe(true);
+ await digitSwipe("Start minutes",24);
+ const start=document.querySelector<HTMLInputElement>('[aria-label="Start minutes"]')!;
+ expect(start.parentElement!.getAttribute("data-time-changed")).toBe("true");expect(start.getAttribute("aria-description")).toBe("Changed from 00");
+ expect(document.querySelector('[aria-label="End minutes"]')!.parentElement!.hasAttribute("data-time-changed")).toBe(false);
+ expect(document.querySelector('[aria-label="Duration minutes"]')!.parentElement!.getAttribute("data-time-changed")).toBe("true");
+ await click("Reset times");
+ expect(start.value).toBe("00");expect(document.querySelectorAll('[data-time-changed="true"]')).toHaveLength(0);
+ expect(document.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("Keep this draft");expect(document.querySelector<HTMLButtonElement>('[aria-label="Reset times"]')!.disabled).toBe(true);
+ expect(p.onTime).not.toHaveBeenCalled();expect(p.onDescription).not.toHaveBeenCalled();
 });

@@ -139,6 +139,7 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
     const [tagNames, setTagNames] = React.useState<string[]>([]),
       [error, setError] = React.useState("");
     const baseline = React.useRef(text);
+    const originalTimes = React.useRef({ start: entry.start, stop: entry.stop || "", duration: entry.duration });
     const initialDuration = React.useRef("");
     const [inputFocused, setInputFocused] = React.useState(false);
     const [detailsRequest, requestDetails] = React.useReducer(value => value + 1, 0);
@@ -172,6 +173,7 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
           initialSeconds,
         ),
       );
+      originalTimes.current = { start: entry.start, stop: entry.stop || "", duration: initialSeconds };
       initialDuration.current = humanDuration(initialSeconds);
       setError("");
       setHasOpened(true);
@@ -290,6 +292,18 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
         updateRange(localValue(new Date(Date.parse(a)+seconds*1000).toISOString(),zone.current),localValue(new Date(Date.parse(b)+seconds*1000).toISOString(),zone.current));
       } catch (cause) { setError(cause instanceof Error ? cause.message : "Choose valid times."); }
     };
+    const originalStart = localValue(originalTimes.current.start, zone.current);
+    const originalEnd = originalTimes.current.stop ? localValue(originalTimes.current.stop, zone.current) : localValue(new Date(now).toISOString(), zone.current);
+    const timesChanged = start !== originalStart || stop !== (originalTimes.current.stop ? originalEnd : "") || !!startChoice || !!stopChoice;
+    const resetTimes = () => {
+      setStart(originalStart);
+      setStop(originalTimes.current.stop ? originalEnd : "");
+      setStartChoice(""); setStopChoice("");
+      setDuration(humanDuration(originalTimes.current.duration));
+      setNow(Date.now()); setError("");
+    };
+    const originalDuration = originalTimes.current.stop ? Math.floor(originalTimes.current.duration)
+      : Math.max(0, Math.floor((now - Date.parse(originalTimes.current.start)) / 1000));
     const previousContext = previousEntries.length ? <aside aria-label="Previous entry">
       <p className="mb-2 text-xs font-medium text-muted-foreground">Previous entry</p>
       {previousEntries.slice(0, 1).map(previous => {
@@ -315,7 +329,7 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
     </aside> : undefined;
     const detailFields = <>
               {["entry", "time", "duration", "description"].includes(displayedField) && <>
-                <MobileTimeControls beforeStart={previousContext} start={start} end={stop || localValue(new Date(now).toISOString(),zone.current)} running={running && !stop} duration={displayedDuration} onStart={value=>updateRange(value,stop)} onEnd={value=>updateRange(start,value)} onDuration={adjustDuration} onShift={shiftRange} onRange={updateRange} startExtra={offsetField("Start",start,startChoice,setStartChoice)} endExtra={offsetField("End",stop,stopChoice,setStopChoice)}/>
+                <MobileTimeControls original={{start:originalStart,end:originalEnd,duration:originalDuration}} changed={timesChanged} onReset={resetTimes} beforeStart={previousContext} start={start} end={stop || localValue(new Date(now).toISOString(),zone.current)} running={running && !stop} duration={displayedDuration} onStart={value=>updateRange(value,stop)} onEnd={value=>updateRange(start,value)} onDuration={adjustDuration} onShift={shiftRange} onRange={updateRange} startExtra={offsetField("Start",start,startChoice,setStartChoice)} endExtra={offsetField("End",stop,stopChoice,setStopChoice)}/>
               </>}
               {displayedField === "project" && <MobileProjectChoices projects={projects} value={project} onChange={name => { if (name !== (entry.project_name || "No Project")) onProject(name); setField(null); }} />}
               {displayedField === "tags" && <details open={displayedField === "tags" ? true : undefined} className="rounded-xl border p-3"><summary className="min-h-11 cursor-pointer text-sm font-medium">Tags · {tagNames.length} selected</summary><MobileTagChoices names={[...tags.map(t => t.name), ...(entry.tags || [])]} value={tagNames} onChange={setTagNames} /></details>}
