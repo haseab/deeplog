@@ -610,7 +610,8 @@ import CollectorCore
     private func persistPage(_ payload:Data,index:UInt64) {
         guard downloading,let stream else{return}
         let generation=transportGeneration
-        observeBattery(Wire.pageBattery(payload));observeContact()
+        // Stored-page telemetry describes recording time, not the current device.
+        observeContact()
         if lastPageReceived.map({Date().timeIntervalSince($0)>=1}) ?? true {lastPageReceived=Date()}
         let liveCandidate=index>(backfillCursor?.goal ?? liveBoundary ?? UInt64.max)
         let pageSeconds=Wire.audioDuration(payload)

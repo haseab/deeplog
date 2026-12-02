@@ -111,12 +111,13 @@ public enum Wire {
     public struct Battery: Codable, Sendable {
         public let percent: UInt64
         public let state: UInt64
-        public var charging: Bool {state==1 || state==4}
+        public var externalPower:Bool?=nil
+        public var charging: Bool {state==1 || externalPower==true}
     }
     private static func battery(_ fields:[Field]) -> Battery? {
         let percent=value(5,fields) ?? 0
         guard percent<=100 else{return nil}
-        return Battery(percent:percent,state:value(1,fields) ?? 0)
+        return Battery(percent:percent,state:value(1,fields) ?? 0,externalPower:value(9,fields).map{$0==1})
     }
     public static func pageBattery(_ payload:Data)->Battery? {
         guard let envelope=fields(payload),let page=blob(2,envelope).flatMap(fields),
