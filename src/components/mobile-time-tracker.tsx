@@ -1,11 +1,11 @@
 "use client";
 import * as React from "react";
 import { deepLogFrontendHost } from "@/lib/frontend-runtime";
-import { useMobileInputScroll } from "@/hooks/use-mobile-input-scroll";
+import { MobileEntryDescription, MobileEntryToolbar } from "./mobile-entry-fields";
 import { MobileDrawerContent } from "@/components/ui/mobile-drawer";
 import { useMobileDrawerViewport } from "@/hooks/use-mobile-drawer-viewport";
 import { createPortal } from "react-dom";
-import { Play, Plus, Check, Folder, Tags } from "lucide-react";
+import { Play, Plus, Check } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -99,7 +99,6 @@ export function MobileTimeTracker({
     [],
   );
   const descriptionRef = React.useRef<HTMLTextAreaElement>(null);
-  useMobileInputScroll(descriptionRef, description);
   const [caret, setCaret] = React.useState(0);
   const [picker, setPicker] = React.useState<"project" | "tags" | null>(null);
   const [highlighted, setHighlighted] = React.useState(0);
@@ -256,11 +255,8 @@ export function MobileTimeTracker({
             }}
             className="flex min-h-0 flex-1 flex-col gap-2"
           >
-            <textarea
-              ref={descriptionRef}
-              name="description"
-              aria-label="Activity description"
-              aria-autocomplete="list"
+            <MobileEntryDescription
+              inputRef={descriptionRef}
               aria-controls={!picker && suggestions.length ? "mobile-timer-suggestions" : undefined}
               value={description}
               onChange={(event) => { setDescription(event.target.value); setCaret(event.target.selectionStart); setHighlighted(0); }}
@@ -274,15 +270,11 @@ export function MobileTimeTracker({
                   event.preventDefault(); selectSuggestion(suggestions[Math.min(highlighted, suggestions.length - 1)]);
                 }
               }}
-              rows={2}
               placeholder="What are you working on?"
-              className="max-h-20 min-h-14 w-full shrink-0 resize-none rounded-xl border bg-background px-3 py-2 text-base outline-none focus:ring-2 focus:ring-ring"
             />
-            <div className="flex shrink-0 items-center gap-1">
-              <Button type="button" variant="ghost" size="sm" aria-label="Choose project" onPointerDown={event => event.preventDefault()} aria-expanded={picker === "project"} onClick={() => setPicker(picker === "project" ? null : "project")} className="min-w-0 max-w-[60%] gap-1 px-2"><Folder className="size-3.5" /><span className="truncate">{projects.find(p => p.id === projectId)?.name || "Project"}</span></Button>
-              <Button type="button" variant="ghost" size="sm" aria-label="Choose tags" onPointerDown={event => event.preventDefault()} aria-expanded={picker === "tags"} onClick={() => setPicker(picker === "tags" ? null : "tags")} className="gap-1 px-2"><Tags className="size-3.5" />Tags{tagIds.length ? ` · ${tagIds.length}` : ""}</Button>
+            <MobileEntryToolbar project={projects.find(project => project.id === projectId)} tagCount={tagIds.length} projectOpen={picker === "project"} tagsOpen={picker === "tags"} onProject={() => setPicker(picker === "project" ? null : "project")} onTags={() => setPicker(picker === "tags" ? null : "tags")}>
               <Button type="button" variant="ghost" size="sm" aria-label={manual ? "Timer" : "Past time"} aria-pressed={manual} onClick={() => setManual(!manual)} className="ml-auto px-2 text-xs">{manual ? "Timer" : "Past time"}</Button>
-            </div>
+            </MobileEntryToolbar>
             <div data-mobile-timer-choices className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
               {picker === "project" ? <MobileProjectChoices projects={projects} value={projects.find(p => p.id === projectId)?.name || "No Project"} onChange={name => { setProjectId(projects.find(p => p.name === name)?.id ?? null); setPicker(null); descriptionRef.current?.focus({ preventScroll: true }); }} />
                 : picker === "tags" ? <><div className="flex items-center justify-between"><span className="text-xs text-muted-foreground">Choose tags</span><Button type="button" variant="ghost" size="sm" onClick={() => { setPicker(null); descriptionRef.current?.focus({ preventScroll: true }); }}>Done</Button></div><MobileTagChoices names={tags.map(t => t.name)} value={tags.filter(t => tagIds.includes(t.id)).map(t => t.name)} onChange={names => setTagIds(tags.filter(t => names.includes(t.name)).map(t => t.id))} /></>
