@@ -209,15 +209,12 @@ export function MobileTimeTracker({
   const dockControls = (
             <div className="mx-auto flex min-h-20 max-w-2xl items-center gap-3">
               {current && <button type="button" aria-label="Edit running timer" onClick={onEditCurrent} className="flex min-h-20 min-w-0 flex-1 items-center gap-3 text-left">
-                <div className="min-w-0 flex-1">
-                <div data-testid="current-timer-project" className="mb-1 flex min-w-0 items-center gap-1.5 text-xs font-semibold" style={{ color: currentProjectColor }}>
-                  <span aria-hidden="true" className="size-2 shrink-0 rounded-full" style={{ backgroundColor: currentProjectColor }}/>
-                  <span className="truncate">{currentProjectName}</span>
-                </div>
-                <p className="line-clamp-2 break-words text-base font-medium leading-6">{current.description || "Untitled activity"}</p>
+                <span aria-hidden="true" className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: currentProjectColor }}/>
+                <div className="min-w-0 flex-1 text-base font-medium leading-6">
+                  <p data-testid="current-timer-project" className="truncate" style={{ color: currentProjectColor }}>{currentProjectName}</p>
+                  <p className="line-clamp-2 break-words">{current.description || "Untitled activity"}</p>
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-muted-foreground">
-                  <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
                   <RunningClock start={current.start} compact />
                 </div>
               </button>}
