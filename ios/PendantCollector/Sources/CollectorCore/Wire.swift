@@ -2,7 +2,7 @@ import Foundation
 
 public enum Wire {
     public enum Command: Equatable, Sendable {
-        case status, info, syncClock(UInt64), download, downloadAndLive, liveOnly, recordOnly, acknowledge(UInt64), acknowledgeLive(UInt64)
+        case status, info, syncClock(UInt64), download, downloadAndLive, liveOnly, recordOnly, acknowledge(UInt64), acknowledgeLive(UInt64), manualDelete(UInt64)
 
         public func packet(_ counter: UInt64) -> Data {
             let request: Data
@@ -14,6 +14,7 @@ public enum Wire {
             case .downloadAndLive: request = bytes(8, int(1, 1) + int(2, 1))
             case .liveOnly: request = bytes(8, int(1, 0) + int(2, 1))
             case .recordOnly: request = bytes(8, int(1, 0) + int(2, 0))
+            case .manualDelete(let page): request = bytes(7, int(1, page))
             case .acknowledge(let through): request = bytes(7, int(1, through))
             case .acknowledgeLive(let sequence): request = bytes(33, int(1, sequence))
             }

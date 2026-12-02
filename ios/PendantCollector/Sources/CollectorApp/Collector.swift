@@ -495,6 +495,7 @@ import CollectorCore
             if case .download=command {modeProbe?.written(mode:probeRequestedMode==2 ? 2:0,at:Date());persistModeProbe(force:true)}
             if case .downloadAndLive=command {modeProbe?.written(mode:1,at:Date());persistModeProbe(force:true)}
         }
+        if case .manualDelete=command {send(.status)}
         if case .syncClock=command {send(.info)}
         if case .info=command {send(.status)}
         if case .acknowledge=command {
@@ -743,6 +744,23 @@ import CollectorCore
                 }
             }
             guard generation==transportGeneration,storageObservations.isCurrent(observation),peripheral === device else{return}
+            if let current=stream,storageObservations.validated,!verifyingCounters,health.stage == .ready,tx != nil,
+               let cleanup=try await store.manualCleanupStep(pendant:pendant,stream:current.id,oldest:storage.oldest) {
+                guard generation==transportGeneration,storageObservations.isCurrent(observation),peripheral === device else{return}
+                switch cleanup {
+                case .delete(let page):
+                    if backfillActive || !downloading {send(.liveOnly)}
+                    downloading=true;backfillActive=false;backfillCursor=nil
+                    health.observeRead(lastComplete:nil,savedThrough:nil,at:Date())
+                    status="Clearing approved unreadable pages…";send(.manualDelete(page));return
+                case .waiting:return
+                case .failed:
+                    issue="Manual cleanup stopped. Inspect the maintenance result before retrying.";return
+                case .finished:
+                    downloading=false;backfillActive=false;backfillCursor=nil;send(.recordOnly)
+                    recoveryMessage="Approved unreadable pages were removed. Saved audio was retained."
+                }
+            }
             let recover=try await store.needsGapRecovery(pendant:pendant,deviceOldest:storage.oldest)
             guard generation==transportGeneration,storageObservations.isCurrent(observation),peripheral === device else{return}
             if downloading,saving==0,recover {downloading=false;send(.recordOnly)}

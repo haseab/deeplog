@@ -92,6 +92,27 @@ public actor PageStore {
         let file = root.appendingPathComponent("active.json")
         self.active = FileManager.default.fileExists(atPath:file.path) ? try JSONDecoder().decode([String:String].self, from:Data(contentsOf:file)) : [:]
     }
+    public func manualCleanupStep(pendant:String,stream:String,oldest:UInt64,at now:Date=Date()) throws -> ManualCleanup.Step? {
+        let requestFile=root.appendingPathComponent("manual-cleanup-request.json")
+        guard let bytes=try? Data(contentsOf:requestFile),bytes.count<4096,
+              let request=try? JSONDecoder().decode(ManualCleanup.self,from:bytes),request.valid else{return nil}
+        let auditFile=root.appendingPathComponent("manual-cleanup-result.json")
+        var cleanup=request
+        if let audit=try? Data(contentsOf:auditFile),let prior=try? JSONDecoder().decode(ManualCleanup.self,from:audit),prior.id==request.id {cleanup=prior}
+        // Completed authorizations cannot act on a later stream or be replayed.
+        if cleanup.outcome != nil {return nil}
+        guard request.pendant==pendant,request.stream==stream,active[pendant]==stream else{return nil}
+        let state=try read(pendant,stream)
+        guard state.first==request.first else{throw CustodyError.conflictingPage}
+        let raw=try rawPages(state),covered=packaged(state)
+        let range=request.first...request.last
+        let saved=raw.ranges.contains{$0.overlaps(range)} || covered.ranges.contains{$0.overlaps(range)}
+        let result=cleanup.step(oldest:oldest,at:now,savedAuthorizedPages:saved)
+        // Record the exact command before sending it. Original page files and
+        // all server custody claims remain unchanged.
+        try save(cleanup,to:auditFile)
+        return result
+    }
     public func saveTransferActivity(_ activity:TransferActivity) throws {
         guard activity.valid,activity.revision>=transferActivityRevision else{return}
         try save(activity,to:root.appendingPathComponent("transfer-history.json"))
