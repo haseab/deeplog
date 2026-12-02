@@ -3,32 +3,34 @@ import { type Transcript } from "./ledger";
 import { createTaskAI } from "./ai";
 
 async function fetchJson(url: string, init: RequestInit, timeout = 30_000) {
-  const response = await fetch(url, { ...init, cache: "no-store", signal: AbortSignal.timeout(timeout) });
+  init.signal?.throwIfAborted();
+  const response = await fetch(url, { ...init, cache: "no-store", signal: init.signal
+    ? AbortSignal.any([init.signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout) });
   if (!response.ok) throw new Error(`Upstream request failed (${response.status})`);
   return response.json();
 }
 
-export function createReadProviders(keys: { limitless: string; openai: string }): Pick<Providers, "page" | "extract" | "review"> {
+export function createReadProviders(keys: { limitless: string; openai: string }, signal?: AbortSignal): Pick<Providers, "page" | "extract" | "review"> {
   return {
     async page(start, end, cursor) {
       // Live verification: larger pages (50/100) can return lifelog metadata
       // with empty contents even when speech exists. Keep content pages at 20.
       const params = new URLSearchParams({ start, end, limit: "20", direction: "asc", includeContents: "true", includeHeadings: "true", includeMarkdown: "true" });
       if (cursor) params.set("cursor", cursor);
-      const data = await fetchJson(`https://api.limitless.ai/v1/lifelogs?${params}`, { headers: { "X-API-Key": keys.limitless } });
+      const data = await fetchJson(`https://api.limitless.ai/v1/lifelogs?${params}`, { headers: { "X-API-Key": keys.limitless }, signal });
       if (!Array.isArray(data.data?.lifelogs)) throw new Error("Invalid Limitless page; refusing to mark range scanned");
       const nextCursor = data.meta?.lifelogs?.nextCursor ?? data.data?.cursor ?? null;
       if (nextCursor !== null && (typeof nextCursor !== "string" || !nextCursor)) throw new Error("Invalid pagination cursor");
       return { transcripts: data.data.lifelogs as Transcript[], nextCursor };
     },
-    ...createTaskAI(keys.openai),
+    ...createTaskAI(keys.openai, signal),
   };
 }
 
-export function createProviders(keys: { limitless: string; openai: string; todoist: string }): Providers {
+export function createProviders(keys: { limitless: string; openai: string; todoist: string }, signal?: AbortSignal): Providers {
   let projectId: string | undefined;
   return {
-    ...createReadProviders(keys),
+    ...createReadProviders(keys, signal),
     async project() {
       if (projectId) return projectId;
       let cursor: string | null = null;
@@ -37,7 +39,7 @@ export function createProviders(keys: { limitless: string; openai: string; todoi
       do {
         const params = new URLSearchParams({ query: "task-extraction", limit: "200" });
         if (cursor) params.set("cursor", cursor);
-        const data = await fetchJson(`https://api.todoist.com/api/v1/projects/search?${params}`, { headers: { Authorization: `Bearer ${keys.todoist}` } });
+        const data = await fetchJson(`https://api.todoist.com/api/v1/projects/search?${params}`, { headers: { Authorization: `Bearer ${keys.todoist}` }, signal });
         if (!Array.isArray(data.results)) throw new Error("Invalid Todoist project search response");
         for (const project of data.results) {
           if (typeof project.name === "string" && project.name.trim().toLowerCase() === "task-extraction" && typeof project.id === "string") matches.push(project.id);
@@ -51,8 +53,9 @@ export function createProviders(keys: { limitless: string; openai: string; todoi
       return projectId;
     },
     async create(task) {
+      signal?.throwIfAborted();
       const response = await fetch("https://api.todoist.com/api/v1/tasks", {
-        method: "POST", signal: AbortSignal.timeout(30_000),
+        method: "POST", signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000),
         headers: { Authorization: `Bearer ${keys.todoist}`, "Content-Type": "application/json" },
         body: JSON.stringify({
           content: task.content, project_id: task.projectId,

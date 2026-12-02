@@ -9,13 +9,17 @@ export type ArchiveDiscovery = {
 };
 type Reader = Pick<SupabaseClient, "rpc">;
 
-export function extractionArchive() {
+export function extractionArchive(signal?: AbortSignal) {
   const { SUPABASE_URL: url, SUPABASE_SECRET_KEY: key, APP_OWNER_ID: owner } = process.env;
   if (!url || !key || !owner) throw new Error("Task extraction archive is not configured");
   return { owner, client: createClient(url, key, {
     auth: { persistSession: false, autoRefreshToken: false },
-    global: { fetch: (input, init) => fetch(input, { ...init, signal: init?.signal
-      ? AbortSignal.any([init.signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000) }) },
+    global: { fetch: (input, init) => {
+      signal?.throwIfAborted();
+      return fetch(input, { ...init, signal: AbortSignal.any([
+        AbortSignal.timeout(30_000), ...(signal ? [signal] : []), ...(init?.signal ? [init.signal] : []),
+      ]) });
+    } },
   }) };
 }
 
