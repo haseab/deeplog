@@ -10,6 +10,7 @@ type Props = React.ComponentPropsWithoutRef<typeof DialogContent> & {
   onDismiss: () => void;
   mobileMaxHeight?: number;
   footer?: React.ReactNode;
+  compact?: boolean;
 };
 
 const mobileQuery = "(max-width: 767px)";
@@ -22,7 +23,7 @@ const subscribe = (notify: () => void) => {
 };
 
 /** Entry actions share the same mobile sheet, viewport bounds and dismissal. */
-export function EntryActionContent({ open, onDismiss, mobileMaxHeight = 560, footer, className, children, style, ...props }: Props) {
+export function EntryActionContent({ open, onDismiss, mobileMaxHeight = 560, footer, compact = false, className, children, style, ...props }: Props) {
   const mobile = React.useSyncExternalStore(subscribe, isMobile, () => false);
   const viewport = useMobileDrawerViewport(open && mobile);
   const scrollBody = React.useRef<HTMLDivElement>(null);
@@ -37,9 +38,9 @@ export function EntryActionContent({ open, onDismiss, mobileMaxHeight = 560, foo
   }, [open, viewport]);
   if (!mobile) return <DialogContent {...props} className={className} style={style}>{children}{footer}</DialogContent>;
   return <MobileDrawerContent {...props} open={open} onDismiss={onDismiss}
-    style={{ height: "auto", ...(viewport ? { maxHeight: Math.min(Number(viewport.height), mobileMaxHeight), bottom: viewport.bottom } : { maxHeight: `min(100dvh, ${mobileMaxHeight}px)` }), ...style }}
-    className="overflow-hidden px-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
-    <div ref={scrollBody} data-entry-action-body className="grid min-h-0 gap-4 overflow-y-auto overscroll-contain">{children}</div>
+    style={{ height: "auto", ...(viewport ? { maxHeight: Math.min(Number(viewport.height), mobileMaxHeight), bottom: viewport.bottom } : { maxHeight: `min(100dvh, ${mobileMaxHeight}px)` }), ...(compact ? { paddingBottom: Number(viewport?.bottom) > 0 ? 8 : "max(12px, env(safe-area-inset-bottom))" } : {}), ...style }}
+    className={`overflow-hidden px-4 pb-[max(1rem,env(safe-area-inset-bottom))] ${compact ? "[&>[data-mobile-drawer-handle]]:h-6" : ""}`}>
+    <div ref={scrollBody} data-entry-action-body className={`grid min-h-0 overflow-y-auto overscroll-contain ${compact ? "gap-2" : "gap-4"}`}>{children}</div>
     {footer && <div data-entry-action-footer className="shrink-0 pt-4">{footer}</div>}
   </MobileDrawerContent>;
 }
