@@ -55,6 +55,11 @@ let remote: string;
 let inFlightConflict: boolean;
 let reads: number;
 let writes: number;
+// Flush each provider update before polling UI; an outer act batch can hold
+// the very render the assertion is waiting for.
+const waitForUI = async (check: () => unknown, options?: { timeout?: number; interval?: number }) => {
+  await vi.waitFor(async () => { await React.act(async () => {}); await check(); }, options);
+};
 const key = "1:2:3";
 const draft = (): DescriptionDraft => ({
   key,
@@ -146,11 +151,9 @@ afterEach(async () => {
 it("clears a persisted false conflict automatically without opening review or writing to Toggl", async () => {
   memory.drafts.set(key, { ...draft(), deleted: true });
   await mount();
-  await React.act(async () => {
-    await vi.waitFor(() => expect(memory.drafts.get(key)?.status).toBe("synced"), {
+  await waitForUI(() => expect(memory.drafts.get(key)?.status).toBe("synced"), {
       timeout: 4000,
     });
-  });
   expect(reads).toBe(1);
   expect(writes).toBe(0);
   expect(memory.drafts.get(key)?.deleted).toBe(false);
@@ -161,20 +164,16 @@ it("preserves a real conflict, then clears it read-only after reconnect when Tog
   remote = "different remote edit";
   memory.drafts.set(key, draft());
   await mount();
-  await React.act(async () => {
-    await vi.waitFor(() => expect(reads).toBe(1), { timeout: 4000 });
-  });
+  await waitForUI(() => expect(reads).toBe(1), { timeout: 4000 });
   expect(memory.drafts.get(key)?.status).toBe("conflict");
   expect(memory.drafts.get(key)?.local).toBe("my saved edit");
   remote = "my saved edit";
   await React.act(async () => {
     window.dispatchEvent(new Event("online"));
   });
-  await React.act(async () => {
-    await vi.waitFor(() => expect(memory.drafts.get(key)?.status).toBe("synced"), {
+  await waitForUI(() => expect(memory.drafts.get(key)?.status).toBe("synced"), {
       timeout: 4000,
     });
-  });
   expect(reads).toBe(2);
   expect(writes).toBe(0);
 });
@@ -183,11 +182,9 @@ it("acknowledges a successful save even if a conflict appeared while the upload 
   memory.drafts.set(key, { ...draft(), status: "local", remote: undefined });
   inFlightConflict = true;
   await mount();
-  await React.act(async () => {
-    await vi.waitFor(() => expect(memory.drafts.get(key)?.status).toBe("synced"), {
+  await waitForUI(() => expect(memory.drafts.get(key)?.status).toBe("synced"), {
       timeout: 4000,
     });
-  });
   expect(writes).toBe(1);
   expect(memory.drafts.get(key)?.local).toBe("my saved edit");
   expect(host.querySelector('[aria-label="Description conflict — click to resolve"]')).toBeNull();
@@ -230,10 +227,9 @@ it("resolving a current draft and reviewing an older missing entry preserves the
   window.addEventListener("deeplog-description-navigate", navigate);
   try {
     await mount();
-    await React.act(async () => {
-      await vi.waitFor(() =>
-        expect(host.querySelector('[aria-label="Pending description drafts"]')?.textContent).toContain("Review 2 descriptions"),
-      );
+    await vi.waitFor(async () => {
+      await React.act(async () => {});
+      expect(host.querySelector('[aria-label="Pending description drafts"]')?.textContent).toContain("Review 2 descriptions");
     });
     await React.act(async () => {
       (
@@ -246,11 +242,9 @@ it("resolving a current draft and reviewing an older missing entry preserves the
     await React.act(async () => {
       (host.querySelector('[aria-label="Save my description to Toggl"]') as HTMLButtonElement).click();
     });
-    await React.act(async () => {
-      await vi.waitFor(() =>
+    await waitForUI(() =>
         expect(host.querySelector('[role="dialog"]')?.textContent).toContain("Entry 4"),
       );
-    });
     expect(window.location.href).toBe(originalUrl);
     expect(memory.drafts.get(key)?.local).toBe("my saved edit");
     const button = (label: string) =>
@@ -265,9 +259,7 @@ it("resolving a current draft and reviewing an older missing entry preserves the
     await React.act(async () => {
       button("Look in timeline").click();
     });
-    await React.act(async () => {
-      await vi.waitFor(() => expect(window.location.search).toBe("?from=2026-11-13&to=2026-11-13"));
-    });
+    await waitForUI(() => expect(window.location.search).toBe("?from=2026-11-13&to=2026-11-13"));
     expect(host.querySelector('[role="dialog"]')).toBeNull();
   } finally {
     window.removeEventListener("deeplog-description-navigate", navigate);
@@ -312,10 +304,9 @@ it.each(["mine", "toggl", "complete"])(
     window.addEventListener("deeplog-description-navigate", navigate);
     try {
       await mount();
-      await React.act(async () => {
-        await vi.waitFor(() =>
-          expect(host.querySelector('[data-testid="entry-row"] button')).not.toBeNull(),
-        );
+      await vi.waitFor(async () => {
+        await React.act(async () => {});
+        expect(host.querySelector('[data-testid="entry-row"] button')).not.toBeNull();
       });
       await React.act(async () => {
         (host.querySelector('[data-testid="entry-row"] button') as HTMLButtonElement).click();
@@ -347,9 +338,7 @@ it.each(["mine", "toggl", "complete"])(
           ) as HTMLButtonElement
         ).click();
       });
-      await React.act(async () => {
-        await vi.waitFor(() => expect(host.querySelector('[role="dialog"]')).toBeNull());
-      });
+      await waitForUI(() => expect(host.querySelector('[role="dialog"]')).toBeNull());
       if (choice === "complete") {
         expect(memory.history).toEqual([expect.objectContaining({ entryId: 3, local: "my saved edit" })]);
         expect(writes).toBe(0);
@@ -385,9 +374,7 @@ it("uses an empty optimistic description before local persistence or server ackn
   await React.act(async () => {
     root.render(React.createElement(DescriptionDraftsProvider, null, React.createElement(Probe)));
   });
-  await React.act(async () => {
-    await vi.waitFor(() => expect(context?.ready).toBe(true));
-  });
+  await waitForUI(() => expect(context?.ready).toBe(true));
   let release!: () => void;
   memory.beforeChange = () =>
     new Promise<void>((resolve) => {
@@ -415,9 +402,7 @@ it("tracks each description toast from before persistence until submission, expi
   await React.act(async () => {
     root.render(React.createElement(DescriptionDraftsProvider, null, React.createElement(Probe)));
   });
-  await React.act(async () => {
-    await vi.waitFor(() => expect(context?.ready).toBe(true));
-  });
+  await waitForUI(() => expect(context?.ready).toBe(true));
   Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
   const save = async (text: string) => {
     await React.act(async () => {
@@ -459,9 +444,7 @@ it("keeps the newest description when an older local save completes", async () =
   await React.act(async () => {
     root.render(React.createElement(DescriptionDraftsProvider, null, React.createElement(Probe)));
   });
-  await React.act(async () => {
-    await vi.waitFor(() => expect(context?.ready).toBe(true));
-  });
+  await waitForUI(() => expect(context?.ready).toBe(true));
   const releases: Array<() => void> = [];
   memory.beforeChange = () => new Promise<void>((resolve) => releases.push(resolve));
   await React.act(async () => {
@@ -487,9 +470,7 @@ it("saves the latest description before a dependent server split or combine", as
   await React.act(async () => {
     root.render(React.createElement(DescriptionDraftsProvider, null, React.createElement(Probe)));
   });
-  await React.act(async () => {
-    await vi.waitFor(() => expect(context?.ready).toBe(true));
-  });
+  await waitForUI(() => expect(context?.ready).toBe(true));
   let release!: () => void;
   memory.beforeChange = () =>
     new Promise<void>((resolve) => {
@@ -525,9 +506,7 @@ it("stops dependent server changes when a description has a conflict", async () 
   await React.act(async () => {
     root.render(React.createElement(DescriptionDraftsProvider, null, React.createElement(Probe)));
   });
-  await React.act(async () => {
-    await vi.waitFor(() => expect(context?.ready).toBe(true));
-  });
+  await waitForUI(() => expect(context?.ready).toBe(true));
   const split = vi.fn(async () => {});
   await React.act(async () => {
     context!.commit(3);
@@ -550,9 +529,7 @@ it("refreshes the comparison instead of dismissing an entry that reappears in To
   }));
   remote = "restored entry description";
   await mount();
-  await React.act(async () => {
-    await vi.waitFor(() => expect(host.querySelector('[data-testid="entry-row"] button')).not.toBeNull());
-  });
+  await waitForUI(() => expect(host.querySelector('[data-testid="entry-row"] button')).not.toBeNull());
   await React.act(async () => {
     (host.querySelector('[data-testid="entry-row"] button') as HTMLButtonElement).click();
   });
@@ -584,9 +561,7 @@ it("shows a matching entry separately and opens its actual ID without moving the
   window.addEventListener("deeplog-description-navigate", navigate);
   try {
     await mount();
-    await React.act(async () => {
-      await vi.waitFor(() => expect(host.querySelector('[data-testid="entry-row"] button')).not.toBeNull());
-    });
+    await waitForUI(() => expect(host.querySelector('[data-testid="entry-row"] button')).not.toBeNull());
     await React.act(async () => { (host.querySelector('[data-testid="entry-row"] button') as HTMLButtonElement).click(); });
     const dialog = host.querySelector('[role="dialog"]')!;
     expect(dialog.textContent).toContain("Found a matching entry");

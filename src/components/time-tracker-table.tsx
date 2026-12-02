@@ -1401,6 +1401,7 @@ const MemoizedTableRow = React.memo(
     entry,
     rowIndex,
     prevEntryEnd,
+    previousEntries,
     nextEntryStart,
     selectedCell,
     onSelectCell,
@@ -1455,6 +1456,7 @@ const MemoizedTableRow = React.memo(
     entry: TimeEntry;
     rowIndex: number;
     prevEntryEnd?: string | null;
+    previousEntries?: TimeEntry[];
     nextEntryStart?: string | null;
     selectedCell: SelectedCell;
     selectedRows: Set<number>;
@@ -1589,11 +1591,12 @@ const MemoizedTableRow = React.memo(
           <TableCell colSpan={8} className="px-2 py-0 max-w-0">
             <MobileEntryCard
               ref={mobileProjectSelectorRef}
-              entry={entry} projects={projects} tags={availableTags} timeZone={timeZone}
+              entry={entry} previousEntries={previousEntries} projects={projects} tags={availableTags} timeZone={timeZone}
               selected={isInSelectedRange} selectionMode={selectedRows.size > 0}
               descriptionLocked={mobileStartsLocked}
               onSelect={() => onCheckboxToggle(rowIndex, false)}
               onDescription={onDescriptionSave(entry.id)}
+              onTimeSnap={onTimeChangeWithForcePush(entry.id)}
               onTime={onTimeChange(entry.id)} onDuration={onDurationChange(entry.id)}
               onProject={onProjectChange(entry.id)} onTags={onTagsChange(entry.id)}
               onSplit={() => onSplit(entry)} onCombine={() => onCombine(entry)}
@@ -1907,6 +1910,8 @@ const MemoizedTableRow = React.memo(
 
     const rowIndexEqual = prevProps.rowIndex === nextProps.rowIndex;
 
+    const previousEntriesEqual = (prevProps.previousEntries?.length ?? 0) === (nextProps.previousEntries?.length ?? 0) &&
+      (prevProps.previousEntries ?? []).every((entry, index) => entry === nextProps.previousEntries?.[index]);
     const prevEntryEndEqual = prevProps.prevEntryEnd === nextProps.prevEntryEnd;
     const nextEntryStartEqual =
       prevProps.nextEntryStart === nextProps.nextEntryStart;
@@ -1962,6 +1967,7 @@ const MemoizedTableRow = React.memo(
       entryEqual &&
       rowIndexEqual &&
       prevEntryEndEqual &&
+      previousEntriesEqual &&
       nextEntryStartEqual &&
       isPinnedEqual &&
       isNewlyLoadedEqual &&
@@ -9098,6 +9104,7 @@ export function TimeTrackerTable({
                       entry={entry}
                       timeZone={timeZone}
                       rowIndex={rowIndex}
+                      previousEntries={searchMode ? undefined : decryptedEntries.slice(rowIndex + 1, rowIndex + 2)}
                       prevEntryEnd={prevEntry?.stop || null}
                       nextEntryStart={nextEntry?.start || null}
                       selectedCell={selectedCell}

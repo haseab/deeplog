@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { ChevronDown, Tags } from "lucide-react";
+import { ChevronDown, Tags, X } from "lucide-react";
 import { useMobileInputScroll } from "@/hooks/use-mobile-input-scroll";
 import { Button } from "./ui/button";
 import { cn } from "@/lib/utils";
@@ -10,14 +10,59 @@ import type { Project } from "@/types";
 type DescriptionProps = Omit<React.ComponentProps<"textarea">, "ref" | "value" | "rows" | "className"> & {
   inputRef: React.RefObject<HTMLTextAreaElement | null>;
   value: string;
+  onClear: () => void;
 };
 
 /** One compact, growing description field for creating and editing entries. */
-export function MobileEntryDescription({ inputRef, value, ...props }: DescriptionProps) {
+export function MobileEntryDescription({ inputRef, value, onClear, onClick, onPointerDown, onPointerUp, onPointerCancel, ...props }: DescriptionProps) {
   useMobileInputScroll(inputRef, value, true);
-  return <textarea {...props} ref={inputRef} value={value} rows={1}
-    name="description" aria-label="Activity description" aria-autocomplete="list"
-    className="min-h-11 max-h-24 w-full shrink-0 resize-none overflow-y-auto rounded-xl border bg-background px-3 py-2.5 text-base leading-5 outline-none focus:ring-2 focus:ring-ring" />;
+  const taps = React.useRef({ time: 0, x: 0, y: 0, count: 0, pending: 0 });
+  const down = React.useRef<{ time: number; x: number; y: number } | null>(null);
+  return <div className="relative w-full shrink-0">
+    <textarea {...props} ref={inputRef} value={value} rows={1}
+      name="description" aria-label="Activity description" aria-autocomplete="list"
+      onPointerDown={event => {
+        onPointerDown?.(event);
+        down.current = event.pointerType === "touch" ? { time: performance.now(), x: event.clientX, y: event.clientY } : null;
+        taps.current.pending = 0;
+      }}
+      onPointerCancel={event => { down.current = null; taps.current.count = 0; onPointerCancel?.(event); }}
+      onPointerUp={event => {
+        onPointerUp?.(event);
+        const press = down.current; down.current = null;
+        if (!press) return;
+        const now = performance.now();
+        if (now - press.time > 350 || Math.hypot(event.clientX - press.x, event.clientY - press.y) > 8) { taps.current.count = 0; return; }
+        const last = taps.current;
+        const count = now - last.time < 400 && Math.hypot(press.x - last.x, press.y - last.y) < 24 ? last.count % 3 + 1 : 1;
+        taps.current = { time: now, x: press.x, y: press.y, count, pending: count };
+      }}
+      onClick={event => {
+        onClick?.(event);
+        const count = Math.max(event.detail, taps.current.pending); taps.current.pending = 0;
+        if (event.defaultPrevented || count < 2) return;
+        const input = event.currentTarget;
+        const text = input.value;
+        let start = input.selectionStart;
+        let end = start;
+        if (count >= 3) {
+          start = text.lastIndexOf("\n", Math.max(0, start - 1)) + 1;
+          const nextBreak = text.indexOf("\n", end); end = nextBreak < 0 ? text.length : nextBreak;
+        } else {
+          const word = (char: string) => /[\p{L}\p{N}\p{M}_'’]/u.test(char);
+          if (!word(text[start] || "") && start > 0 && word(text[start - 1])) start--;
+          end = start;
+          while (start > 0 && word(text[start - 1])) start--;
+          while (end < text.length && word(text[end])) end++;
+        }
+        input.setSelectionRange(start, end);
+      }}
+      className="block min-h-11 max-h-24 w-full resize-none overflow-y-auto rounded-xl border bg-background pl-3 pr-12 py-2.5 text-base leading-5 outline-none focus:ring-2 focus:ring-ring" />
+    {value && <button type="button" aria-label="Clear description" title="Clear description"
+      className="absolute right-0 top-0 flex size-11 items-center justify-center rounded-xl text-muted-foreground hover:text-foreground"
+      onPointerDown={event => event.preventDefault()}
+      onClick={() => { onClear(); inputRef.current?.focus({ preventScroll: true }); }}><X aria-hidden="true" className="size-4"/></button>}
+  </div>;
 }
 
 /** Matching pills communicate the open panel rather than the assigned project. */

@@ -3,6 +3,7 @@ import * as React from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MobileEntrySwipe } from "./mobile-entry-swipe";
+import { MobileContinueActions } from "./mobile-continue-actions";
 let root:ReturnType<typeof createRoot>,host:HTMLDivElement;
 beforeEach(()=>{vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT",true);host=document.createElement("div");document.body.append(host);root=createRoot(host);});
 afterEach(async()=>{await React.act(async()=>root.unmount());host.remove();vi.unstubAllGlobals();});
@@ -153,4 +154,21 @@ it("keeps an open menu open during vertical scrolling or a tiny reverse movement
  expect(host.querySelector('[data-open="true"]')).not.toBeNull();
  await pointer(surface,"pointerdown",300);await pointer(surface,"pointermove",291);await pointer(surface,"pointerup",291);
  expect(host.querySelector('[data-open="true"]')).not.toBeNull();expect(start).not.toHaveBeenCalled();
+});
+
+
+it("keeps earlier-start controls compact and side by side at keyboard height", async () => {
+ vi.stubGlobal("matchMedia",()=>({matches:true,addEventListener:vi.fn(),removeEventListener:vi.fn()}));
+ vi.stubGlobal("visualViewport",Object.assign(new EventTarget(),{height:240,offsetTop:0}));
+ const start=vi.fn();await React.act(async()=>root.render(<MobileContinueActions disabled={false} onStart={start}/>));
+ await React.act(async()=>host.querySelector<HTMLButtonElement>('[aria-label="Choose how many minutes ago to start"]')!.click());
+ const sheet=document.querySelector<HTMLElement>('[role="dialog"]')!;
+ const input=sheet.querySelector<HTMLInputElement>('[aria-label="Minutes ago"]')!;
+ const body=sheet.querySelector('[data-entry-action-body]')!;
+ const button=sheet.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+ expect(sheet.style.maxHeight).toBe("240px");expect(input.className).toContain("h-14");expect(input.className).toContain("w-28");
+ expect(body.contains(input)).toBe(true);expect(input.closest("form")!.contains(button)).toBe(true);expect(button.className).not.toContain("w-full");expect(button.form).toBe(input.closest("form"));
+ await React.act(async()=>{const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")!.set!;setter.call(input,"12");input.dispatchEvent(new Event("input",{bubbles:true}));});
+ expect(button.getAttribute("aria-label")).toBe("Start 12 min ago");
+ await React.act(async()=>button.click());expect(start).toHaveBeenCalledExactlyOnceWith(12);
 });
