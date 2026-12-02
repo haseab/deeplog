@@ -379,7 +379,7 @@ export function AppSettings({
 
   const menuItems = [
     { id: "general" as const, label: "General", icon: LayoutGrid },
-    { id: "recent-sync" as const, label: "Recent timer sync", icon: Check },
+    { id: "recent-sync" as const, label: "Device sync", icon: Check },
     { id: "shortcuts" as const, label: "Keyboard Shortcuts", icon: Keyboard },
     { id: "api-keys" as const, label: "API Keys", icon: Key },
     { id: "danger-zone" as const, label: "Danger Zone", icon: AlertTriangle },
