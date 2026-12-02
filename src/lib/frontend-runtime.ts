@@ -2,6 +2,8 @@ import type { ReactNode } from "react";
 import type { AnalyticsEntry } from "./bb-analytics-range";
 import type { SyncDiagnostic } from "./sync-diagnostics";
 import type { RefreshTimingReport } from "./refresh-timing-data";
+import type { EntryKeyboardReport } from "./deferred-entry-focus";
+import type { EntryOpenReport } from "./entry-open-timing";
 
 export type FrontendConnection = {
   active: boolean;
@@ -11,6 +13,7 @@ export type FrontendConnection = {
   reconnect: (token: string) => Promise<void>;
 };
 export type DeepLogFrontendHost = {
+  recentTimerSurface?: "bb";
   hideAppTitle?: boolean;
   isActive?: () => boolean;
   getPortalContainer?: () => HTMLElement | undefined;
@@ -21,6 +24,8 @@ export type DeepLogFrontendHost = {
   renderAnalyticsSettings?: () => ReactNode;
   reportSyncDiagnostic?: (value: SyncDiagnostic) => void;
   reportRefreshTiming?: (value: RefreshTimingReport) => void;
+  reportEntryKeyboardTiming?: (value: EntryKeyboardReport) => void;
+  reportEntryOpenTiming?: (value: EntryOpenReport) => void;
   timelineUrl?: (at: number) => string;
   dashboardUrl?: (start: string, end: string) => string;
 };

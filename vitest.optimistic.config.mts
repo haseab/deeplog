@@ -5,6 +5,11 @@ export default defineConfig({
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
   test: {
     include: [
+      "src/app/api/tracking/recent-timers/route.test.ts",
+      "src/lib/recent-timer-sync.test.ts",
+      "src/hooks/use-recent-timer-sync.test.tsx",
+      "src/lib/entry-open-timing.test.tsx",
+      "src/lib/deferred-entry-focus.test.ts",
       "src/components/sync-status-badge.test.tsx",
       "src/lib/local-tracker-cache.test.ts",
       "src/hooks/use-mobile-input-scroll.test.tsx",

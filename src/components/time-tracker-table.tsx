@@ -16,6 +16,7 @@ import { SearchBulkEditDialog, type SearchEntryEdit } from "./search-bulk-edit-d
 import { EntryViewContext } from "./entry-view-context";
 import { searchParamsForEntries, compareEntryOrder, type EntrySearch } from "@/lib/entry-search";
 import { useInfiniteScroll } from "@/hooks/use-infinite-scroll";
+import { useRecentTimerSync } from "@/hooks/use-recent-timer-sync";
 import { apiFetch } from "@/lib/api-fetch";
 import { TogglRateLimitError } from "@/lib/toggl-rate-limit";
 
@@ -2065,6 +2066,7 @@ export function TimeTrackerTable({
   const [multiSelectMenuOpen, setMultiSelectMenuOpen] = React.useState(false);
   const [bulkHistoryOpen, setBulkHistoryOpen] = React.useState(false);
   const [bulkAccount, setBulkAccount] = React.useState("");
+  useRecentTimerSync(bulkAccount);
   const bulkStoreRef = React.useRef<BulkTransactions | null>(null);
   const stageBulkRef = React.useRef<(changes: SearchEntryEdit[]) => boolean>(() => false);
   const [contextScrollEnabled, setContextScrollEnabled] = React.useState(false);
@@ -8872,8 +8874,8 @@ export function TimeTrackerTable({
           "overflow-auto overscroll-y-contain",
           specialMode ? "space-y-3 md:space-y-4" : "space-y-2 md:space-y-6",
           isFullscreen
-            ? "fixed inset-0 z-50 bg-background p-4 pb-28 md:pb-4 fullscreen-mode"
-            : "h-full min-h-0 flex-1 rounded-xl border-0 px-0 pb-28 pt-0 md:h-[calc(100vh-8rem)] md:border md:p-6 md:pt-0"
+            ? "fixed inset-0 z-50 bg-background p-4 pb-[calc(7rem+env(safe-area-inset-bottom))] md:pb-4 fullscreen-mode"
+            : "h-full min-h-0 flex-1 rounded-xl border-0 px-0 pb-[calc(7rem+env(safe-area-inset-bottom))] pt-0 md:h-[calc(100vh-8rem)] md:border md:p-6 md:pt-0"
         )}
         ref={tableRef}
         onWheel={() => { if (contextId) setContextScrollEnabled(true); }}

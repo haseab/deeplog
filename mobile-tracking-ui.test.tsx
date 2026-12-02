@@ -106,26 +106,19 @@ it("adds past time without invoking Stop", async () => {
   );
   expect(p.onStop).not.toHaveBeenCalled();
 });
-it("guards rapid stop taps while an acknowledgement is pending", async () => {
-  let finish!: (value: boolean) => void;
-  const p = {
-    ...props(),
-    current: { ...entry, stop: "", duration: -1 },
-    onStop: vi.fn(
-      () =>
-        new Promise<boolean>((resolve) => {
-          finish = resolve;
-        }),
-    ),
-  };
+it("shows one prominent New action in the live dock and opens a draft without stopping", async () => {
+  const p = { ...props(), current: { ...entry, stop: "", duration: -1 } };
   await React.act(async () => root.render(<MobileTimeTracker {...p} />));
-  await React.act(async () => {
-    button("Stop timer").click();
-    button("Stop timer").click();
-  });
-  expect(p.onStop).toHaveBeenCalledTimes(1);
-  await React.act(async () => finish(true));
+  const dock = document.querySelector('[data-testid="mobile-timer-dock"]')!;
+  expect(dock.querySelectorAll('button:not([aria-label="Edit running timer"])')).toHaveLength(1);
+  expect(dock.querySelector('[aria-label="Stop timer"]')).toBeNull();
+  const create = button("New timer");
+  expect(create.textContent).toBe("New");
+  await click(create);
+  expect(document.querySelector("textarea")).not.toBeNull();
+  expect(p.onStart).not.toHaveBeenCalled(); expect(p.onStop).not.toHaveBeenCalled();
 });
+
 it("selects frequent work into the draft without starting until submitted", async () => {
   const p = props();
   await React.act(async () => root.render(<MobileTimeTracker {...p} />));
@@ -163,7 +156,8 @@ it("keeps recents out of history and available inside the new timer drawer", asy
 it("accepts human durations and reports invalid input without closing the form", async () => {
   const p = props();
   await React.act(async () => root.render(<MobileTimeTracker {...p} />));
-  await click(button("Add past time"));
+  await click(button("Start timer"));
+  await click(button("Past time"));
   const submit = async () => React.act(async () => { document.querySelector("form")!.dispatchEvent(new Event("submit", {bubbles:true,cancelable:true})); });
   await setInput(document.querySelector<HTMLInputElement>('[aria-label="Duration"]')!, "oops"); await submit();
   expect(document.querySelector('[role="alert"]')?.textContent).toContain("duration"); expect(p.onStart).not.toHaveBeenCalled();
@@ -174,7 +168,8 @@ it("accepts human durations and reports invalid input without closing the form",
 it("does not offer an active Start action before the current timer is known", async () => {
   const p = props(); await React.act(async () => root.render(<MobileTimeTracker {...p} checking />));
   expect(button("Checking timer…").disabled).toBe(true);
-  expect(button("Add past time").disabled).toBe(false);
+  expect(document.querySelector('[aria-label="Add past time"]')).toBeNull();
+  expect(document.querySelector('[data-testid="mobile-timer-dock"]')!.querySelectorAll("button")).toHaveLength(1);
   expect(p.onStart).not.toHaveBeenCalled();
 });
 

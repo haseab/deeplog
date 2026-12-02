@@ -5,6 +5,8 @@ import { Button } from "./ui/button";
 import { MobileProjectChoices, MobileTagChoices } from "./mobile-entry-pickers";
 import { useMobileInputScroll } from "@/hooks/use-mobile-input-scroll";
 import { mobileTimerSuggestions } from "@/lib/mobile-timer-suggestions";
+import { descriptionCompletion } from "@/lib/description-sections";
+import { useRecentTimerRevision } from "@/hooks/use-recent-timer-revision";
 import type { RecentTimerEntry } from "@/lib/recent-timers-cache";
 import type { Project, Tag, TimeEntry } from "@/types";
 
@@ -18,12 +20,44 @@ type Props = {
 };
 export function MobileEntryComposer({ inputRef, description, onDescription, project, onProject, tagNames, onTags, projects, tags, entry, children }: Props) {
   useMobileInputScroll(inputRef, description, true);
+  const recentRevision = useRecentTimerRevision();
   const selectedProject = projects.find(item => item.name === project);
   const [pane, setPane] = React.useState<"suggestions" | "project" | "tags" | "details">("suggestions");
   const [caret, setCaret] = React.useState(description.length);
   const [highlighted, setHighlighted] = React.useState(0);
   const listId = React.useId();
-  const { completion, suggestions } = React.useMemo(() => mobileTimerSuggestions(description, caret, [entry]), [description, caret, entry]);
+  // Commit the local editor and allow a paint before reading/ranking optional
+  // history. A microtask or a single animation frame still blocks that paint.
+  const [matches, setMatches] = React.useState<{
+    description: string; caret: number; entry: TimeEntry;
+    suggestions: RecentTimerEntry[];
+  } | null>(null);
+  React.useEffect(() => {
+    let cancelled = false;
+    let secondFrame = 0;
+    let task: ReturnType<typeof setTimeout> | undefined;
+    const firstFrame = requestAnimationFrame(() => {
+      secondFrame = requestAnimationFrame(() => {
+        task = setTimeout(() => {
+          if (cancelled) return;
+          const result = mobileTimerSuggestions(description, caret, [entry]);
+          React.startTransition(() => {
+            if (!cancelled) setMatches({ description, caret, entry, suggestions: result.suggestions });
+          });
+        }, 0);
+      });
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(firstFrame);
+      cancelAnimationFrame(secondFrame);
+      clearTimeout(task);
+    };
+  }, [description, caret, entry, recentRevision]);
+  const completion = descriptionCompletion(description, caret);
+  // Never apply a suggestion computed for an older draft or selected entry.
+  const suggestions = matches?.description === description && matches.caret === caret && matches.entry === entry
+    ? matches.suggestions : [];
   const focus = () => inputRef.current?.focus({ preventScroll: true });
   const choose = (suggestion: RecentTimerEntry) => {
     if (!completion) return;

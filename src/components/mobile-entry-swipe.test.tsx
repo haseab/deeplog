@@ -75,3 +75,47 @@ it("can finish a full swipe from an already revealed row",async()=>{
  await pointer(surface,"pointerdown",210);await pointer(surface,"pointermove",330);await pointer(surface,"pointerup",330);
  expect(start).toHaveBeenCalledExactlyOnceWith(0);expect(host.querySelector('[data-open="false"]')).not.toBeNull();
 });
+
+it("finishes a swipe across the row after capture loss and movement outside its surface", async () => {
+ const start=vi.fn(),edit=vi.fn(); await React.act(async()=>root.render(<MobileEntrySwipe disabled={false} onStart={start}><button onClick={edit}>Edit</button></MobileEntrySwipe>));
+ const surface=host.querySelector('[style]')!,row=surface.querySelector('button')!;
+ await pointer(row,"pointerdown",20); await pointer(row,"pointermove",100);
+ await pointer(surface,"lostpointercapture",100);
+ await pointer(document.body,"pointermove",330); await pointer(document.body,"pointerup",330);
+ await pointer(surface,"pointerup",330);
+ await React.act(async()=>row.dispatchEvent(new MouseEvent("click",{bubbles:true})));
+ expect(start).toHaveBeenCalledExactlyOnceWith(0); expect(edit).not.toHaveBeenCalled();
+ expect(host.querySelector('[data-open="false"]')).not.toBeNull();
+});
+it("does not handle another pointer or a release after the row unmounts", async () => {
+ const start=vi.fn();await React.act(async()=>root.render(<MobileEntrySwipe disabled={false} onStart={start}><button>Edit</button></MobileEntrySwipe>));
+ const row=host.querySelector('[style] button')!;
+ await pointer(row,"pointerdown",20);
+ const foreign=new MouseEvent("pointerup",{bubbles:true,clientX:330});Object.defineProperty(foreign,"pointerId",{value:2});
+ await React.act(async()=>document.body.dispatchEvent(foreign));expect(start).not.toHaveBeenCalled();
+ await pointer(document.body,"pointermove",330);
+ await React.act(async()=>root.render(null));await pointer(document.body,"pointerup",330);
+ expect(start).not.toHaveBeenCalled();
+});
+
+it("reserves row gestures from a parent drawer without blocking unrelated navigation or scrolling", async () => {
+ const start=vi.fn(),drawer=vi.fn();
+ // The host's drawer recognizer opts out before starting either pointer or touch
+ // tracking when a descendant owns a nested gesture.
+ const recognize=(event:Event)=>{if(!(event.target as Element).closest('[data-vaul-no-drag]'))drawer();};
+ document.addEventListener("pointerdown",recognize,true); document.addEventListener("touchstart",recognize,true);
+ try {
+  await React.act(async()=>root.render(<MobileEntrySwipe disabled={false} onStart={start}><button><span>Edit</span></button></MobileEntrySwipe>));
+  const text=host.querySelector('[style] button span')!;
+  await pointer(text,"pointerdown",20,40);
+  const touch=new Event("touchstart",{bubbles:true,cancelable:true});text.dispatchEvent(touch);
+  expect(touch.defaultPrevented).toBe(false);expect(drawer).not.toHaveBeenCalled();
+  await pointer(document.body,"pointermove",330,40);await pointer(document.body,"pointerup",330,40);
+  expect(start).toHaveBeenCalledExactlyOnceWith(0);expect(drawer).not.toHaveBeenCalled();
+  await pointer(text,"pointerdown",20,40);
+  const scroll=new MouseEvent("pointermove",{bubbles:true,cancelable:true,clientX:25,clientY:150});Object.defineProperty(scroll,"pointerId",{value:1});
+  document.body.dispatchEvent(scroll);expect(scroll.defaultPrevented).toBe(false);
+  await pointer(document.body,"pointercancel",25,150);
+  await pointer(document.body,"pointerdown",20,40);expect(drawer).toHaveBeenCalledTimes(1);
+ } finally {document.removeEventListener("pointerdown",recognize,true);document.removeEventListener("touchstart",recognize,true);}
+});

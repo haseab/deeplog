@@ -1,4 +1,5 @@
 "use client";
+import { useRecentTimerRevision } from "@/hooks/use-recent-timer-revision";
 
 import * as React from "react";
 import type { DescriptionCompletion } from "@/lib/description-sections";
@@ -67,19 +68,21 @@ export function RecentTimersPopover({
   refreshRevision = 0,
   children,
 }: RecentTimersPopoverProps) {
+  const syncedRevision = useRecentTimerRevision();
   const [recentTimers, setRecentTimers] = React.useState<RecentTimerEntry[]>([]);
   const timerItemRefs = React.useRef<Array<HTMLDivElement | null>>([]);
 
   const refreshTimers = React.useCallback((): RecentTimerEntry[] => {
     // Re-read local storage when a keyboard ranking reset increments this revision.
     void refreshRevision;
+    void syncedRevision;
     const results = completionContext ? searchDescriptionSections(completionContext, maxResults) : descriptionItemsOnly
       ? searchDescriptionItems(searchQuery, maxResults)
       : searchRecentTimers(searchQuery, maxResults);
     setRecentTimers(results);
     onTimersChange?.(results);
     return results;
-  }, [searchQuery, maxResults, onTimersChange, refreshRevision, descriptionItemsOnly, completionContext]);
+  }, [searchQuery, maxResults, onTimersChange, refreshRevision, syncedRevision, descriptionItemsOnly, completionContext]);
 
   React.useEffect(() => {
     if (!open) return;
