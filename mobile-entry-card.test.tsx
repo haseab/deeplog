@@ -108,7 +108,7 @@ it("keeps list read-only and cancels description changes without saving", async 
   expect(document.querySelector('[role="dialog"]')?.getAttribute("aria-modal")).toBe("true");
   expect(document.activeElement).toBe(document.querySelector("textarea"));
   await change("Activity description", "Changed");
-  await click("Cancel");
+  await click("Hide keyboard");
   expect(p.onDescription).not.toHaveBeenCalled();
   expect(document.querySelector('[role="dialog"]')).not.toBeNull();
   expect(document.activeElement).not.toBe(document.querySelector("textarea"));
@@ -211,10 +211,10 @@ it("edits four fields in one sheet and one Save, without touching times", async 
 it("validates the combined form before applying any fields", async () => {
   const p = props();
   await React.act(async () => root.render(<MobileEntryCard {...p} />));
-  await click("Edit entry"); await change("Activity description", "Keep draft"); await click("Cancel"); await change("Start", "2026-01-01T04:00:00"); await save();
+  await click("Edit entry"); await change("Activity description", "Keep draft"); await click("Hide keyboard"); await change("Start", "2026-01-01T04:00:00"); await save();
   expect(document.querySelector('[role="alert"]')).not.toBeNull();
   for (const fn of [p.onDescription,p.onDuration,p.onProject,p.onTags]) expect(fn).not.toHaveBeenCalled();
-  await click("Cancel"); expect(p.onDescription).not.toHaveBeenCalled();
+  await click("Hide keyboard"); expect(p.onDescription).not.toHaveBeenCalled();
 });
 it("does not adjust a running timer when only its description changes", async () => {
   const p = props(); p.entry = {...entry, stop: "", duration: -1};
@@ -282,7 +282,7 @@ it("cancels autocomplete and project/tag draft changes together",async()=>{
   await React.act(async()=>root.render(<MobileEntryCard {...p}/>));await click("Edit entry");
   await change("Activity description","Temporary activity");await click("Choose project");await click("No Project");await click("Choose tags");
   await React.act(async()=>document.querySelector<HTMLInputElement>('input[type="checkbox"][name="tags"]')!.click());
-  await click("Cancel");for(const callback of [p.onDescription,p.onProject,p.onTags])expect(callback).not.toHaveBeenCalled();
+  await click("Hide keyboard");for(const callback of [p.onDescription,p.onProject,p.onTags])expect(callback).not.toHaveBeenCalled();
   await click("Close"); await click("Edit entry");expect(document.querySelector("textarea")?.value).toBe(entry.description);
   expect(document.querySelector('[aria-label="Choose project"]')?.textContent).toContain(entry.project_name);
 });
@@ -333,7 +333,7 @@ it("opens and edits offline before optional history work and cancels stale searc
   expect(search).toHaveBeenCalledTimes(1);
   expect(search).toHaveBeenLastCalledWith("Latest draft", expect.any(Number), [entry]);
   await change("Activity description", "Cancelled draft");
-  await click("Cancel");
+  await click("Hide keyboard");
   await frame(); await frame();
   expect(search).toHaveBeenCalledTimes(1);
   await click("Edit entry");
@@ -354,7 +354,7 @@ it("primes input without a keyboard on open and preserves editing and cancellati
   await React.act(async () => textarea.focus());
   expect(document.activeElement).toBe(textarea);
   await change("Activity description", "Explicitly edited draft");
-  await click("Cancel");
+  await click("Hide keyboard");
   expect(p.onDescription).not.toHaveBeenCalled();
   expect(document.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("Explicitly edited draft");
   await click("Close");
@@ -389,7 +389,7 @@ it("acknowledges finger-down and mounts synchronously without opening the keyboa
   expect(document.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe(entry.description);
   expect(button.hasAttribute("data-press-feedback")).toBe(false);
   expect(document.activeElement).toBe(document.querySelector("textarea"));
-  await click("Cancel");
+  await click("Hide keyboard");
 });
 
 it("clears press feedback on scrolling or cancellation and suppresses a following pointer click", async () => {
@@ -421,7 +421,7 @@ it("starts once by swiping the actual entry button without opening the editor", 
  expect(document.querySelector('[role="dialog"]')).toBeNull();
  await React.act(async()=>{pointer(button,"pointerdown",40,40);pointer(button,"pointerup",40,40);button.dispatchEvent(new MouseEvent("click",{bubbles:true,detail:1}));});
  expect(document.querySelector('[role="dialog"]')).not.toBeNull();
- await click("Cancel");
+ await click("Hide keyboard");
 });
 
 it("marks only the currently open toolbar panel as selected",async()=>{
@@ -435,9 +435,9 @@ it("marks only the currently open toolbar panel as selected",async()=>{
  await click("Choose tags");expect(active()).toEqual(["Entry options"]);
 });
 
-it("Cancel unfocuses the description and reveals Details without closing or discarding",async()=>{
+it("Hide keyboard unfocuses the description and reveals Details without closing or discarding",async()=>{
  const p=props();await React.act(async()=>root.render(<MobileEntryCard {...p}/>));await click("Edit entry");
- await change("Activity description","Retained draft");await click("Cancel");
+ await change("Activity description","Retained draft");await click("Hide keyboard");
  expect(document.querySelector('[aria-label="Description suggestions"]')).toBeNull();
  expect(document.querySelector('[aria-label="Time controls"]')).not.toBeNull();
  expect(document.querySelector('[aria-label="Entry options"]')!.getAttribute("aria-pressed")).toBe("true");
@@ -451,37 +451,37 @@ const digitSwipe=async(label:string,pixels:number)=>{
  await send("pointerdown",100);await send("pointermove",100-pixels);await send("pointerup",100-pixels);
 };
 it("swipes individual time digits locally and only writes the adjusted range on Save",async()=>{
- const p=props();await React.act(async()=>root.render(<MobileEntryCard {...p}/>));await click("Edit entry");await click("Cancel");
+ const p=props();await React.act(async()=>root.render(<MobileEntryCard {...p}/>));await click("Edit entry");await click("Hide keyboard");
  await digitSwipe("Start minutes",24);
  expect(document.querySelector<HTMLInputElement>('[aria-label="Start minutes"]')!.value).toBe("02");expect(document.querySelector<HTMLInputElement>('[aria-label="Duration minutes"]')!.value).toBe("58");
  expect(p.onTime).not.toHaveBeenCalled();await save();expect(p.onTime).toHaveBeenCalledExactlyOnceWith("2026-01-01T10:02:00.000Z",entry.stop);
 });
 it("moves a whole block across midnight without changing its duration",async()=>{
  const p={...props(),entry:{...entry,start:"2026-01-02T08:00:00Z",stop:"2026-01-02T08:04:00Z",duration:240}};
- await React.act(async()=>root.render(<MobileEntryCard {...p}/>));await click("Edit entry");await click("Cancel");
+ await React.act(async()=>root.render(<MobileEntryCard {...p}/>));await click("Edit entry");await click("Hide keyboard");
  await click("Move time block earlier by one minute");expect(document.querySelector<HTMLInputElement>('[aria-label="Start date"]')!.value).toBe("2026-01-01");
  expect(document.querySelector<HTMLInputElement>('[aria-label="Duration minutes"]')!.value).toBe("04");
  await save();expect(p.onTime).toHaveBeenCalledExactlyOnceWith("2026-01-02T07:59:00.000Z","2026-01-02T08:03:00.000Z");
 });
 it("extends duration with its own swipe controls while keeping the start",async()=>{
- const p=props();await React.act(async()=>root.render(<MobileEntryCard {...p}/>));await click("Edit entry");await click("Cancel");await digitSwipe("Duration minutes",12);
+ const p=props();await React.act(async()=>root.render(<MobileEntryCard {...p}/>));await click("Edit entry");await click("Hide keyboard");await digitSwipe("Duration minutes",12);
  await save();expect(p.onTime).toHaveBeenCalledExactlyOnceWith("2026-01-01T10:00:00Z","2026-01-01T11:01:00.000Z");
 });
 it("Save and snap uses the existing both-boundaries handler even for unchanged times",async()=>{
- const p={...props(),onTimeSnap:vi.fn()};await React.act(async()=>root.render(<MobileEntryCard {...p}/>));await click("Edit entry");await click("Cancel");
+ const p={...props(),onTimeSnap:vi.fn()};await React.act(async()=>root.render(<MobileEntryCard {...p}/>));await click("Edit entry");await click("Hide keyboard");
  const form=document.querySelector("form")!,submitter=document.querySelector<HTMLButtonElement>('button[value="snap"]')!;
  await React.act(async()=>form.dispatchEvent(new SubmitEvent("submit",{bubbles:true,cancelable:true,submitter})));
  expect(p.onTimeSnap).toHaveBeenCalledExactlyOnceWith(entry.start,entry.stop,"both");expect(p.onTime).not.toHaveBeenCalled();
 });
 it("duration adjustments on a running timer move its start without stopping it",async()=>{
  vi.spyOn(Date,"now").mockReturnValue(Date.parse("2026-01-01T11:00:00Z"));
- const p={...props(),entry:{...entry,stop:"",duration:-1}};await React.act(async()=>root.render(<MobileEntryCard {...p}/>));await click("Edit entry");await click("Cancel");
+ const p={...props(),entry:{...entry,stop:"",duration:-1}};await React.act(async()=>root.render(<MobileEntryCard {...p}/>));await click("Edit entry");await click("Hide keyboard");
  expect(document.querySelector<HTMLButtonElement>('[aria-label="Move time block later by one minute"]')!.disabled).toBe(true);
  await digitSwipe("Duration minutes",12);await save();expect(p.onTime).toHaveBeenCalledExactlyOnceWith("2026-01-01T09:59:00.000Z",null);expect(p.onStop).not.toHaveBeenCalled();
 });
 
 it("has only Start, End and Duration rows and animates swiped digits",async()=>{
- const p=props();await React.act(async()=>root.render(<MobileEntryCard {...p}/>));await click("Edit entry");await click("Cancel");
+ const p=props();await React.act(async()=>root.render(<MobileEntryCard {...p}/>));await click("Edit entry");await click("Hide keyboard");
  const controls=document.querySelector('[aria-label="Time controls"]')!;
  expect(Array.from(controls.querySelectorAll('[data-time-row]')).map(row=>row.getAttribute('data-time-row'))).toEqual(["start","end","duration"]);
  expect(document.querySelector('[data-mobile-entry-fields]')!.textContent).not.toMatch(/Exact times and duration|Edit times|More actions/);
@@ -491,14 +491,32 @@ it("has only Start, End and Duration rows and animates swiped digits",async()=>{
 });
 it("respects reduced motion while still adjusting digits",async()=>{
  vi.stubGlobal("matchMedia",(query:string)=>({matches:query.includes("prefers-reduced-motion"),addEventListener:vi.fn(),removeEventListener:vi.fn()}));
- await React.act(async()=>root.render(<MobileEntryCard {...props()}/>));await click("Edit entry");await click("Cancel");
+ await React.act(async()=>root.render(<MobileEntryCard {...props()}/>));await click("Edit entry");await click("Hide keyboard");
  const input=document.querySelector<HTMLInputElement>('[aria-label="Start minutes"]')!,display=input.parentElement!.querySelector('[data-time-digit-display]')!;
  const animate=vi.fn(()=>({cancel:vi.fn()}));Object.defineProperty(display,"animate",{value:animate,configurable:true});
  await digitSwipe("Start minutes",12);expect(input.value).toBe("01");expect(animate).not.toHaveBeenCalled();
 });
-it("Cancel also dismisses a focused time digit without closing the editor",async()=>{
- await React.act(async()=>root.render(<MobileEntryCard {...props()}/>));await click("Edit entry");await click("Cancel");
+it("Hide keyboard also dismisses a focused time digit without closing the editor",async()=>{
+ await React.act(async()=>root.render(<MobileEntryCard {...props()}/>));await click("Edit entry");await click("Hide keyboard");
  const minutes=document.querySelector<HTMLInputElement>('[aria-label="Start minutes"]')!;
  await React.act(async()=>minutes.focus());expect(document.activeElement).toBe(minutes);
- await click("Cancel");expect(document.activeElement).not.toBe(minutes);expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+ await click("Hide keyboard");expect(document.activeElement).not.toBe(minutes);expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+});
+
+
+it("clears the description locally and keeps the field focused", async () => {
+ const p=props();await React.act(async()=>root.render(<MobileEntryCard {...p}/>));await click("Edit entry");
+ const input=document.querySelector<HTMLTextAreaElement>("textarea")!;
+ await React.act(async()=>input.focus());await click("Clear description");
+ expect(input.value).toBe("");expect(document.activeElement).toBe(input);
+ expect(p.onDescription).not.toHaveBeenCalled();expect(document.querySelector('[aria-label="Clear description"]')).toBeNull();
+});
+it("selects a word on double tap and a line on triple tap", async () => {
+ await React.act(async()=>root.render(<MobileEntryCard {...props()}/>));await click("Edit entry");
+ const input=document.querySelector<HTMLTextAreaElement>("textarea")!;
+ await change("Activity description","First line\nSecond example line\nLast line");
+ await React.act(async()=>{input.setSelectionRange(20,20);input.dispatchEvent(new MouseEvent("click",{bubbles:true,detail:2}));});
+ expect(input.value.slice(input.selectionStart,input.selectionEnd)).toBe("example");
+ await React.act(async()=>input.dispatchEvent(new MouseEvent("click",{bubbles:true,detail:3})));
+ expect(input.value.slice(input.selectionStart,input.selectionEnd)).toBe("Second example line");
 });

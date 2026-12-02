@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { Keyboard, ChevronDown } from "lucide-react";
 import { flushSync } from "react-dom";
 import { focusEntryAfterPaint } from "@/lib/deferred-entry-focus";
 import { MobileTimeControls } from "./mobile-time-controls";
@@ -363,10 +364,12 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
                   type="button"
                   onPointerDown={event => event.preventDefault()}
                   variant="outline"
+                  aria-label="Hide keyboard"
+                  title="Hide keyboard"
                   className="h-11 rounded-lg px-2 text-xs"
                   onClick={() => { cancelKeyboard.current?.(); const focused = title.current?.ownerDocument.activeElement; if (focused instanceof HTMLElement && title.current?.closest("[data-mobile-entry-drawer]")?.contains(focused)) focused.blur(); if (!descriptionLocked) setField("entry"); requestDetails(); }}
                 >
-                  Cancel
+                  <span aria-hidden="true" className="flex flex-col items-center"><Keyboard className="size-4"/><ChevronDown className="-mt-1 size-3"/></span>
                 </Button>
                 <Button
                   type="submit"

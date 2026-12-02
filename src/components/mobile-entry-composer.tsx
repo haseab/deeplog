@@ -80,6 +80,7 @@ export function MobileEntryComposer({ inputRef, description, onDescription, proj
   const toggle = (next: typeof pane) => { inputRef.current?.blur(); setFocused(false); setPane(pane === next ? "details" : next); };
   return <div className="flex min-h-0 flex-1 flex-col gap-2" data-mobile-entry-composer>
     <MobileEntryDescription inputRef={inputRef} aria-controls={focused && pane === "suggestions" ? listId : undefined} value={description}
+      onClear={() => { onDescription(""); setCaret(0); setHighlighted(0); }}
       onChange={event => { onDescription(event.target.value); setCaret(event.target.selectionStart); setHighlighted(0); }}
       onFocus={() => { setFocused(true); setPane("suggestions"); }}
       onBlur={() => { setFocused(false); setPane(current => current === "suggestions" ? "details" : current); }}
