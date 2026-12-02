@@ -19,6 +19,7 @@ public struct GapReplay: Codable, Equatable, Sendable {
     public var saveErrors = 0
     public var missingRangeReceipts = 0
     public var errors: [GapPageError] = []
+    public var cursor:ReplayCursor?
 }
 
 public struct GapPageError: Codable, Equatable, Sendable {
@@ -53,13 +54,15 @@ public struct GapRecovery: Codable, Equatable, Sendable {
         self.stream = stream; firstMissing = first; missingCount = count
         unsuccessfulPasses = 0; retryAt = nil; revision &+= 1
     }
-    @discardableResult public mutating func begin(goal: UInt64, at now: Date) -> Bool {
+    @discardableResult public mutating func begin(goal: UInt64, from:UInt64?=nil, at now: Date) -> Bool {
         guard mayBegin(at: now), let firstMissing, missingCount > 0, goal >= firstMissing else { return false }
         active = GapReplay(startedAt: now, firstMissing: firstMissing, missingCount: missingCount, goal: goal)
+        active!.cursor=ReplayCursor(first:from ?? firstMissing,goal:goal,at:now)
         retryAt = nil; revision &+= 1; return true
     }
     public mutating func received(page: UInt64, inserted: Bool, at now: Date = Date()) {
         guard active != nil else { return }
+        active!.cursor?.receive(page,at:now)
         active!.received += 1
         active!.firstReceived = active!.firstReceived ?? page
         if active!.highestReceived.map({page > $0}) ?? true {active!.lastAdvancedAt=now}
@@ -74,6 +77,7 @@ public struct GapRecovery: Codable, Equatable, Sendable {
         if reason == "firmware_read_error" {firmwareErrorCount += 1} else {rejectedCount += 1}
         revision &+= 1
         guard active != nil else {return}
+        if reason == "firmware_read_error",let page {active!.cursor?.receive(page,at:now)}
         if reason == "firmware_read_error" { active!.firmwareErrors += 1 }
         else if reason == "save_error" { active!.saveErrors += 1 }
         else { active!.rejected += 1 }
@@ -81,6 +85,7 @@ public struct GapRecovery: Codable, Equatable, Sendable {
     }
     public func stopReason(at now: Date, savesDrained: Bool) -> String? {
         guard let active else { return nil }
+        if let cursor=active.cursor {return cursor.stopReason(at:now,savesDrained:savesDrained)}
         // A frozen goal prevents continuing live pages from prolonging replay.
         if savesDrained, let highest = active.highestReceived, highest >= active.goal { return "range_replayed" }
         // Bound lack of forward progress, not healthy replay duration. A large
@@ -92,7 +97,7 @@ public struct GapRecovery: Codable, Equatable, Sendable {
         guard var pass = active else { return }
         pass.endedAt = now; pass.outcome = outcome
         history.append(pass); history = Array(history.suffix(8)); active = nil
-        if outcome != "gap_changed" && outcome != "stream_changed" {
+        if outcome != "gap_changed" && outcome != "stream_changed" && outcome != "app_interrupted" {
             unsuccessfulPasses = min(unsuccessfulPasses + 1, 10)
             // One immediate second attempt, then 1, 2, 4, 5 minute pauses.
             if unsuccessfulPasses >= 2 {

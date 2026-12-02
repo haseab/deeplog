@@ -2,10 +2,21 @@
 
 A native iPhone timeline, transcript reader and background Pendant collector. Requires iOS 17 or newer. AccessorySetupKit recovery requires iOS 18 or newer.
 
+Normal collection enables concurrent live delivery and stored-page backfill.
+Backfill freezes its device page range and tracks unique observations within it;
+new live pages outside that range never complete or refresh its watchdog. Failed
+reads count only as traversal evidence, never saved audio. During backfill retry
+pauses, live-only mode remains enabled. Newly saved live pages get a separate
+two-second packaging opportunity even while duplicate backlog receipts continue.
+`transfer-cursors.json` provides content-free live and backfill diagnostics.
+All storage acknowledgements and deletions still require contiguous confirmed
+custody. Restarting the app records an interruption without adding a new retry
+penalty; actual transport and storage faults retain their backoff.
+
 An opt-in `--pendant-dual-mode-probe` launch argument runs one transport test:
 30 seconds of batch-only transfer, 60 seconds with batch and live flags enabled,
-then a 30-second batch restoration sample. Metadata is saved locally in
-`transfer-mode-probe.json`. Normal launches remain batch-only. During the probe,
+then a 30-second batch restoration sample before returning to normal combined delivery. Metadata is saved locally in
+`transfer-mode-probe.json`. Normal launches enable batch and live delivery together. During the probe,
 interleaved live page IDs do not drive the sequential batch-read watchdog; GATT,
 status and connection checks remain active. Missed restoration or a connection
 interruption produces an incomplete result, not a successful comparison.

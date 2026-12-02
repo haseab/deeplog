@@ -1,7 +1,7 @@
 import Foundation
 
 /// Compact intervals of known pages. Missing ranges remain explicit.
-public struct PageCoverage:Sendable {
+public struct PageCoverage:Codable,Equatable,Sendable {
     public private(set) var ranges:[ClosedRange<UInt64>]=[]
     public init(indices:[UInt64]=[]) {for index in indices.sorted(){insert(index...index)}}
     public mutating func insert(_ added:ClosedRange<UInt64>) {

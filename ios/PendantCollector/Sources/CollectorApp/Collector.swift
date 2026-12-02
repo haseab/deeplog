@@ -29,6 +29,15 @@ import CollectorCore
     @ObservationIgnored private var probeRun=UUID().uuidString
     @ObservationIgnored private var probeStartupAttempts=0
     @ObservationIgnored private var probeStartupAt=Date.distantPast
+    private(set) var backfillActive=false
+    private(set) var lastLivePageAt:Date?
+    private(set) var liveThrough:UInt64?
+    private(set) var transferCursors:TransferCursorSnapshot?
+    @ObservationIgnored private var backfillCursor:ReplayCursor?
+    @ObservationIgnored private var liveBoundary:UInt64?
+    @ObservationIgnored private var nextBackfillAt=Date.distantPast
+    @ObservationIgnored private var cursorSavedAt=Date.distantPast
+    @ObservationIgnored private var liveFlush:Task<Void,Never>?
     var pendingUploads=0
     var pendingAudioSeconds:Double?=0
     private var control=CollectionControl()
@@ -116,9 +125,6 @@ import CollectorCore
     private(set) var serverStatusError:String?
     private(set) var localQueueObservedAt:Date?
     @ObservationIgnored private var readCount=0
-    @ObservationIgnored private var flushPartial=false
-    @ObservationIgnored private var target:UInt64?
-    @ObservationIgnored private var completedReadThrough:UInt64?
     @ObservationIgnored private var timer:Timer?
     @ObservationIgnored private var synchronizing=false
     @ObservationIgnored private var syncAgain=false
@@ -245,11 +251,13 @@ import CollectorCore
                 return first
             }
             gapReplay.observeGap(stream:stream.id,first:hole,count:hole == nil ? 0:missing.leadingGap,at:Date())
-            if downloading,gapReplay.active==nil,let goal=progress.lastCompletePage {gapReplay.begin(goal:goal,at:Date())}
+            if backfillActive,gapReplay.active==nil,let cursor=backfillCursor {gapReplay.begin(goal:cursor.goal,from:cursor.first,at:Date())}
             persistGapRecovery()
         }
         progress=CollectionProgress(oldest:storage.oldest,newest:storage.newest,free:storage.free,total:storage.total,savedThrough:through,missingPages:missing?.count)
-        health.observeRead(lastComplete:downloading && modeProbe?.running != true ? progress.lastCompletePage:nil,savedThrough:through,at:Date())
+        health.observeRead(lastComplete:downloading && backfillActive && modeProbe?.running != true ? backfillCursor?.goal:nil,
+            savedThrough:nil,progress:backfillCursor?.observedCount,at:Date())
+        persistTransferCursors()
     }
     private func observeContact() {
         let now=Date()
@@ -435,9 +443,11 @@ import CollectorCore
         gapReplay.finish(outcome:"connection_interrupted",at:Date());persistGapRecovery(force:true)
         transportGeneration &+= 1
         tx=nil;writes.reset();counter=0;assembler=Wire.Reassembler();downloading=false
+        backfillActive=false;backfillCursor=nil;liveBoundary=nil;nextBackfillAt=Date.distantPast
+        liveFlush?.cancel();liveFlush=nil
         tailFlush?.cancel();tailFlush=nil;counterCheck?.cancel();counterCheck=nil
         health.resetLink();acknowledgements.resetLink();counters.reset();storageObservations.reset();verifyingCounters=false;storageConfirmedGeneration=nil
-        target=nil;completedReadThrough=nil;pendingStorage=nil;coverageObservedAt=Date.distantPast
+        pendingStorage=nil;coverageObservedAt=Date.distantPast
         uploadedThrough=nil;transcribedThrough=nil;releasedThrough=nil;processingConfirmedThrough=nil;checkpointObservedAt=nil
     }
     private func lostConnection(_ device:CBPeripheral){
@@ -526,6 +536,7 @@ import CollectorCore
             case .rejected(let page,let reason,let code):
                 observeContact()
                 gapReplay.rejected(page:page,reason:reason,firmwareCode:code)
+                if backfillActive,reason=="firmware_read_error",let page {backfillCursor?.receive(page,at:Date())}
                 persistGapRecovery()
             }
             return
@@ -580,11 +591,12 @@ import CollectorCore
         let generation=transportGeneration
         observeBattery(Wire.pageBattery(payload));observeContact()
         if lastPageReceived.map({Date().timeIntervalSince($0)>=1}) ?? true {lastPageReceived=Date()}
+        let liveCandidate=index>(backfillCursor?.goal ?? liveBoundary ?? UInt64.max)
+        let pageSeconds=Wire.audioDuration(payload)
         let saveStarted=Date()
         saving+=1;readCount+=1
         peakSaving=max(peakSaving,saving)
         observeSaveFeedback()
-        if target.map({index >= $0})==true {target=nil;completedReadThrough=index;flushPartial=true}
         Task {
             var handedOff=false
             var serviceMilliseconds:Double?
@@ -592,7 +604,13 @@ import CollectorCore
                 let result=try await store.appendForCollection(payload,index:index,pendant:stream.pendant,stream:stream.id,minimumPages:bundleThreshold)
                 if generation==transportGeneration,self.stream?.id==stream.id {
                     gapReplay.received(page:index,inserted:result.inserted)
-                    modeProbe?.page(index:index,recordedMs:Wire.pageRecordedMs(payload),audio:(Wire.audioDuration(payload) ?? 0)>0,at:Date())
+                    if backfillActive {backfillCursor?.receive(index,at:Date())}
+                    if liveCandidate {
+                        liveThrough=max(liveThrough ?? index,index)
+                        if result.inserted,(pageSeconds ?? 0)>0 {lastLivePageAt=Date()}
+                    }
+                    persistTransferCursors()
+                    modeProbe?.page(index:index,recordedMs:Wire.pageRecordedMs(payload),audio:(pageSeconds ?? 0)>0,at:Date())
                     persistModeProbe()
                 }
                 transferReceipts.record(inserted:result.inserted)
@@ -602,14 +620,16 @@ import CollectorCore
                 handedOff=result.bundled
                 if result.bundled {uploadHandoffCount+=1}
                 if generation==transportGeneration,self.stream?.id==stream.id,downloading,modeProbe?.running != true {
-                    health.observeRead(lastComplete:progress.lastCompletePage,savedThrough:lastDurablePage,verifiedPage:index,at:Date())
+                    health.observeRead(lastComplete:backfillActive ? backfillCursor?.goal:nil,savedThrough:nil,
+                        progress:backfillCursor?.observedCount,at:Date())
                 }
                 if result.inserted,
                 generation==transportGeneration,self.stream?.id==stream.id {
                 pagesSaved+=1
+                if liveCandidate {scheduleLiveFlush()}
                 control.clearRetry()
                 if issue=="A recording could not be saved. Originals are retained; transfer will retry automatically." {issue=""}
-                if let seconds=Wire.audioDuration(payload),seconds>0,
+                if let seconds=pageSeconds,seconds>0,
                    lastAudioReceived.map({Date().timeIntervalSince($0)>=1}) ?? true {
                     lastAudioReceived=Date()
                     UserDefaults.standard.set(lastAudioReceived!.timeIntervalSince1970,forKey:"collector.lastAudioReceived")
@@ -629,7 +649,7 @@ import CollectorCore
                     modeProbe?.saveFailed();persistModeProbe()
                     gapReplay.rejected(page:index,reason:"save_error")
                     gapReplay.finish(outcome:"save_failed",at:Date());persistGapRecovery(force:true)
-                    control.storageFailure(at:Date());downloading=false;health.observeRead(lastComplete:nil,savedThrough:nil,at:Date());send(.recordOnly)
+                    control.storageFailure(at:Date());downloading=false;backfillActive=false;health.observeRead(lastComplete:nil,savedThrough:nil,at:Date());send(.recordOnly)
                 }
                 issue="A recording could not be saved. Originals are retained; transfer will retry automatically."
                 status="Transfer interrupted. Retrying automatically."
@@ -645,7 +665,7 @@ import CollectorCore
             if Date().timeIntervalSince(coverageObservedAt)>=2 {
                 coverageObservedAt=Date();await updateProgress()
             }
-            if gapReplay.stopReason(at:Date(),savesDrained:saving==0) != nil {
+            if backfillActive,backfillCursor?.stopReason(at:Date(),savesDrained:saving==0) != nil {
                 await updateProgress()
                 guard generation==transportGeneration,self.stream?.id==stream.id else{return}
                 stopGapReplayIfNeeded()
@@ -654,10 +674,7 @@ import CollectorCore
             // Capture the drain before yielding above. A new Bluetooth burst must
             // not erase the opportunity to package the previous burst's tail.
             if drained {
-                if !downloading || flushPartial {
-                    let through=completedReadThrough;completedReadThrough=nil
-                    flushPartial=false;readCount=0;await flush(readThrough:through)
-                }
+                if !downloading {readCount=0;await flush()}
                 else if readCount>=bundleThreshold {readCount=0;await flush(complete:false)}
                 else {
                     tailFlush?.cancel()
@@ -670,7 +687,7 @@ import CollectorCore
             }
         }
         if saving>512 {
-            downloading=false;health.observeRead(lastComplete:nil,savedThrough:nil,at:Date());send(.recordOnly);issue="Saving is falling behind. Collection will retry from retained Pendant pages."
+            downloading=false;backfillActive=false;health.observeRead(lastComplete:nil,savedThrough:nil,at:Date());send(.recordOnly);issue="Saving is falling behind. Collection will retry from retained Pendant pages."
         }
     }
     private func handleStorage(_ storage:Wire.Storage,generation:UInt64,observation:UInt64)async {
@@ -701,7 +718,7 @@ import CollectorCore
                 case .unchanged:verifyingCounters=false
                 case .confirm:
                     verifyingCounters=true;storageConfirmedGeneration=nil;acknowledgements.resetLink();writes.removePendingAcknowledgements()
-                    if downloading {downloading=false;health.observeRead(lastComplete:nil,savedThrough:nil,at:Date());send(.recordOnly)}
+                    if downloading {downloading=false;backfillActive=false;health.observeRead(lastComplete:nil,savedThrough:nil,at:Date());send(.recordOnly)}
                     status="Checking recorded audio after a device restart…"
                     if counterCheck==nil {
                         counterCheck=Task{@MainActor [weak self] in
@@ -737,6 +754,8 @@ import CollectorCore
             if fresh {freshStreamOnConnect=false;UserDefaults.standard.set(false,forKey:"collector.freshPairing")}
             guard storageObservations.accept(observation) else{return}
             if stream?.id != state.id {
+                backfillActive=false;backfillCursor=nil;liveBoundary=nil;nextBackfillAt=Date.distantPast
+                liveFlush?.cancel();liveFlush=nil
                 uploadedThrough=nil;transcribedThrough=nil;releasedThrough=nil;processingConfirmedThrough=nil;checkpointObservedAt=nil;lastDurablePage=nil
             }
             stream=state;storageConfirmedGeneration=generation;priorGap=state.precedingGap != nil;lastDeviceContact=Date()
@@ -748,9 +767,13 @@ import CollectorCore
             guard generation==transportGeneration,storageObservations.isCurrent(observation),peripheral === device else{return}
             await updateProgress()
             guard generation==transportGeneration,storageObservations.isCurrent(observation),peripheral === device else{return}
-            if control.mayTransfer(at:Date()),(gapReplay.mayBegin(at:Date()) || modeProbe?.running==true),!downloading,saving==0,tx != nil,health.stage == .ready,storage.newest != nil {
-                if let goal=progress.lastCompletePage {gapReplay.begin(goal:goal,at:Date());persistGapRecovery(force:true)}
-                downloading=true;readCount=0;target=progress.lastCompletePage;status="Syncing recordings…";send(.download)
+            if control.mayTransfer(at:Date()),saving==0,tx != nil,health.stage == .ready,storage.newest != nil {
+                let shouldBackfill=modeProbe?.running==true || ((missingPageCount ?? 0)>0 && Date()>=nextBackfillAt && gapReplay.mayBegin(at:Date()))
+                if !downloading {
+                    downloading=true;readCount=0;liveBoundary=progress.lastCompletePage
+                    if shouldBackfill {beginBackfill(storage:storage)}
+                    else {send(.liveOnly);status="Receiving live recordings."}
+                }else if !backfillActive,shouldBackfill {beginBackfill(storage:storage)}
                 await updateProgress()
             }
             if recoveryMessage=="Connection interrupted. Retrying automatically." {recoveryMessage=nil}
@@ -878,6 +901,7 @@ import CollectorCore
         if modeProbe?.running==false {
             // The restored batch command must have been written before completion.
             persistModeProbe(force:true)
+            send(backfillActive ? .downloadAndLive:.liveOnly)
         }else if Date().timeIntervalSince(started)>=180 {
             // Failure to restore promptly is explicit, never called a completed test.
             modeProbe?.interrupted(at:Date());probeRequestedMode=2;send(.download);persistModeProbe(force:true)
@@ -893,16 +917,47 @@ import CollectorCore
             catch {self.gapRecoverySaveFailed=true}
         }
     }
+    private func beginBackfill(storage:Wire.Storage) {
+        guard let goal=progress.lastCompletePage,let cursor=ReplayCursor(first:storage.oldest,goal:goal,at:Date()) else {
+            send(.liveOnly);return
+        }
+        backfillCursor=cursor;backfillActive=true;liveBoundary=goal
+        gapReplay.begin(goal:goal,from:cursor.first,at:Date());persistGapRecovery(force:true)
+        status="Receiving live audio and older recordings."
+        send(modeProbe?.running==true ? .download:.downloadAndLive)
+        persistTransferCursors(force:true)
+    }
     private func stopGapReplayIfNeeded() {
         advanceModeProbe()
         if modeProbe?.running==true {return}
-        guard downloading,let reason=gapReplay.stopReason(at:Date(),savesDrained:saving==0) else{return}
+        guard downloading,backfillActive,let cursor=backfillCursor,
+              let reason=cursor.stopReason(at:Date(),savesDrained:saving==0) else{return}
         gapReplay.finish(outcome:reason,at:Date());persistGapRecovery(force:true)
-        let through=completedReadThrough
-        downloading=false;target=nil;completedReadThrough=nil
-        health.observeRead(lastComplete:nil,savedThrough:nil,at:Date());send(.recordOnly)
-        status=gapReplay.retryAt == nil ? "Retrying missing recordings…":"Recovery waiting to retry. Originals retained."
+        backfillActive=false
+        nextBackfillAt=max(Date().addingTimeInterval(60),gapReplay.retryAt ?? Date())
+        health.observeRead(lastComplete:nil,savedThrough:nil,at:Date());send(.liveOnly)
+        status="Receiving live audio. Older recordings retry separately."
+        persistTransferCursors(force:true)
+        let through=(cursor.complete || cursor.completedAfterProvisionalZero) ? cursor.goal:nil
         BackgroundWork.perform{await self.flush(readThrough:through)}
+    }
+    private func scheduleLiveFlush() {
+        guard liveFlush==nil else{return}
+        liveFlush=Task { @MainActor [weak self] in
+            try? await Task.sleep(for:.seconds(2))
+            guard !Task.isCancelled,let self else{return}
+            self.liveFlush=nil
+            await self.flush()
+        }
+    }
+    private func persistTransferCursors(force:Bool=false) {
+        let now=Date()
+        guard force || now.timeIntervalSince(cursorSavedAt)>=2 else{return}
+        cursorSavedAt=now
+        let snapshot=TransferCursorSnapshot(observedAt:now,backfillActive:backfillActive,
+            backfill:backfillCursor,liveThrough:liveThrough,lastLiveAt:lastLivePageAt)
+        transferCursors=snapshot
+        BackgroundWork.perform{try? await self.store.saveTransferCursors(snapshot)}
     }
     private func checkTransportHealth() {
         guard canCollectLocally else{return}

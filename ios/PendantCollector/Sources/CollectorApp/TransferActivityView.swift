@@ -10,12 +10,13 @@ struct PendantTransferActivityView:View {
             let saved=buckets.reduce(0){$0+$1.saved},replayed=buckets.reduce(0){$0+$1.replayed}
             let recent = !CollectionFeedback.stale(history.lastReceivedAt,now:now,after:10)
             let newPages = !CollectionFeedback.stale(history.lastSavedAt,now:now,after:10)
+            let liveRecent = !CollectionFeedback.stale(model.lastLivePageAt,now:now,after:30)
             DeepCard {
                 VStack(alignment:.leading,spacing:14) {
                     DeepSectionTitle(title:"Pendant → phone",icon:"arrow.down.to.line")
                     HStack(spacing:8) {
                         Circle().fill(model.enabled && model.isConnected && recent ? DeepTheme.success:DeepTheme.muted).frame(width:7,height:7)
-                        Text(!model.enabled ? "Collection paused":!model.isConnected ? "Waiting for Bluetooth":(model.gapRecovery.retryAt.map{now<$0} ?? false) ? "Recovery retry scheduled":recent ? (newPages ? "Saving pages":"Checking existing pages"):"Waiting for pages")
+                        Text(!model.enabled ? "Collection paused":!model.isConnected ? "Waiting for Bluetooth":liveRecent ? (model.backfillActive ? "Live audio + catch-up":"Receiving live audio"):recent ? (newPages ? "Saving pages":"Checking existing pages"):"Waiting for pages")
                             .font(.subheadline.weight(.medium))
                     }
                     HStack {

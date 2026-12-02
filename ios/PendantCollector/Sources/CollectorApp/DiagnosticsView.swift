@@ -106,6 +106,15 @@ struct PendantDiagnosticsView:View {
                         .font(.caption).foregroundStyle(DeepTheme.warning)
                 }
                 DisclosureGroup("Storage, queues & recovery") {
+                    if let cursors=model.transferCursors {
+                        fact("Live page",cursors.liveThrough.map{String($0)} ?? "Not received yet")
+                        timestamp("Live page saved",cursors.lastLiveAt)
+                        fact("Backfill",cursors.backfillActive ? "Reading older pages":"Waiting / caught up")
+                        if let cursor=cursors.backfill {
+                            fact("Backfill observed","\(cursor.observedCount) / \(cursor.goal-cursor.first+1) pages")
+                            fact("Next replay page",cursor.nextPage.map{String($0)} ?? "Range observed")
+                        }
+                    }
                     fact("Unsuccessful replay passes",String(model.gapRecovery.unsuccessfulPasses))
                     timestamp("Next recovery retry",model.gapRecovery.retryAt)
                     if let pass=model.gapRecovery.active ?? model.gapRecovery.last {
@@ -176,6 +185,7 @@ struct PendantDiagnosticsView:View {
                             var recovery=try JSONSerialization.jsonObject(with:JSONEncoder().encode(model.gapRecovery)) as? [String:Any] ?? [:]
                             recovery.removeValue(forKey:"stream")
                             object["gapRecovery"]=recovery
+                            if let cursors=model.transferCursors {object["transferCursors"]=try JSONSerialization.jsonObject(with:JSONEncoder().encode(cursors))}
                             object["phoneTransferHistory"]=try JSONSerialization.jsonObject(with:JSONEncoder().encode(model.transferActivity))
                             object["appVersion"]=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "Unknown"
                             object["build"]=Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "Unknown"

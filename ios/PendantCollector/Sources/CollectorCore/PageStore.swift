@@ -57,6 +57,7 @@ public actor PageStore {
     private var probeBytes=0
     private var probePackets=0
     private var probeRevision:UInt64=0
+    private var cursorObservedAt=Date.distantPast
     public nonisolated let initialTransferActivity:TransferActivity
     private var transferActivityRevision:UInt64
     private let root: URL
@@ -104,6 +105,10 @@ public actor PageStore {
     public func saveTransferProbe(_ probe:TransferModeProbe,revision:UInt64) throws {
         guard revision>=probeRevision else{return}
         try save(probe,to:root.appendingPathComponent("transfer-mode-probe.json"));probeRevision=revision
+    }
+    public func saveTransferCursors(_ snapshot:TransferCursorSnapshot) throws {
+        guard snapshot.observedAt>=cursorObservedAt else{return}
+        try save(snapshot,to:root.appendingPathComponent("transfer-cursors.json"));cursorObservedAt=snapshot.observedAt
     }
     public func saveLiveProbePacket(_ payload:Data,run:String) throws {
         guard UUID(uuidString:run) != nil,probePackets<4096,probeBytes+payload.count<=16*1024*1024 else {throw CustodyError.invalidPage}

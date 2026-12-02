@@ -12,11 +12,13 @@ final class GapRecoveryTests: XCTestCase {
         var recovery=configured();XCTAssertTrue(recovery.begin(goal:200,at:now))
         recovery.received(page:105,inserted:false);recovery.received(page:200,inserted:true)
         XCTAssertNil(recovery.stopReason(at:now,savesDrained:false))
+        XCTAssertNil(recovery.stopReason(at:now,savesDrained:true))
+        for page in 100...200 {recovery.received(page:UInt64(page),inserted:false,at:now)}
         XCTAssertEqual(recovery.stopReason(at:now,savesDrained:true),"range_replayed")
         recovery.finish(outcome:"range_replayed",at:now)
         XCTAssertEqual(recovery.last?.firstReceived,105)
-        XCTAssertEqual(recovery.last?.missingRangeReceipts,0) // absence, not proof of loss
-        XCTAssertEqual(recovery.last?.duplicates,1);XCTAssertEqual(recovery.last?.inserted,1)
+        XCTAssertEqual(recovery.last?.missingRangeReceipts,5)
+        XCTAssertEqual(recovery.last?.duplicates,102);XCTAssertEqual(recovery.last?.inserted,1)
     }
     func testTwoUnsuccessfulPassesBackOffAndLaterLivePagesCannotChangeGoal() {
         var recovery=configured()
@@ -75,7 +77,7 @@ final class GapRecoveryTests: XCTestCase {
         XCTAssertEqual(restored,recovery)
         XCTAssertTrue(restored.begin(goal:200,at:date))
         restored.resumeAfterLaunch(at:date)
-        XCTAssertNil(restored.active);XCTAssertFalse(restored.mayBegin(at:date))
+        XCTAssertNil(restored.active);XCTAssertTrue(restored.mayBegin(at:date))
         XCTAssertEqual(restored.last?.outcome,"app_interrupted")
     }
     func testNewStreamAndResolvedGapClearPriorRetry() {
