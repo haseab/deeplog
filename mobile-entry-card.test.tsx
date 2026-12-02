@@ -215,7 +215,7 @@ it("validates the combined form before applying any fields", async () => {
   await click("Edit entry"); await change("Activity description", "Keep draft"); await click("Hide keyboard"); await change("Start", "2026-01-01T04:00:00"); await save();
   expect(document.querySelector('[role="alert"]')).not.toBeNull();
   for (const fn of [p.onDescription,p.onDuration,p.onProject,p.onTags]) expect(fn).not.toHaveBeenCalled();
-  await click("Hide keyboard"); expect(p.onDescription).not.toHaveBeenCalled();
+  await click("Cancel"); expect(p.onDescription).not.toHaveBeenCalled();
 });
 it("does not adjust a running timer when only its description changes", async () => {
   const p = props(); p.entry = {...entry, stop: "", duration: -1};
@@ -247,7 +247,7 @@ it("puts fields first and keeps Save and Cancel outside their scroll area", asyn
   await click("Edit entry");
   const fields = document.querySelector('[data-mobile-entry-fields]')!;
   const footer = document.querySelector('[data-mobile-entry-footer]')!;
-  expect(fields.querySelector("[data-mobile-entry-composer]")?.firstElementChild?.tagName).toBe("TEXTAREA");
+  expect(fields.querySelector("[data-mobile-entry-composer]")?.firstElementChild?.querySelector("textarea")).not.toBeNull();
   expect(fields.contains(footer)).toBe(false);
   expect(footer.parentElement).toBe(fields.parentElement);
   expect(footer.textContent).toContain("Save");
@@ -283,8 +283,8 @@ it("cancels autocomplete and project/tag draft changes together",async()=>{
   await React.act(async()=>root.render(<MobileEntryCard {...p}/>));await click("Edit entry");
   await change("Activity description","Temporary activity");await click("Choose project");await click("No Project");await click("Choose tags");
   await React.act(async()=>document.querySelector<HTMLInputElement>('input[type="checkbox"][name="tags"]')!.click());
-  await click("Hide keyboard");for(const callback of [p.onDescription,p.onProject,p.onTags])expect(callback).not.toHaveBeenCalled();
-  await click("Close"); await click("Edit entry");expect(document.querySelector("textarea")?.value).toBe(entry.description);
+  await click("Cancel");for(const callback of [p.onDescription,p.onProject,p.onTags])expect(callback).not.toHaveBeenCalled();
+  await click("Edit entry");expect(document.querySelector("textarea")?.value).toBe(entry.description);
   expect(document.querySelector('[aria-label="Choose project"]')?.textContent).toContain(entry.project_name);
 });
 
