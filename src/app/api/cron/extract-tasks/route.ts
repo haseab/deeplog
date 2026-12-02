@@ -51,10 +51,9 @@ export async function POST(request: NextRequest) {
     }
     if (body.startDate && Date.parse(body.startDate) >= Date.parse(body.endDate || new Date().toISOString())) return json({ error: "startDate must precede endDate" }, 400);
     const keys = { limitless: "", openai: process.env.OPENAI_API_KEY || "", todoist: process.env.TODOIST_API_KEY || "" };
-    // The public proxy closes requests around 125 seconds. Bound upstream work
-    // across every provider, leaving time to persist results and release the lock.
-    const signal = AbortSignal.timeout(90_000);
-    const providers = createProviders(keys, signal);
+    // Scheduled callers use the direct Railway endpoint. Each started review
+    // receives its full four-minute allowance, independent of earlier work.
+    const providers = createProviders(keys);
     if (body.testTranscript !== undefined) {
       if (typeof body.testTranscript !== "string" || !body.testTranscript.trim() || body.testTranscript.length > 20_000) return json({ error: "testTranscript must contain 1–20,000 characters" }, 400);
       if (!keys.openai) return json({ error: "OPENAI_API_KEY is required" }, 400);
@@ -81,8 +80,8 @@ export async function POST(request: NextRequest) {
       }
       const draftOnly = body.draftOnly === true || deliveryPaused();
       if ((!body.discoveryOnly && !keys.openai) || (!body.discoveryOnly && !draftOnly && !keys.todoist)) return json({ error: "Missing required API keys" }, 400);
-      const archive = extractionArchive(signal);
-      const deadline = Date.now() + 65_000;
+      const archive = extractionArchive();
+      const deadline = Date.now() + 30_000;
       let discoveryError: string | undefined;
       try { await discoverArchive(ledger, archive.client, archive.owner, { startDate: body.startDate, endDate: body.endDate, deadline: Date.now() + 15_000 }); }
       catch (error) { discoveryError = String(error); }

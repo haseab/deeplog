@@ -21,7 +21,7 @@ async function runTaskExtraction(env: CronEnvironment): Promise<boolean> {
     const url = env.DEEPLOG_EXTRACTION_URL || "https://deeplog.app/api/cron/extract-tasks";
     if (new URL(url).protocol !== "https:") throw new Error("Extraction requires an HTTPS endpoint");
     const response = await fetch(url, {
-      method: "POST", signal: AbortSignal.timeout(110_000),
+      method: "POST", signal: AbortSignal.timeout(290_000),
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${env.DEEPLOG_CRON_SECRET}` },
       body: JSON.stringify({}),
     });
