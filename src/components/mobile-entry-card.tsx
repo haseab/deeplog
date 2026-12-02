@@ -140,6 +140,7 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
       [error, setError] = React.useState("");
     const baseline = React.useRef(text);
     const initialDuration = React.useRef("");
+    const [inputFocused, setInputFocused] = React.useState(false);
     const [detailsRequest, requestDetails] = React.useReducer(value => value + 1, 0);
     const descriptionInput = React.useRef<HTMLTextAreaElement>(null);
     const title = React.useRef<HTMLHeadingElement>(null),
@@ -155,6 +156,7 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
       if (entry.bulkLocked || (descriptionLocked && (next === "description" || next === "entry"))) return;
       trigger.current = document.activeElement as HTMLElement;
       baseline.current = text;
+      setInputFocused(false);
       setNow(Date.now());
       zone.current = timeZone;
       setDescription(text);
@@ -387,6 +389,8 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
               onKeyDown={event => { if(event.key === "Enter" && (event.metaKey || event.ctrlKey)){event.preventDefault();save(event,true);} }}
               className="flex min-h-0 flex-1 flex-col overflow-hidden"
               data-mobile-entry-form
+              onFocusCapture={event => setInputFocused(event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement)}
+              onBlurCapture={event => setInputFocused((event.relatedTarget instanceof HTMLInputElement || event.relatedTarget instanceof HTMLTextAreaElement) && event.currentTarget.contains(event.relatedTarget))}
             >
               <div className={compactEditor ? "flex min-h-0 flex-1 flex-col px-3 pb-2" : "min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 pb-4"} data-mobile-entry-fields>
                 {compactEditor ? <MobileEntryComposer inputRef={descriptionInput} detailsRequest={detailsRequest} description={description} onDescription={setDescription} project={project} onProject={setProject} tagNames={tagNames} onTags={setTagNames} projects={projects} tags={tags} entry={entry}>{detailFields}</MobileEntryComposer> : detailFields}
@@ -401,12 +405,12 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
                   type="button"
                   onPointerDown={event => event.preventDefault()}
                   variant="outline"
-                  aria-label="Hide keyboard"
-                  title="Hide keyboard"
+                  aria-label={inputFocused ? "Hide keyboard" : "Cancel"}
+                  title={inputFocused ? "Hide keyboard" : "Cancel"}
                   className="h-11 rounded-lg px-2 text-xs"
-                  onClick={() => { cancelKeyboard.current?.(); const focused = title.current?.ownerDocument.activeElement; if (focused instanceof HTMLElement && title.current?.closest("[data-mobile-entry-drawer]")?.contains(focused)) focused.blur(); if (!descriptionLocked) setField("entry"); requestDetails(); }}
+                  onClick={() => { cancelKeyboard.current?.(); if (!inputFocused) { timing.dismiss(); setField(null); return; } const focused = title.current?.ownerDocument.activeElement; if (focused instanceof HTMLElement && title.current?.closest("[data-mobile-entry-drawer]")?.contains(focused)) focused.blur(); if (!descriptionLocked) setField("entry"); requestDetails(); }}
                 >
-                  <span aria-hidden="true" className="flex flex-col items-center"><Keyboard className="size-4"/><ChevronDown className="-mt-1 size-3"/></span>
+                  {inputFocused ? <span aria-hidden="true" className="flex flex-col items-center"><Keyboard className="size-4"/><ChevronDown className="-mt-1 size-3"/></span> : "Cancel"}
                 </Button>
                 <Button
                   type="submit"

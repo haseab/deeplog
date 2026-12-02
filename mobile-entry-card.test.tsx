@@ -583,3 +583,17 @@ it("scrolls the focused time row into the editor pane as the keyboard resizes it
  await React.act(async()=>{input.blur();viewport.dispatchEvent(new Event("resize"));await frame();});
  expect(pane.scrollTop).toBe(after);expect(p.onTime).not.toHaveBeenCalled();
 });
+
+
+it("switches Hide keyboard to Cancel after dismissing input focus and discards only on Cancel", async () => {
+ const p=props();await React.act(async()=>root.render(<MobileEntryCard {...p}/>));await click("Edit entry");
+ const input=document.querySelector<HTMLTextAreaElement>("textarea")!;
+ await React.act(async()=>input.focus());await change("Activity description","Unsaved activity");
+ await click("Hide keyboard");
+ expect(document.activeElement).not.toBe(input);expect(input.value).toBe("Unsaved activity");expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+ expect(document.querySelector('[aria-label="Hide keyboard"]')).toBeNull();expect(document.querySelector('[aria-label="Cancel"]')).not.toBeNull();
+ await React.act(async()=>input.focus());expect(document.querySelector('[aria-label="Hide keyboard"]')).not.toBeNull();
+ await React.act(async()=>input.blur());expect(document.querySelector('[aria-label="Cancel"]')).not.toBeNull();
+ await click("Cancel");expect(p.onDescription).not.toHaveBeenCalled();expect(p.onTime).not.toHaveBeenCalled();
+ await click("Edit entry");expect(document.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe(entry.description);
+});
