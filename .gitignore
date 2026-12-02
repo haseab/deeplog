@@ -72,3 +72,5 @@ next-env.d.ts
 /.tracking-data/
 
 /scripts/tracking/dist/
+
+/scripts/limitless/dist/

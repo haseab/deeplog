@@ -1,3 +1,4 @@
+import { readWorkerState } from "@/lib/task-extraction/worker-state";
 import { BacklogConflictError, skipBacklog } from "@/lib/task-extraction/backlog";
 import { hasUnfinishedAnalysis } from "@/lib/task-extraction/quality";
 import { NextRequest } from "next/server";
@@ -17,14 +18,13 @@ export async function GET(request: NextRequest) {
   if (!authorized(request)) return json({ error: "Unauthorized" }, 401);
   try {
     const ledger = new Ledger(ledgerDirectory());
-    return await ledger.withLock(async () => {
-      const id = request.nextUrl.searchParams.get("recordingId");
-      if (id) {
-        const record = await ledger.record(id);
-        return record ? json(record) : json({ error: "Recording not found" }, 404);
-      }
-      return json({ ...(await status(ledger)), source: "archive", deliveryPaused: deliveryPaused(), archiveDiscovery: await archiveDiscoveryStatus(ledger) });
-    });
+    // Atomic ledger records allow status reads while the worker owns the write lock.
+    const id = request.nextUrl.searchParams.get("recordingId");
+    if (id) {
+      const record = await ledger.record(id);
+      return record ? json(record) : json({ error: "Recording not found" }, 404);
+    }
+    return json({ ...(await status(ledger)), source: "archive", deliveryPaused: deliveryPaused(), archiveDiscovery: await archiveDiscoveryStatus(ledger), worker: await readWorkerState(ledger) });
   } catch (error) { return failure(error); }
 }
 
@@ -60,6 +60,10 @@ export async function POST(request: NextRequest) {
       return json({ success: true, dryRun: true, extractedTasks: await providers.extract(body.testTranscript) });
     }
     const ledger = new Ledger(ledgerDirectory());
+    if (process.env.TASK_EXTRACTION_WORKER_ENABLED === "true" && Object.keys(body).length === 0) {
+      return json({ success: true, workerManaged: true, ...(await status(ledger)), worker: await readWorkerState(ledger),
+        source: "archive", deliveryPaused: deliveryPaused(), archiveDiscovery: await archiveDiscoveryStatus(ledger) }, 202);
+    }
     return await ledger.withLock(async () => {
       if (body.skipRecordingIds !== undefined) {
         const result = await skipBacklog(ledger, body.skipRecordingIds, body.reason.trim());

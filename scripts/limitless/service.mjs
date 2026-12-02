@@ -32,3 +32,5 @@ function supervise(name,script,required,enabled){
 }
 supervise("pendant_worker","scripts/limitless/transcribe.mjs",["SUPABASE_URL","SUPABASE_SECRET_KEY","SUPABASE_STORAGE_BUCKET","APP_OWNER_ID","OPENAI_API_KEY"],process.env.PENDANT_WORKER_ENABLED!=="false");
 supervise("tracking_worker","scripts/tracking/dist/sync-worker.mjs",["SUPABASE_URL","SUPABASE_SECRET_KEY","APP_OWNER_ID"],process.env.TRACKING_WORKER_ENABLED!=="false");
+
+supervise("task_extraction_worker","scripts/limitless/dist/task-extraction-worker.mjs",["SUPABASE_URL","SUPABASE_SECRET_KEY","APP_OWNER_ID","OPENAI_API_KEY"],process.env.TASK_EXTRACTION_WORKER_ENABLED==="true" && (process.env.TASK_EXTRACTION_DELIVERY_PAUSED==="true" || Boolean(process.env.TODOIST_API_KEY)));

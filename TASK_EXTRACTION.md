@@ -1,8 +1,8 @@
 # Recording task extraction
 
-`POST /api/cron/extract-tasks` inventories recordings in the DeepLog archive and creates tasks
-in the Todoist project named `task-extraction`. `GET` on the same endpoint reports
-coverage and unresolved work. Both require `Authorization: Bearer <CRON_SECRET>`.
+The persistent extraction worker inventories saved transcripts in the DeepLog archive and creates tasks
+in the Todoist project named `task-extraction`. `GET /api/cron/extract-tasks` reports
+coverage, live worker progress and unresolved work. HTTP operations require `Authorization: Bearer <CRON_SECRET>`.
 
 ## Railway deployment
 
@@ -41,6 +41,48 @@ production state. See [Railway volumes](https://docs.railway.com/volumes).
 Locally, the default is `data/task-extraction/`, ignored by Git. Tests use isolated
 temporary directories and mocked providers; they create no real Todoist tasks.
 The local development server remains `http://localhost:3020` (`npm run dev`).
+
+## Continuous catch-up
+
+Set `TASK_EXTRACTION_WORKER_ENABLED=true` in the production service. The service
+supervises one extraction worker alongside the web application. It uses the existing
+volume ledger and source receipts. Keep one service instance: filesystem locking is
+not distributed coordination across replicas.
+
+The worker discovers saved transcripts periodically and processes eligible recordings
+continuously. Each recording completes extraction, quality review and delivery before
+the next begins. Provider calls retain their individual timeouts, including the
+four-minute review allowance. There is no thirty-second batch admission cutoff.
+Completed recordings and cached extraction/review results are reused. Uncertain
+Todoist deliveries remain held for explicit reconciliation.
+
+Failures have a durable per-recording retry delay, starting at thirty seconds and
+doubling to one hour. Other eligible recordings continue while failures wait. New
+transcript versions and explicit reprocessing clear the prior version's retry state.
+`TASK_EXTRACTION_DELIVERY_PAUSED=true` analyzes once, retains drafts, and waits for
+delivery to resume. `PENDANT_WORKER_ENABLED=false` independently disables audio
+transcription; extraction only needs already-saved transcripts.
+
+With continuous extraction enabled, an empty scheduled POST returns HTTP 202 with
+`workerManaged: true`; it does not compete for the ledger or start a second extractor.
+GET remains readable while the worker holds the write lock. Explicit operator
+operations still use that lock. Without the worker flag, the bounded HTTP fallback
+remains available. The five-minute schedule is a compatibility/status check, not the
+catch-up pacing mechanism.
+
+`worker-progress.json` on the volume contains operational timestamps, the active
+recording's time range, stage and last fully completed recording. It never includes
+transcript or task text. Progress refreshes during provider calls, and graceful
+shutdown aborts the active request, preserves durable state and marks the worker
+stopped. Never remove a run lock without first verifying that its owner has stopped.
+
+Build the server worker with `node scripts/limitless/build-task-extraction-worker.mjs`
+(included in `npm run build`). Run the mocked queue/worker tests with:
+
+```sh
+node scripts/limitless/build-task-extraction-worker.mjs
+npx tsx --test src/lib/task-extraction/*.test.ts src/app/api/cron/extract-tasks/route.test.ts
+```
 
 ## Migration and first run
 
