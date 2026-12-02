@@ -1,7 +1,11 @@
 "use client";
 
 import * as React from "react";
+import { flushSync } from "react-dom";
+import { focusEntryAfterPaint } from "@/lib/deferred-entry-focus";
 import { MobileEntryComposer } from "./mobile-entry-composer";
+import { useEntryOpenTiming } from "@/lib/entry-open-timing";
+import { useEntryPressFeedback } from "@/hooks/use-entry-press-feedback";
 import { MobileEntrySwipe } from "./mobile-entry-swipe";
 import { MobileDrawerContent } from "@/components/ui/mobile-drawer";
 import { useMobileDrawerViewport } from "@/hooks/use-mobile-drawer-viewport";
@@ -104,9 +108,17 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
     ref,
   ) {
     const drafts = useDescriptionDrafts();
+    const timing = useEntryOpenTiming();
+    const { dismiss: dismissTiming } = timing;
+    const press = useEntryPressFeedback(timing.feedback);
+    const { clear: clearPress } = press;
+    React.useEffect(() => { if (timing.report) clearPress(); }, [timing.report, clearPress]);
     const text =
       drafts?.getDescription(entry.id, entry.description || "") ?? entry.description ?? "";
     const [field, setField] = React.useState<Field | null>(null);
+    // Rows need no modal providers until their first interaction. Keep them
+    // mounted afterwards so Radix can finish the existing exit/focus lifecycle.
+    const [hasOpened, setHasOpened] = React.useState(false);
     const lastField = React.useRef<Field>("entry");
     if (field !== null) lastField.current = field;
     const displayedField = field ?? lastField.current;
@@ -124,6 +136,9 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
     const descriptionInput = React.useRef<HTMLTextAreaElement>(null);
     const title = React.useRef<HTMLHeadingElement>(null),
       trigger = React.useRef<HTMLElement | null>(null);
+    const cancelKeyboard = React.useRef<(() => void) | undefined>(undefined);
+    React.useLayoutEffect(() => { if (field === null) cancelKeyboard.current?.(); }, [field]);
+    React.useEffect(() => () => cancelKeyboard.current?.(), []);
     const instance = React.useId();
     const editingRef = React.useRef(onEditing);
     editingRef.current = onEditing;
@@ -148,7 +163,9 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
       );
       initialDuration.current = humanDuration(initialSeconds);
       setError("");
+      setHasOpened(true);
       setField(next);
+      timing.ready();
     };
     React.useImperativeHandle(ref, () => ({ open: () => show("project") }));
     React.useEffect(() => {
@@ -156,6 +173,7 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
       editingRef.current(field, true, instance);
       return () => editingRef.current(field, false, instance);
     }, [field, instance]);
+    React.useEffect(() => { if (field === null) dismissTiming(); }, [field, dismissTiming]);
     const viewport = useMobileDrawerViewport(field !== null, true);
     const save = (event: React.FormEvent) => {
       event.preventDefault();
@@ -287,40 +305,52 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
       <>
         <MobileEntrySwipe disabled={selectionMode || descriptionLocked || !!entry.bulkLocked || running} onStart={onStart}>
         <div className="flex items-center gap-2" data-testid="mobile-entry-card">
-          {selectionMode && <button type="button" className="grid h-11 w-9 shrink-0 place-items-center rounded-lg" data-entry-selection aria-label={selected ? "Deselect entry" : "Select entry"} aria-pressed={selected} onClick={onSelect}><span className={`grid h-5 w-5 place-items-center rounded border ${selected ? "bg-primary text-primary-foreground" : "border-muted-foreground"}`}>{selected ? "✓" : ""}</span></button>}
-          <button type="button" aria-label="Edit entry" onClick={() => show(descriptionLocked ? "time" : "entry")} className="flex min-h-14 min-w-0 flex-1 items-center gap-2.5 rounded-lg py-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-            {!selectionMode && <span aria-hidden className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: entry.project_color || "#6b7280" }} />}
+          {selectionMode && <button type="button" className="grid h-12 w-11 shrink-0 place-items-center rounded-lg" data-entry-selection aria-label={selected ? "Deselect entry" : "Select entry"} aria-pressed={selected} onClick={onSelect}><span className={`grid h-5 w-5 place-items-center rounded border ${selected ? "bg-primary text-primary-foreground" : "border-muted-foreground"}`}>{selected ? "✓" : ""}</span></button>}
+          <button type="button" aria-label="Edit entry" aria-disabled={!!entry.bulkLocked} onPointerDownCapture={event => {
+            if (entry.bulkLocked || event.currentTarget.closest('[data-mobile-entry-swipe][data-open="true"]')) return;
+            press.begin(event); timing.pointerDown(event);
+          }} onPointerLeave={event => { if (event.pointerType === "mouse") { press.cancel(); timing.pointerCancel(); } }} onPointerUpCapture={timing.pointerUp} onPointerMoveCapture={event => { press.move(event); timing.pointerMove(event); }} onPointerCancelCapture={() => { press.cancel(); timing.pointerCancel(); }} onClick={event => {
+            if (entry.bulkLocked || (event.detail !== 0 && press.isCancelled())) return;
+            timing.click(event);
+            press.activate(() => {
+              // Mount and establish an input session inside the gesture, keeping
+              // the keyboard suppressed until the editor has a paint opportunity.
+              flushSync(() => show(descriptionLocked ? "time" : "entry"));
+            }, event.detail === 0);
+          }} className="mobile-entry-trigger flex min-h-[88px] min-w-0 flex-1 items-center gap-3 rounded-lg py-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+            {!selectionMode && <span aria-hidden className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: entry.project_color || "#6b7280" }} />}
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-sm font-semibold" style={{ color: entry.project_color || undefined }}>{entry.project_name || "No Project"}</span>
-              <span className="mt-0.5 line-clamp-2 whitespace-normal break-words text-sm leading-5">{text || "No description"}</span>
+              <span className="block truncate text-base font-semibold leading-6" style={{ color: entry.project_color || undefined }}>{entry.project_name || "No Project"}</span>
+              <span className="mt-1 line-clamp-2 whitespace-normal break-words text-base leading-6">{text || "No description"}</span>
             </span>
             <span className="shrink-0 self-center text-right">
-              <span className="block font-mono text-sm tabular-nums"><EntryDuration entry={entry} /></span>
-              <span className="mt-0.5 block text-[11px] text-muted-foreground">{formatTimeInTimeZone(entry.start, timeZone, { compact: true })}{entry.stop ? ` – ${formatTimeInTimeZone(entry.stop, timeZone, { compact: true })}` : " · Running"}</span>
+              <span className="block font-mono text-base tabular-nums"><EntryDuration entry={entry} /></span>
+              <span className="mt-1 block text-xs leading-5 text-muted-foreground">{formatTimeInTimeZone(entry.start, timeZone, { compact: true })}{entry.stop ? ` – ${formatTimeInTimeZone(entry.stop, timeZone, { compact: true })}` : " · Running"}</span>
             </span>
           </button>
           {status}
         </div>
         </MobileEntrySwipe>
-        <Dialog
+        {hasOpened && <Dialog
           open={field !== null}
           onOpenChange={(open) => {
-            if (!open) setField(null);
+            if (!open) { timing.dismiss(); setField(null); }
           }}
         >
-          <MobileDrawerContent open={field !== null} onDismiss={() => setField(null)}
+          <MobileDrawerContent open={field !== null} onDismiss={() => { timing.dismiss(); setField(null); }}
             aria-modal="true"
             data-keyboard-composer={compactEditor || undefined}
             data-mobile-entry-drawer
             style={viewport}
             onOpenAutoFocus={(e) => {
+              timing.mounted();
+              press.clear();
               e.preventDefault();
-              if (compactEditor) {
-                const input = descriptionInput.current;
-                input?.focus({ preventScroll: true });
-                input?.setSelectionRange(input.value.length, input.value.length);
-              }
-              else title.current?.focus();
+              cancelKeyboard.current?.();
+              if (!descriptionLocked && (displayedField === "entry" || displayedField === "description") && descriptionInput.current) {
+                cancelKeyboard.current = focusEntryAfterPaint(descriptionInput.current, title.current, timing.id());
+              } else title.current?.focus({ preventScroll: true });
+              timing.focused(title.current?.closest<HTMLElement>("[data-mobile-entry-drawer]") ?? null);
             }}
             onCloseAutoFocus={(e) => {
               e.preventDefault();
@@ -330,10 +360,11 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
           >
             <DialogHeader className="shrink-0 px-3 py-1 pr-12 text-left">
               <div className="flex min-h-8 items-center justify-between gap-2">
-                <DialogTitle ref={title} tabIndex={-1} className="text-base outline-none">{fieldTitle}</DialogTitle>
+                <DialogTitle ref={node => { title.current = node; if (node) timing.mounted(); }} tabIndex={-1} className="text-base outline-none">{fieldTitle}</DialogTitle>
               </div>
               <DialogDescription className="sr-only">Edit this entry, then save or cancel. Times shown in {zone.current}.</DialogDescription>
             </DialogHeader>
+
             <form
               onSubmit={save}
               className="flex min-h-0 flex-1 flex-col overflow-hidden"
@@ -366,7 +397,7 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
               </div>}
             </form>
           </MobileDrawerContent>
-        </Dialog>
+        </Dialog>}
       </>
     );
   },

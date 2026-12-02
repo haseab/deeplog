@@ -3,6 +3,7 @@ import * as React from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MobileEntryCard } from "./src/components/mobile-entry-card";
+import * as suggestionsModule from "./src/lib/mobile-timer-suggestions";
 import type { TimeEntry, Tag } from "./src/types";
 vi.mock("./src/contexts/description-drafts-context", () => ({ useDescriptionDrafts: () => null }));
 const entry: TimeEntry = {
@@ -40,6 +41,7 @@ const props = () => ({
 let host: HTMLDivElement, root: ReturnType<typeof createRoot>;
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("iPhone");
   localStorage.clear();
   host = document.createElement("div");
   document.body.append(host);
@@ -49,6 +51,7 @@ afterEach(async () => {
   await React.act(async () => root.unmount());
   host.remove();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 const click = async (label: string) => {
   const find = () => [...document.querySelectorAll("button")].find(b => b.getAttribute("aria-label") === label || b.textContent === label);
@@ -255,6 +258,7 @@ it("autocompletes an existing description section without saving or replacing it
   await click("Edit entry");
   expect(document.activeElement).toBe(document.querySelector("textarea"));
   await change("Activity description", "New activity - Example");
+  await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 80)); });
   const suggestions=document.querySelector('[aria-label="Description suggestions"]')!;
   expect(suggestions.textContent).toContain("Example roadmap");
   await React.act(async()=>suggestions.querySelector<HTMLButtonElement>("button")!.click());
@@ -284,8 +288,126 @@ it("uses the project color in the picker and suggestions and keeps actions out o
   const project = drawer.querySelector('[aria-label="Choose project"]')!;
   expect(project.querySelector<HTMLElement>('[aria-hidden="true"]')!.style.backgroundColor).toBe("rgb(18, 52, 86)");
   const suggestions = drawer.querySelector('[aria-label="Description suggestions"]')!;
+  await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 80)); });
   expect(suggestions.querySelector<HTMLElement>('[aria-hidden="true"]')!.style.backgroundColor).toBe("rgb(18, 52, 86)");
   expect(drawer.querySelector<HTMLTextAreaElement>("textarea")!.rows).toBe(1);
   await click("Entry options");
   expect(drawer.querySelector('[aria-label="Extra entry actions"]')).not.toBeNull();
+});
+
+it("opens and edits offline before optional history work and cancels stale searches", async () => {
+  const frames = new Map<number, FrameRequestCallback>();
+  let id = 0;
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { frames.set(++id, callback); return id; });
+  vi.stubGlobal("cancelAnimationFrame", (key: number) => frames.delete(key));
+  const frame = async () => {
+    const callbacks = [...frames.values()]; frames.clear();
+    await React.act(async () => callbacks.forEach(callback => callback(0)));
+  };
+  const search = vi.spyOn(suggestionsModule, "mobileTimerSuggestions");
+  const fetch = vi.fn(() => { throw Error("Offline"); });
+  vi.stubGlobal("fetch", fetch);
+  vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+  const p = props();
+  await React.act(async () => root.render(<MobileEntryCard {...p}/>));
+  await click("Edit entry");
+  expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  expect(document.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe(entry.description);
+  expect(document.activeElement).toBe(document.querySelector("textarea"));
+  expect(search).not.toHaveBeenCalled();
+  await frame();
+  expect(search).not.toHaveBeenCalled();
+  await change("Activity description", "Latest draft");
+  await frame(); await frame();
+  await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+  expect(search).toHaveBeenCalledTimes(1);
+  expect(search).toHaveBeenLastCalledWith("Latest draft", expect.any(Number), [entry]);
+  await change("Activity description", "Cancelled draft");
+  await click("Cancel");
+  await frame(); await frame();
+  expect(search).toHaveBeenCalledTimes(1);
+  await click("Edit entry");
+  await change("Activity description", "Saved offline");
+  await save();
+  expect(p.onDescription).toHaveBeenCalledExactlyOnceWith("Saved offline", true, entry.description);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("primes input without a keyboard on open and preserves editing and cancellation", async () => {
+  const p = props();
+  await React.act(async () => root.render(<MobileEntryCard {...p}/>));
+  await click("Edit entry");
+  const textarea = document.querySelector<HTMLTextAreaElement>("textarea")!;
+  expect(document.activeElement).toBe(document.querySelector("textarea"));
+  expect(document.querySelector('[data-entry-open-timing]')).toBeNull();
+  expect(textarea.value).toBe(entry.description);
+  await React.act(async () => textarea.focus());
+  expect(document.activeElement).toBe(textarea);
+  await change("Activity description", "Explicitly edited draft");
+  await click("Cancel");
+  expect(p.onDescription).not.toHaveBeenCalled();
+  await click("Edit entry");
+  expect(document.activeElement).toBe(document.querySelector("textarea"));
+  expect(document.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe(entry.description);
+});
+
+const pointer = (node: Element, type: string, x = 40, y = 40) => {
+  const event = new Event(type, { bubbles: true });
+  Object.assign(event, { pointerId: 1, pointerType: "touch", isPrimary: true, button: 0, clientX: x, clientY: y });
+  node.dispatchEvent(event);
+};
+it("acknowledges finger-down and mounts synchronously without opening the keyboard on a quick tap", async () => {
+  const frames = new Map<number, FrameRequestCallback>(); let frameId = 0;
+  vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) => { frames.set(++frameId, fn); return frameId; });
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
+  const p = props(); await React.act(async () => root.render(<MobileEntryCard {...p}/>));
+  const button = host.querySelector<HTMLButtonElement>('[aria-label="Edit entry"]')!;
+  await React.act(async () => pointer(button, "pointerdown"));
+  expect(button.classList.contains("mobile-entry-trigger")).toBe(true);
+  expect(button.getAttribute("data-press-feedback")).toBe("true");
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  await React.act(async () => {
+    pointer(button, "pointerup");
+    button.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+    expect(document.activeElement).toBe(document.querySelector("textarea"));
+    expect(document.querySelector("textarea")?.getAttribute("inputmode")).toBe("none");
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  });
+  expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  expect(document.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe(entry.description);
+  expect(button.hasAttribute("data-press-feedback")).toBe(false);
+  expect(document.activeElement).toBe(document.querySelector("textarea"));
+  await click("Cancel");
+});
+
+it("clears press feedback on scrolling or cancellation and suppresses a following pointer click", async () => {
+  const p = props(); await React.act(async () => root.render(<MobileEntryCard {...p}/>));
+  const button = host.querySelector<HTMLButtonElement>('[aria-label="Edit entry"]')!;
+  await React.act(async () => pointer(button, "pointerdown"));
+  expect(button.hasAttribute("data-press-feedback")).toBe(true);
+  await React.act(async () => pointer(button, "pointermove", 40, 65));
+  expect(button.hasAttribute("data-press-feedback")).toBe(false);
+  expect(button.getAttribute("data-press-cancelled")).toBe("true");
+  await React.act(async () => button.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 })));
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  await React.act(async () => { pointer(button, "pointerdown"); pointer(button, "pointercancel"); });
+  expect(button.hasAttribute("data-press-feedback")).toBe(false);
+  expect(p.onStart).not.toHaveBeenCalled();
+});
+
+it("starts once by swiping the actual entry button without opening the editor", async () => {
+ const p=props();await React.act(async()=>root.render(<MobileEntryCard {...p}/>));
+ const button=host.querySelector<HTMLButtonElement>('[aria-label="Edit entry"]')!;
+ const surface=button.closest('[data-mobile-entry-swipe]')!.querySelector('[style]')!;
+ await React.act(async()=>{pointer(button,"pointerdown",20,40);pointer(button,"pointermove",100,40);});
+ expect(button.hasAttribute("data-press-feedback")).toBe(false);
+ await React.act(async()=>pointer(surface,"lostpointercapture",100,40));
+ await React.act(async()=>pointer(document.body,"pointermove",330,40));
+ expect(host.querySelector('[data-full-swipe-ready="true"]')).not.toBeNull();
+ await React.act(async()=>{pointer(document.body,"pointerup",330,40);button.dispatchEvent(new MouseEvent("click",{bubbles:true,detail:1}));});
+ expect(p.onStart).toHaveBeenCalledExactlyOnceWith(0);
+ expect(document.querySelector('[role="dialog"]')).toBeNull();
+ await React.act(async()=>{pointer(button,"pointerdown",40,40);pointer(button,"pointerup",40,40);button.dispatchEvent(new MouseEvent("click",{bubbles:true,detail:1}));});
+ expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+ await click("Cancel");
 });

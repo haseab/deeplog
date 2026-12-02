@@ -9,7 +9,31 @@ export type RecentTimerEntry = {
   usageCount: number; // Track how many times this timer has been used
 };
 
+export type RecentTimerChange = { kind: "seed" | "observe" | "increment" | "reset" | "delete"; timer: RecentTimerEntry };
+let onChange: ((change: RecentTimerChange) => void) | undefined;
+export function observeRecentTimerChanges(listener?: (change: RecentTimerChange) => void) { onChange = listener; }
+export function replaceRecentTimers(timers: RecentTimerEntry[]) {
+  localStorage.setItem(cacheKey(), JSON.stringify(timers));
+  window.dispatchEvent(new Event("deeplog-recents-updated"));
+}
+function saveTimers(timers: RecentTimerEntry[], kind: RecentTimerChange["kind"] = "observe") {
+  const previous = readRecentTimersCache();
+  localStorage.setItem(cacheKey(), JSON.stringify(timers));
+  const signature = (timer: RecentTimerEntry) => getTimerSignature(timer.description,timer.projectId,timer.tagIds);
+  const oldByKey = new Map(previous.map(timer => [signature(timer),timer]));
+  const nextKeys = new Set(timers.map(signature));
+  for (const timer of timers) {
+    const old = oldByKey.get(signature(timer));
+    if (!old || JSON.stringify(old) !== JSON.stringify(timer)) onChange?.({kind,timer});
+  }
+  for (const timer of previous) if (!nextKeys.has(signature(timer))) onChange?.({kind:"delete",timer});
+}
+
 const CACHE_KEY = "deeplog_recent_timers";
+function cacheKey() {
+  const account = localStorage.getItem("deeplog_recent_active_account");
+  return account ? `${CACHE_KEY}:${account}` : CACHE_KEY;
+}
 const MAX_RECENT_TIMER_SEGMENT_LENGTH = 50;
 
 export function getRecentTimerDescription(description: string): string | null {
@@ -46,7 +70,7 @@ function getTimerSignature(
 }
 
 function readRecentTimersCache(): RecentTimerEntry[] {
-  const cached = localStorage.getItem(CACHE_KEY);
+  const cached = localStorage.getItem(cacheKey());
   if (!cached) return [];
 
   const timers = JSON.parse(cached);
@@ -101,8 +125,8 @@ export function addToRecentTimers(entry: RecentTimerEntry): void {
       );
 
       if (existingTimer.usageCount !== preservedUsageCount) {
-        existingTimer.usageCount = preservedUsageCount;
-        localStorage.setItem(CACHE_KEY, JSON.stringify(timers));
+        timers[duplicateIndex] = { ...existingTimer, usageCount: preservedUsageCount };
+        saveTimers(timers);
       }
 
       return;
@@ -123,7 +147,7 @@ export function addToRecentTimers(entry: RecentTimerEntry): void {
     // Add to the beginning
     timers.unshift(normalizedEntry);
 
-    localStorage.setItem(CACHE_KEY, JSON.stringify(timers));
+    saveTimers(timers);
   } catch (error) {
     console.error("Failed to save to recent timers cache:", error);
   }
@@ -215,10 +239,7 @@ export function updateRecentTimersCache(
       });
     }
 
-    localStorage.setItem(
-      CACHE_KEY,
-      JSON.stringify([...newTimers, ...reconciledTimers])
-    );
+    saveTimers([...newTimers, ...reconciledTimers]);
   } catch (error) {
     console.error("Failed to reconcile recent timers cache:", error);
   }
@@ -244,7 +265,7 @@ export function incrementTimerUsage(
     if (index !== -1) {
       // Increment usage count
       timers[index].usageCount = (timers[index].usageCount || 0) + 1;
-      localStorage.setItem(CACHE_KEY, JSON.stringify(timers));
+      saveTimers(timers, "increment");
     }
   } catch (error) {
     console.error("Failed to increment timer usage:", error);
@@ -347,7 +368,7 @@ export function resetRecentTimerRanking(
     if (!timer || (timer.usageCount ?? 0) === 0) return;
 
     timer.usageCount = 0;
-    localStorage.setItem(CACHE_KEY, JSON.stringify(timers));
+    saveTimers(timers, "reset");
   } catch (error) {
     console.error("Failed to reset recent timer ranking:", error);
   }
@@ -356,6 +377,6 @@ export function resetRecentTimerRanking(
 /** Remove only the deleted source entry, preserving other activity suggestions. */
 export function forgetRecentTimerEntry(entryId: number): void {
   try {
-    localStorage.setItem(CACHE_KEY, JSON.stringify(readRecentTimersCache().filter(timer => timer.id !== entryId)));
+    saveTimers(readRecentTimersCache().filter(timer => timer.id !== entryId));
   } catch { /* Optional suggestions must not interfere with a confirmed deletion. */ }
 }

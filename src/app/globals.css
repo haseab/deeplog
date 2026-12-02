@@ -319,3 +319,18 @@
 /* Focus must target the final field position when the iOS keyboard opens.
    Keep the downward close animation; do not focus an entering translated sheet. */
 .mobile-bottom-sheet[data-keyboard-composer][data-state="open"] { animation: none; }
+
+/* No transition: acknowledge touch before editor mounting or suggestion work. */
+.mobile-entry-trigger:active:not([data-press-cancelled="true"]):not([aria-disabled="true"]),
+.mobile-entry-trigger[data-press-feedback="true"]:not([aria-disabled="true"]) {
+  background-color: color-mix(in srgb, currentColor 6%, transparent);
+  transition: none;
+}
+
+/* Entry rows are controls. Keep native text selection/callouts in the editor. */
+.mobile-entry-trigger, .mobile-entry-trigger * {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+.mobile-entry-trigger { -webkit-tap-highlight-color: transparent; }

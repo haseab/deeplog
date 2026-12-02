@@ -5,7 +5,7 @@ import { useMobileInputScroll } from "@/hooks/use-mobile-input-scroll";
 import { MobileDrawerContent } from "@/components/ui/mobile-drawer";
 import { useMobileDrawerViewport } from "@/hooks/use-mobile-drawer-viewport";
 import { createPortal } from "react-dom";
-import { Play, Square, Plus, Clock3, Check, Folder, Tags } from "lucide-react";
+import { Play, Plus, Check, Folder, Tags } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -17,6 +17,7 @@ import type { TimeEntry, Project, Tag } from "@/types";
 import { parseHumanDuration } from "@/lib/human-duration";
 import { MobileProjectChoices, MobileTagChoices } from "./mobile-entry-pickers";
 import { mobileTimerSuggestions } from "@/lib/mobile-timer-suggestions";
+import { useRecentTimerRevision } from "@/hooks/use-recent-timer-revision";
 import type { RecentTimerEntry } from "@/lib/recent-timers-cache";
 export type MobileTimerInput = {
   description: string;
@@ -54,7 +55,7 @@ function RunningClock({ start, compact = false }: { start: string; compact?: boo
     return () => clearInterval(timer);
   }, []);
   return (
-    <span className={compact ? "font-mono text-sm font-medium tabular-nums" : "font-mono text-4xl font-medium tracking-tight tabular-nums"}>
+    <span className={compact ? "font-mono text-lg font-medium tabular-nums" : "font-mono text-4xl font-medium tracking-tight tabular-nums"}>
       {elapsed(start, now)}
     </span>
   );
@@ -71,12 +72,10 @@ export function MobileTimeTracker({
   checking = false,
   onRetryCurrent,
   onStart,
-  onStop,
   onEditCurrent,
 }: Props) {
   const [open, setOpen] = React.useState(false),
-    [manual, setManual] = React.useState(false),
-    [busy, setBusy] = React.useState(false);
+    [manual, setManual] = React.useState(false);
   const [description, setDescription] = React.useState(""),
     [projectId, setProjectId] = React.useState<number | null>(null),
     [tagIds, setTagIds] = React.useState<number[]>([]),
@@ -105,9 +104,10 @@ export function MobileTimeTracker({
   const [picker, setPicker] = React.useState<"project" | "tags" | null>(null);
   const [highlighted, setHighlighted] = React.useState(0);
   React.useEffect(() => { if (open) { setPicker(null); setCaret(descriptionRef.current?.selectionStart ?? 0); setHighlighted(0); } }, [open]);
+  const recentRevision = useRecentTimerRevision();
   const { completion, suggestions } = React.useMemo(
-    () => open && !locked ? mobileTimerSuggestions(description, caret, entries) : { completion: null, suggestions: [] },
-    [description, caret, entries, open, locked],
+    () => { void recentRevision; return open && !locked ? mobileTimerSuggestions(description, caret, entries) : { completion: null, suggestions: [] }; },
+    [description, caret, entries, open, locked, recentRevision],
   );
   const selectSuggestion = (suggestion: RecentTimerEntry) => {
     if (!completion) return;
@@ -125,7 +125,6 @@ export function MobileTimeTracker({
   };
   const loadedKey = React.useRef<string | null>(null),
     skipSave = React.useRef(true),
-    stopping = React.useRef(false),
     launching = React.useRef(false);
   React.useEffect(() => {
     if (loadedKey.current === key) {
@@ -198,84 +197,30 @@ export function MobileTimeTracker({
       launching.current = false;
     }, 700);
   };
-  const stop = async () => {
-    if (!current || stopping.current) return;
-    stopping.current = true;
-    setBusy(true);
-    try {
-      await onStop(current);
-    } finally {
-      stopping.current = false;
-      setBusy(false);
-    }
-  };
   return (
     <section className="md:hidden" aria-label="Mobile time tracking">
       {typeof document !== "undefined" &&
         createPortal(
           <div
-            className="fixed inset-x-2 bottom-[max(0.5rem,env(safe-area-inset-bottom))] z-30 mx-auto max-w-2xl rounded-2xl border border-border/70 bg-background/90 px-3 py-2 shadow-lg backdrop-blur-xl"
+            className="fixed inset-x-2 bottom-[max(0.5rem,env(safe-area-inset-bottom))] z-30 mx-auto max-w-2xl rounded-2xl border border-border/70 bg-background/90 px-4 py-3 shadow-lg backdrop-blur-xl"
             data-testid="mobile-timer-dock"
           >
-            <div className="mx-auto flex max-w-2xl items-center gap-2">
-              {current && <button type="button" aria-label="Edit running timer" onClick={onEditCurrent} className="min-h-11 min-w-0 flex-1 pr-1 text-left"><p className="truncate text-sm font-medium">{current.description || "Untitled activity"}</p><div className="flex items-center gap-2 text-xs text-muted-foreground"><span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" /><RunningClock start={current.start} compact /></div></button>}
-              {current ? (
-                <>
-                  <Button
-                    disabled={locked || !account || busy}
-                    variant="ghost"
-                    size="sm"
-                    className="h-8 shrink-0 gap-1 rounded-lg px-2"
-                    onClick={() => {
-                      setManual(false);
-                      setOpen(true);
-                    }}
-                  >
-                    <Plus className="size-3.5" />
-                    New
-                  </Button>
-                  <Button
-                    disabled={busy}
-                    onClick={() => void stop()}
-                    size="icon"
-                    aria-label={busy ? "Stopping timer" : "Stop timer"}
-                    title="Stop timer"
-                    className="size-8 shrink-0 rounded-lg bg-foreground p-0 text-background hover:bg-foreground/90"
-                  >
-                    <Square className="size-3 fill-current" />
-                  </Button>
-                </>
-              ) : (
-                <>
-                  <span className="min-w-0 flex-1 truncate text-sm text-muted-foreground">{checking ? "Checking timer…" : "No timer running"}</span>
-                  <Button
-                    aria-label={checking ? unavailable ? "Retry timer check" : "Checking timer…" : "Start timer"}
-                    disabled={locked || !account || busy || (checking && !unavailable)}
-                    className="h-8 gap-1 rounded-lg px-2 text-xs"
-                    onClick={() => {
-                      if (checking) { onRetryCurrent?.(); return; }
-                      setManual(false);
-                      setOpen(true);
-                    }}
-                  >
-                    <Play className="h-5 w-5 fill-current" />
-                    {checking ? unavailable ? "Retry" : "…" : "New"}
-                  </Button>
-                  <Button
-                    disabled={locked || !account || busy}
-                    variant="outline"
-                    className="size-8 rounded-lg p-0"
-                    aria-label="Add past time"
-                    onClick={() => {
-                      setManual(true);
-                      setOpen(true);
-                    }}
-                  >
-                    <Clock3 className="h-5 w-5" />
-
-                  </Button>
-                </>
-              )}
+            <div className="mx-auto flex min-h-16 max-w-2xl items-center gap-3">
+              {current && <button type="button" aria-label="Edit running timer" onClick={onEditCurrent} className="min-h-16 min-w-0 flex-1 pr-1 text-left"><p className="line-clamp-2 break-words text-base font-medium leading-6">{current.description || "Untitled activity"}</p><div className="mt-1 flex items-center gap-2 text-sm text-muted-foreground"><span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" /><RunningClock start={current.start} compact /></div></button>}
+              {!current && <span className="min-w-0 flex-1 truncate text-base text-muted-foreground">{checking ? "Checking timer…" : "No timer running"}</span>}
+              <Button
+                aria-label={current ? "New timer" : checking ? unavailable ? "Retry timer check" : "Checking timer…" : "Start timer"}
+                disabled={locked || !account || (!current && checking && !unavailable)}
+                className="h-12 shrink-0 gap-2 rounded-xl bg-foreground px-4 text-base font-semibold text-background hover:bg-foreground/90"
+                onClick={() => {
+                  if (!current && checking && unavailable) { onRetryCurrent?.(); return; }
+                  setManual(false);
+                  setOpen(true);
+                }}
+              >
+                <Plus className="size-5" />
+                {!current && checking ? unavailable ? "Retry" : "…" : "New"}
+              </Button>
             </div>
           </div>,
           deepLogFrontendHost().getPortalContainer?.() ?? document.body,
