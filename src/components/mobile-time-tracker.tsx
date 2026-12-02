@@ -6,7 +6,7 @@ import { MobileEntrySwipe } from "./mobile-entry-swipe";
 import { MobileDrawerContent } from "@/components/ui/mobile-drawer";
 import { useMobileDrawerViewport } from "@/hooks/use-mobile-drawer-viewport";
 import { createPortal } from "react-dom";
-import { Play, Plus, Check } from "lucide-react";
+import { Play, Check } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -208,13 +208,15 @@ export function MobileTimeTracker({
   const currentProjectColor = current?.project_color || currentProject?.color || "#6b7280";
   const dockControls = (
             <div className="mx-auto flex min-h-16 max-w-2xl items-center gap-3">
-              {current && <button type="button" aria-label="Edit running timer" onClick={onEditCurrent} className="min-h-16 min-w-0 flex-1 pr-1 text-left">
+              {current && <button type="button" aria-label="Edit running timer" onClick={onEditCurrent} className="flex min-h-16 min-w-0 flex-1 items-center gap-3 text-left">
+                <div className="min-w-0 flex-1">
                 <div data-testid="current-timer-project" className="mb-1 flex min-w-0 items-center gap-1.5 text-xs font-semibold" style={{ color: currentProjectColor }}>
                   <span aria-hidden="true" className="size-2 shrink-0 rounded-full" style={{ backgroundColor: currentProjectColor }}/>
                   <span className="truncate">{currentProjectName}</span>
                 </div>
                 <p className="line-clamp-2 break-words text-base font-medium leading-6">{current.description || "Untitled activity"}</p>
-                <div className="mt-1 flex items-center gap-2 text-sm text-muted-foreground">
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-muted-foreground">
                   <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
                   <RunningClock start={current.start} compact />
                 </div>
@@ -223,15 +225,14 @@ export function MobileTimeTracker({
               <Button
                 aria-label={current ? "New timer" : checking ? unavailable ? "Retry timer check" : "Checking timer…" : "Start timer"}
                 disabled={locked || !account || (!current && checking && !unavailable)}
-                className="h-12 shrink-0 gap-2 rounded-xl bg-foreground px-4 text-base font-semibold text-background hover:bg-foreground/90"
+                className="size-11 shrink-0 rounded-full bg-foreground p-0 text-background hover:bg-foreground/90"
                 onClick={() => {
                   if (!current && checking && unavailable) { onRetryCurrent?.(); return; }
                   setManual(false);
                   setOpen(true);
                 }}
               >
-                <Plus className="size-5" />
-                {!current && checking ? unavailable ? "Retry" : "…" : "New"}
+                <Play aria-hidden="true" className="size-4 fill-current" />
               </Button>
             </div>
   );
@@ -240,10 +241,10 @@ export function MobileTimeTracker({
       {typeof document !== "undefined" &&
         createPortal(
           <div
-            className="fixed inset-x-2 bottom-[max(0.5rem,env(safe-area-inset-bottom))] z-30 mx-auto max-w-2xl rounded-2xl border border-border/70 bg-background/90 px-4 py-3 shadow-lg backdrop-blur-xl"
+            className="fixed inset-x-2 bottom-[max(0.5rem,env(safe-area-inset-bottom))] z-30 mx-auto max-w-2xl rounded-2xl border border-border/70 bg-background px-4 py-3 shadow-lg backdrop-blur-xl"
             data-testid="mobile-timer-dock"
           >
-            {current ? <MobileEntrySwipe key={current.tempId ?? current.id} disabled={locked || !account || !!current.bulkLocked || !onContinueCurrent} onStart={minutes => onContinueCurrent?.(minutes)} onSplit={onSplitCurrent} onCombine={onCombineCurrent}>{dockControls}</MobileEntrySwipe> : dockControls}
+            {current ? <MobileEntrySwipe surfaceClassName="bg-background" key={current.tempId ?? current.id} disabled={locked || !account || !!current.bulkLocked || !onContinueCurrent} onStart={minutes => onContinueCurrent?.(minutes)} onSplit={onSplitCurrent} onCombine={onCombineCurrent}>{dockControls}</MobileEntrySwipe> : dockControls}
           </div>,
           deepLogFrontendHost().getPortalContainer?.() ?? document.body,
         )}

@@ -92,7 +92,7 @@ it("restores an account-scoped draft and submits its project and tags", async ()
 it("adds past time without invoking Stop", async () => {
   const p = { ...props(), current: { ...entry, stop: "", duration: -1 } };
   await React.act(async () => root.render(<MobileTimeTracker {...p} />));
-  await click(button("New"));
+  await click(button("New timer"));
   await click(button("Past time"));
   await setInput(document.querySelector<HTMLInputElement>('[aria-label="Duration"]')!, "45");
   await React.act(async () =>
@@ -113,7 +113,8 @@ it("shows one prominent New action in the live dock and opens a draft without st
   expect([...dock.querySelectorAll('button:not([aria-label="Edit running timer"])')].filter(button => !button.closest('[inert]'))).toHaveLength(1);
   expect(dock.querySelector('[aria-label="Stop timer"]')).toBeNull();
   const create = button("New timer");
-  expect(create.textContent).toBe("New");
+  expect(create.textContent).toBe("");
+  expect(create.getAttribute("aria-label")).toBe("New timer");
   await click(create);
   expect(document.querySelector("textarea")).not.toBeNull();
   expect(p.onStart).not.toHaveBeenCalled(); expect(p.onStop).not.toHaveBeenCalled();

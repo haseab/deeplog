@@ -5,7 +5,7 @@ import { MobileContinueActions } from "./mobile-continue-actions";
 const WIDTH = 256;
 type Gesture = { id: number; x: number; y: number; base: number; axis: "x" | "y" | null; width: number; full: number };
 /** Short swipes reveal actions; a full right swipe plays on release. */
-export function MobileEntrySwipe({ children, disabled, onStart, onSplit, onCombine }: { children: React.ReactNode; disabled: boolean; onStart: (minutesAgo: number) => void; onSplit?: () => void; onCombine?: () => void }) {
+export function MobileEntrySwipe({ children, disabled, onStart, onSplit, onCombine, surfaceClassName = "bg-card" }: { children: React.ReactNode; disabled: boolean; onStart: (minutesAgo: number) => void; onSplit?: () => void; onCombine?: () => void; surfaceClassName?: string }) {
   const host = React.useRef<HTMLDivElement>(null);
   const id = React.useId();
   const gesture = React.useRef<Gesture | null>(null);
@@ -80,7 +80,7 @@ export function MobileEntrySwipe({ children, disabled, onStart, onSplit, onCombi
     <div className={`absolute inset-y-0 left-0 flex w-[256px] items-stretch ${armed ? "invisible" : ""}`} aria-hidden={!open || armed} inert={!open || armed}>
       <MobileContinueActions swipe disabled={disabled} onSplit={() => { close(); onSplit?.(); }} onCombine={() => { close(); onCombine?.(); }} onStart={minutes => { close(); onStart(minutes); }}/>
     </div>
-    <div className="relative bg-card transition-transform duration-200 ease-out motion-reduce:transition-none" style={{ transform: `translate3d(${offset}px,0,0)`, transition: dragging ? "none" : undefined, touchAction: "pan-y" }}
+    <div className={`relative transition-transform duration-200 ease-out motion-reduce:transition-none ${surfaceClassName}`} style={{ transform: `translate3d(${offset}px,0,0)`, transition: dragging ? "none" : undefined, touchAction: "pan-y" }}
       onPointerDown={event => {
         suppressClick.current = false;
         if (disabled || event.isPrimary === false || event.button !== 0 || (event.target as Element).closest("[data-entry-selection],[data-bulk-status]")) return;
