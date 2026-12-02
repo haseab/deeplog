@@ -81,6 +81,7 @@ const change = async (label: string, value: string) => {
   }
 
   if (!document.querySelector(`[aria-label="${label}"]`)) {
+    if (label === "Start date" || label === "End date") await click("Edit dates");
     if (label === "Duration") await click("Entry options");
     if (label === "Find projects") await click("Choose project");
   }
@@ -556,7 +557,7 @@ it("shows only the nearest previous entry as a timeline row without changing the
  expect(context.textContent).toContain("23:45:00");expect(context.textContent).toContain("00:15:00");expect(context.textContent).toContain("Dec 31 → Jan 1");
  expect(context.textContent).toContain("Example project");expect(context.textContent).toContain("0:30:00");
  expect(context.querySelectorAll("time").length).toBe(2);
- expect(context.closest('[data-time-row]')?.getAttribute('data-time-row')).toBe("start");
+ expect(context.compareDocumentPosition(document.querySelector('[data-time-row="start"]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
  expect(p.onTime).not.toHaveBeenCalled();expect(document.querySelector<HTMLInputElement>('[aria-label="Start minutes"]')!.value).toBe("00");
 });
 
@@ -596,4 +597,21 @@ it("switches Hide keyboard to Cancel after dismissing input focus and discards o
  await React.act(async()=>input.blur());expect(document.querySelector('[aria-label="Cancel"]')).not.toBeNull();
  await click("Cancel");expect(p.onDescription).not.toHaveBeenCalled();expect(p.onTime).not.toHaveBeenCalled();
  await click("Edit entry");expect(document.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe(entry.description);
+});
+
+
+it("groups timeline boundaries under a shared editable date and keeps individual overnight dates", async () => {
+ const p=props();await React.act(async()=>root.render(<MobileEntryCard {...p}/>));await click("Edit entry");
+ await React.act(async()=>document.querySelector<HTMLTextAreaElement>("textarea")!.blur());
+ expect(document.querySelector('[data-time-design="timeline"]')).not.toBeNull();
+ expect(document.querySelector('[data-time-timeline]')!.querySelectorAll('[data-time-row]').length).toBe(2);
+ expect(document.querySelector('[aria-label="Start date"]')).toBeNull();
+ await change("Entry date","2026-01-02");
+ expect(document.querySelector<HTMLInputElement>('[aria-label="Entry date"]')!.value).toBe("2026-01-02");
+ await click("Edit dates");
+ expect(document.querySelector<HTMLInputElement>('[aria-label="Start date"]')!.value).toBe("2026-01-02");
+ expect(document.querySelector<HTMLInputElement>('[aria-label="End date"]')!.value).toBe("2026-01-02");
+ await change("End date","2026-01-03");
+ await click("Edit dates");expect(document.querySelector('[aria-label="End date"]')).not.toBeNull();
+ expect(p.onTime).not.toHaveBeenCalled();
 });
