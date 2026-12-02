@@ -7,7 +7,9 @@ the missing range, first/highest verified receipts, duplicates, and firmware,
 parser and save errors. Diagnostics export includes the latest eight attempts
 and at most 32 recent page errors. Error replies are never counted as saved audio.
 For holes followed by saved pages, each batch replay has a frozen end page and a
-45-minute wall-time limit checked while the app has runtime. Two unsuccessful
+35-second forward-progress watchdog checked while the app has runtime. Healthy
+replays can exceed 45 minutes to reach newer recordings. Repeated identical
+page IDs do not extend the watchdog. Two unsuccessful
 attempts trigger 1, 2, 4, then 5-minute retry pauses. Retry state survives relaunch
 and reconnect; a shrinking gap resets backoff. Normal live tails keep streaming.
 During pauses the pendant retains new recordings, while phone uploads and cloud

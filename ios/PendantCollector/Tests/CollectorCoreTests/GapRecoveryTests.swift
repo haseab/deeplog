@@ -40,10 +40,27 @@ final class GapRecoveryTests: XCTestCase {
         recovery.observeGap(stream:"sample-stream",first:101,count:4,at:now)
         XCTAssertTrue(recovery.mayBegin(at:now));XCTAssertEqual(recovery.unsuccessfulPasses,0)
     }
-    func testTimeLimitWorksWithoutAnyReceipts() {
+    func testStalledReplayIsBoundedWithoutCuttingOffHealthyLongReplay() {
         var recovery=configured();recovery.begin(goal:200,at:now)
-        XCTAssertNil(recovery.stopReason(at:now.addingTimeInterval(2699),savesDrained:true))
-        XCTAssertEqual(recovery.stopReason(at:now.addingTimeInterval(2700),savesDrained:false),"time_limit")
+        XCTAssertNil(recovery.stopReason(at:now.addingTimeInterval(34),savesDrained:true))
+        XCTAssertEqual(recovery.stopReason(at:now.addingTimeInterval(35),savesDrained:false),"no_forward_progress")
+        for page in 105...190 {
+            let at=now.addingTimeInterval(Double(page-105)*34)
+            recovery.received(page:UInt64(page),inserted:false,at:at)
+            XCTAssertNil(recovery.stopReason(at:at.addingTimeInterval(33),savesDrained:true))
+        }
+        XCTAssertGreaterThan(recovery.active!.lastAdvancedAt!.timeIntervalSince(now),2700)
+        let latest=recovery.active!.lastAdvancedAt!
+        recovery.received(page:190,inserted:false,at:latest.addingTimeInterval(34))
+        XCTAssertEqual(recovery.stopReason(at:latest.addingTimeInterval(35),savesDrained:true),"no_forward_progress")
+    }
+    func testEmptyDownstreamQueuesNeverImplyUpstreamAudioIsCaughtUp() {
+        XCTAssertEqual(CollectionFeedback.idleQueueLabel(pendantPages:15000,pendantFresh:true),"Waiting for Pendant")
+        XCTAssertEqual(CollectionFeedback.idleQueueLabel(pendantPages:15000,pendantFresh:true,phoneWaiting:true),"Waiting for Pendant")
+        XCTAssertEqual(CollectionFeedback.idleQueueLabel(pendantPages:0,pendantFresh:true,phoneWaiting:true),"Waiting for upload")
+        XCTAssertEqual(CollectionFeedback.idleQueueLabel(pendantPages:0,pendantFresh:true),"Queue empty")
+        XCTAssertEqual(CollectionFeedback.idleQueueLabel(pendantPages:nil,pendantFresh:true),"Checking Pendant")
+        XCTAssertEqual(CollectionFeedback.idleQueueLabel(pendantPages:0,pendantFresh:false),"Checking Pendant")
     }
     func testEvidenceAndBackoffSurviveRelaunchAndHistoryIsBounded() throws {
         var recovery=configured();var date=now

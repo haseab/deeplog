@@ -71,17 +71,21 @@ struct PendantDeviceView:View {
     }
     private var uploadLabel:String {
         guard model.pendingAudioKnown else{return "Checking"}
-        guard model.localAudioWaiting else{return "Up to date"}
+        guard model.localAudioWaiting else{return idleQueueLabel(now:Date())}
         return model.pendingAudioSeconds.map{AudioTime.text($0)+" waiting"} ?? "Measuring"
     }
     private func processingLabel(now:Date)->String {
         guard let cloud=model.serverProgress else{return "Checking"}
         if cloud.diagnostics?.errorCode != nil {return "Retrying"}
         if CollectionFeedback.stale(model.serverContact,now:now){return "Status out of date"}
-        if cloud.pending==0 {return "Up to date"}
+        if cloud.pending==0 {return idleQueueLabel(now:now,phoneWaiting:model.localAudioWaiting || model.pendingUploads>0 || model.savingPages>0)}
         let lag=CollectionFeedback.recordingLag(confirmedThrough:model.processingConfirmedThrough,
             oldestPending:ArchiveTime.date(cloud.diagnostics?.oldestUnprocessedAudioAt),now:now)
         return lag.map{AudioTime.text($0.seconds)+" behind"} ?? cloud.pendingSeconds.map{AudioTime.text($0)+" queued"} ?? "Time unknown"
+    }
+    private func idleQueueLabel(now:Date,phoneWaiting:Bool=false)->String {
+        CollectionFeedback.idleQueueLabel(pendantPages:model.missingPageCount,
+            pendantFresh:!CollectionFeedback.stale(model.storageObservedAt,now:now),phoneWaiting:phoneWaiting)
     }
     private func stage(_ title:String,value:String,active:Bool)->some View {
         HStack(spacing:10) {

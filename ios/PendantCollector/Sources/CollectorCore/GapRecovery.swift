@@ -10,6 +10,7 @@ public struct GapReplay: Codable, Equatable, Sendable {
     public var outcome: String?
     public var firstReceived: UInt64?
     public var highestReceived: UInt64?
+    public var lastAdvancedAt: Date?
     public var received = 0
     public var inserted = 0
     public var duplicates = 0
@@ -57,10 +58,11 @@ public struct GapRecovery: Codable, Equatable, Sendable {
         active = GapReplay(startedAt: now, firstMissing: firstMissing, missingCount: missingCount, goal: goal)
         retryAt = nil; revision &+= 1; return true
     }
-    public mutating func received(page: UInt64, inserted: Bool) {
+    public mutating func received(page: UInt64, inserted: Bool, at now: Date = Date()) {
         guard active != nil else { return }
         active!.received += 1
         active!.firstReceived = active!.firstReceived ?? page
+        if active!.highestReceived.map({page > $0}) ?? true {active!.lastAdvancedAt=now}
         active!.highestReceived = max(active!.highestReceived ?? page, page)
         if inserted { active!.inserted += 1 } else { active!.duplicates += 1 }
         if page >= active!.firstMissing, page - active!.firstMissing < active!.missingCount { active!.missingRangeReceipts += 1 }
@@ -81,7 +83,9 @@ public struct GapRecovery: Codable, Equatable, Sendable {
         guard let active else { return nil }
         // A frozen goal prevents continuing live pages from prolonging replay.
         if savesDrained, let highest = active.highestReceived, highest >= active.goal { return "range_replayed" }
-        if now.timeIntervalSince(active.startedAt) >= 2700 { return "time_limit" }
+        // Bound lack of forward progress, not healthy replay duration. A large
+        // retained prefix may take over an hour to reach the frozen end page.
+        if now.timeIntervalSince(active.lastAdvancedAt ?? active.startedAt) >= 35 { return "no_forward_progress" }
         return nil
     }
     public mutating func finish(outcome: String, at now: Date) {

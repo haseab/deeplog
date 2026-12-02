@@ -2,6 +2,12 @@ import Foundation
 
 /// Receipt freshness must never be used as proof of complete recording coverage.
 public enum CollectionFeedback {
+    public static func idleQueueLabel(pendantPages:UInt64?,pendantFresh:Bool,phoneWaiting:Bool=false)->String {
+        guard pendantFresh,let pendantPages else{return "Checking Pendant"}
+        if pendantPages>0{return "Waiting for Pendant"}
+        if phoneWaiting{return "Waiting for upload"}
+        return "Queue empty"
+    }
     public static func stale(_ observedAt:Date?,now:Date,after:TimeInterval=45)->Bool {
         guard let observedAt else{return true}
         let age=now.timeIntervalSince(observedAt)
