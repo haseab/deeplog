@@ -24,7 +24,9 @@ coverage and unresolved work. Both require `Authorization: Bearer <CRON_SECRET>`
 4. The scheduler defaults to `https://deeplog.app/api/cron/extract-tasks`, which
    is served by Railway. Set `DEEPLOG_CRON_SECRET` to the same secret. If extraction
    moves to another Railway service, override `DEEPLOG_EXTRACTION_URL` with its
-   full HTTPS endpoint URL. The worker has a dedicated extraction trigger every five minutes. Other
+   full HTTPS endpoint URL. For long reviews, set this to the direct Railway
+   service domain, bypassing a public CDN proxy. Keep the deployment-specific
+   hostname in runtime configuration. The worker has a dedicated extraction trigger every five minutes. Other
    integrations retain their hourly trigger. Deploy `wrangler.cron.toml` with the
    route release to activate this cadence.
 5. Enable volume backups and verify GET reports state after a redeployment.
@@ -132,9 +134,11 @@ without available speech are counted separately, and failures remain visible.
 
 Send `{}` to POST. Each request acknowledges at most eight archive batches of
 20 recordings and processes at most ten saved recordings. Discovery starts no
-new batch after 15 seconds; analysis starts no new work after 65 seconds. All
-upstream calls share a 90-second invocation deadline so state can be saved and
-the lock released before the public proxy closes the connection around 125 seconds. Acknowledgements resume
+new batch after 15 seconds; analysis starts no new work after 30 seconds. A review that has started receives
+its full four-minute timeout; earlier discovery or AI work does not shorten it.
+There is no shared 90-second cancellation timer. The scheduler allows 290 seconds
+for the response and uses its configured direct Railway URL. Per-provider timeouts
+remain in place, and the extraction lock still prevents overlapping writes. Acknowledgements resume
 across requests. Extraction retries use the saved transcripts without downloading
 them again. Large backlogs need repeated invocations; HTTP success does not mean
 the entire backlog is done. The dedicated five-minute trigger drains bounded

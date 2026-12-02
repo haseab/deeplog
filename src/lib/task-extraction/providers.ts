@@ -10,7 +10,7 @@ async function fetchJson(url: string, init: RequestInit, timeout = 30_000) {
   return response.json();
 }
 
-export function createReadProviders(keys: { limitless: string; openai: string }, signal?: AbortSignal): Pick<Providers, "page" | "extract" | "review"> {
+export function createReadProviders(keys: { limitless: string; openai: string }, signal?: AbortSignal, reviewTimeoutMs?: number): Pick<Providers, "page" | "extract" | "review"> {
   return {
     async page(start, end, cursor) {
       // Live verification: larger pages (50/100) can return lifelog metadata
@@ -23,14 +23,14 @@ export function createReadProviders(keys: { limitless: string; openai: string },
       if (nextCursor !== null && (typeof nextCursor !== "string" || !nextCursor)) throw new Error("Invalid pagination cursor");
       return { transcripts: data.data.lifelogs as Transcript[], nextCursor };
     },
-    ...createTaskAI(keys.openai, signal),
+    ...createTaskAI(keys.openai, signal, reviewTimeoutMs),
   };
 }
 
 export function createProviders(keys: { limitless: string; openai: string; todoist: string }, signal?: AbortSignal): Providers {
   let projectId: string | undefined;
   return {
-    ...createReadProviders(keys, signal),
+    ...createReadProviders(keys, signal, 240_000),
     async project() {
       if (projectId) return projectId;
       let cursor: string | null = null;
