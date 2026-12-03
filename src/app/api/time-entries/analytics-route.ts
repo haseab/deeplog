@@ -449,7 +449,7 @@ async function handlePOST(request: NextRequest) {
   try {
     const { sessionToken, workspaceId, userId } = await setupSessionApi(request);
     const body = await request.json();
-    const { description, start, stop, project_name, tag_ids } = body;
+    const { description, start, stop, project_name, tag_ids, previous_entry_id } = body;
     const hasStop = stop !== undefined && stop !== null;
     if (typeof start !== "string" || !Number.isFinite(Date.parse(start)))
       return createErrorResponse("A valid start time is required", 400);
@@ -467,13 +467,18 @@ async function handlePOST(request: NextRequest) {
     )
       return createErrorResponse("Invalid project ID", 400);
 
+    if (previous_entry_id !== undefined && (!Number.isSafeInteger(previous_entry_id) || previous_entry_id <= 0))
+      return createErrorResponse("Invalid previous entry ID", 400);
+
     return await serializeTimerStart(userId, async () => {
       let stoppedEntry: Record<string, unknown> | null = null;
 
-      if (!hasStop) {
-        // First, get the current running time entry
+      if (!hasStop || previous_entry_id !== undefined) {
+        // A queued timer may already be stopped by the next optimistic start.
+        // Its predecessor must still end at this timer's original start.
+        // Legacy callers without an explicit predecessor use the current timer.
         const currentEntryResponse = await togglFetch(
-          "https://track.toggl.com/api/v9/me/time_entries/current",
+          `https://track.toggl.com/api/v9/me/time_entries/${previous_entry_id ?? "current"}`,
           {
             headers: {
               Accept: "application/json",
@@ -493,16 +498,23 @@ async function handlePOST(request: NextRequest) {
 
         const currentEntry = await currentEntryResponse.json();
 
-        // If there's a current entry, stop it using the dedicated stop endpoint
+        // Persist the captured transition boundary, even after an offline wait.
+        // The dedicated /stop endpoint uses processing time instead of tap time.
+        if (previous_entry_id !== undefined && currentEntry?.id !== previous_entry_id)
+          return createErrorResponse("The previous timer could not be verified", 409);
         if (currentEntry?.id) {
+          if (!Number.isFinite(Date.parse(currentEntry.start)) || Date.parse(start) < Date.parse(currentEntry.start))
+            return createErrorResponse("The new timer cannot start before the previous timer", 409);
           const stopResponse = await togglFetch(
-            `https://track.toggl.com/api/v9/workspaces/${workspaceId}/time_entries/${currentEntry.id}/stop`,
+            `https://track.toggl.com/api/v9/workspaces/${workspaceId}/time_entries/${currentEntry.id}`,
             {
-              method: "PATCH",
+              method: "PUT",
               headers: {
+                "Content-Type": "application/json",
                 Accept: "application/json",
                 Authorization: `Bearer ${sessionToken}`,
               },
+              body: JSON.stringify({ stop: start }),
             },
           );
 

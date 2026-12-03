@@ -69,8 +69,8 @@ it("rejects reversed times before touching a running timer", async () => {
 it("still stops the current timer before starting another running timer", async () => {
   upstream.mockImplementation(async (url: string, init?: RequestInit) =>
     url.endsWith("/current")
-      ? Response.json({ id: 41 })
-      : url.endsWith("/stop")
+      ? Response.json({ id: 41, start: "2026-01-01T10:00:00Z" })
+      : url.endsWith("/41")
         ? Response.json({ id: 41, stop: "2026-01-01T10:45:00Z" })
         : Response.json({ id: 43, ...JSON.parse(String(init?.body)) }),
   );
@@ -80,8 +80,42 @@ it("still stops the current timer before starting another running timer", async 
   expect(response.status).toBe(201);
   expect(upstream.mock.calls.map((call) => call[0])).toEqual([
     "https://track.toggl.com/api/v9/me/time_entries/current",
-    "https://track.toggl.com/api/v9/workspaces/31/time_entries/41/stop",
+    "https://track.toggl.com/api/v9/workspaces/31/time_entries/41",
     "https://track.toggl.com/api/v9/workspaces/31/time_entries",
   ]);
   expect(JSON.parse(String(upstream.mock.calls[2][1].body)).duration).toBe(-1);
+});
+
+it("keeps the tap boundary and the exact previous timer after a long offline delay", async () => {
+  vi.useFakeTimers();vi.setSystemTime(new Date("2026-01-01T10:15:00Z"));
+  const boundary="2026-01-01T10:10:00.123Z";
+  upstream.mockImplementation(async(url:string,init?:RequestInit)=>{
+    if(url.endsWith("/me/time_entries/41"))return Response.json({id:41,start:"2026-01-01T10:00:00Z"});
+    if(url.endsWith("/time_entries/41")){expect(init?.method).toBe("PUT");expect(JSON.parse(String(init?.body))).toEqual({stop:boundary});return Response.json({id:41,stop:boundary,duration:600});}
+    return Response.json({id:43,...JSON.parse(String(init?.body))});
+  });
+  try{
+    const response=await POST(request({description:"Example delayed timer",start:boundary,previous_entry_id:41}));
+    expect(response.status).toBe(201);const result=await response.json();
+    expect(result.stoppedEntry.stop).toBe(boundary);expect(result.createdEntry.start).toBe(boundary);
+    expect(upstream.mock.calls.some(call=>call[0].endsWith("/current")||call[0].endsWith("/stop"))).toBe(false);
+  }finally{vi.useRealTimers();}
+});
+it("does not create a replacement when saving the previous boundary fails",async()=>{
+  upstream.mockImplementation(async(url:string)=>url.endsWith("/me/time_entries/41")?Response.json({id:41,start:"2026-01-01T10:00:00Z"}):Response.json({error:"unavailable"},{status:503}));
+  const response=await POST(request({start:"2026-01-01T10:10:00Z",previous_entry_id:41}));
+  expect(response.status).toBe(500);expect(upstream.mock.calls).toHaveLength(2);
+});
+it("rejects a boundary before the previous timer starts without modifying it",async()=>{
+  upstream.mockResolvedValue(Response.json({id:41,start:"2026-01-01T10:20:00Z"}));
+  const response=await POST(request({start:"2026-01-01T10:10:00Z",previous_entry_id:41}));
+  expect(response.status).toBe(409);expect(upstream.mock.calls).toHaveLength(1);
+});
+
+it("closes the predecessor even when a second offline start has already stopped the new timer",async()=>{
+ const boundary="2026-01-01T10:10:00Z",nextBoundary="2026-01-01T10:12:00Z";
+ upstream.mockImplementation(async(url:string,init?:RequestInit)=>url.endsWith("/me/time_entries/41")?Response.json({id:41,start:"2026-01-01T10:00:00Z"}):Response.json({id:url.endsWith("/41")?41:43,...JSON.parse(String(init?.body))}));
+ const response=await POST(request({start:boundary,stop:nextBoundary,previous_entry_id:41}));
+ expect(response.status).toBe(201);const result=await response.json();
+ expect(result.stoppedEntry.stop).toBe(boundary);expect(result.createdEntry).toMatchObject({start:boundary,stop:nextBoundary});
 });
