@@ -2575,6 +2575,7 @@ export function TimeTrackerTable({
       {
         message: string;
         undoAction: () => void;
+        relatedEntryIds: Set<number>;
         operations: Map<
           string,
           { apiCall: () => Promise<void>; onCommit?: () => void }
@@ -2815,7 +2816,7 @@ export function TimeTrackerTable({
     null
   );
   const clientMutationGenerationRef = React.useRef(0);
-  const activeCombineEntryIdsRef = React.useRef(new Map<number, number>());
+  const protectedEntryIdsRef = React.useRef(new Map<number, number>());
   const startRequestChainRef = React.useRef<Promise<void>>(Promise.resolve());
   const lastStartTempIdRef = React.useRef(0);
 
@@ -2832,16 +2833,16 @@ export function TimeTrackerTable({
     }
   }, []);
 
-  const protectCombine = React.useCallback((entryIds: number[]) => {
+  const protectEntryTransition = React.useCallback((entryIds: number[]) => {
     beginClientMutation();
-    const ids = activeCombineEntryIdsRef.current;
+    const ids = protectedEntryIdsRef.current;
     for (const id of entryIds) ids.set(id, (ids.get(id) ?? 0) + 1);
 
     let released = false;
     return () => {
       if (released) return;
       released = true;
-      // A refresh started during the write can still contain pre-combine data.
+      // A refresh started during the write can still contain pre-transition data.
       // Invalidate it before releasing protection for the affected rows.
       beginClientMutation();
       for (const id of entryIds) {
@@ -2885,7 +2886,8 @@ export function TimeTrackerTable({
       undoAction: () => void,
       apiCall: () => Promise<void>,
       onCommit?: () => void,
-      onFailure?: () => void
+      onFailure?: () => void,
+      relatedEntryIds: number[] = []
     ) => {
       const version = (entryMutationVersionsRef.current.get(entryId) ?? 0) + 1;
       entryMutationVersionsRef.current.set(entryId, version);
@@ -2895,7 +2897,7 @@ export function TimeTrackerTable({
       if (existingRetry) {
       }
       const retry = async () => {
-        await entryMutations.run([entryId], apiCall);
+        await entryMutations.run([entryId, ...relatedEntryIds], apiCall);
         onCommit?.();
       };
       entryRetryFunctions.current.set(entryId, retry);
@@ -3016,7 +3018,7 @@ export function TimeTrackerTable({
         }
       };
 
-      const operation = entryMutations.reserve([entryId], submitOperation);
+      const operation = entryMutations.reserve([entryId, ...relatedEntryIds], submitOperation);
       void operation.completion.catch(() => {
         onFailure?.();
         if (toastId !== undefined) toast.dismiss(toastId);
@@ -3046,7 +3048,8 @@ export function TimeTrackerTable({
       undoAction: () => void,
       apiCall: () => Promise<void>,
       onCommit?: () => void,
-      operationKey: string = message
+      operationKey: string = message,
+      relatedEntryIds: number[] = []
     ) => {
       setSearchNeedsRefresh(true);
       let transaction = pendingEntryMutationsRef.current.get(entryId);
@@ -3055,6 +3058,7 @@ export function TimeTrackerTable({
         transaction = {
           message,
           undoAction,
+          relatedEntryIds: new Set(),
           operations: new Map(),
         };
         pendingEntryMutationsRef.current.set(entryId, transaction);
@@ -3064,6 +3068,7 @@ export function TimeTrackerTable({
       // of edit with its latest operation. Different fields accumulate in the
       // same entry transaction; repeated edits to one field are coalesced.
       transaction.message = message;
+      for (const id of relatedEntryIds) transaction.relatedEntryIds.add(id);
       transaction.operations.set(operationKey, { apiCall, onCommit });
       recordToastDiagnostic({ event: "mutation.queue", entryId, count: transaction.operations.size });
 
@@ -3138,7 +3143,10 @@ export function TimeTrackerTable({
               await operation.apiCall();
               operation.onCommit?.();
             }
-          }
+          },
+          undefined,
+          undefined,
+          [...currentTransaction.relatedEntryIds]
         );
 
         pendingEntryToastControllersRef.current.set(entryId, controller);
@@ -4651,7 +4659,7 @@ export function TimeTrackerTable({
 
       let originalEntries: TimeEntry[] = [];
 
-      const releaseCombine = protectCombine(entries.map(entry => entry.id));
+      const releaseCombine = protectEntryTransition(entries.map(entry => entry.id));
 
       // Optimistically update UI
       setTimeEntries((currentEntries) => {
@@ -4823,7 +4831,7 @@ export function TimeTrackerTable({
       });
       const timeoutId = setTimeout(submitNow, toastDuration);
     },
-    [toastDuration, timeZone, protectCombine, getCurrentEntries, descriptionDrafts, setTimeEntries]
+    [toastDuration, timeZone, protectEntryTransition, getCurrentEntries, descriptionDrafts, setTimeEntries]
   );
 
   const handleConfirmCombineMultiple = React.useCallback(() => {
@@ -4966,7 +4974,7 @@ export function TimeTrackerTable({
 
       const sessionToken = localStorage.getItem("toggl_session_token");
 
-      const releaseSplit = protectCombine([splitSnapshot.id, tempId]);
+      const releaseSplit = protectEntryTransition([splitSnapshot.id, tempId]);
       let splitStarted = false;
       descriptionDrafts?.commit(splitSnapshot.id);
       const operation = entryMutations.reserve([splitSnapshot.id, tempId], async () => {
@@ -5116,7 +5124,7 @@ export function TimeTrackerTable({
           else setTimeEntries(entries => entries.filter(entry => entry.id !== tempId));
         }).finally(releaseSplit);
     },
-    [entryToSplit, getCurrentEntries, descriptionDrafts, toastDuration, encryption, publishActiveEditorState, protectCombine, setTimeEntries]
+    [entryToSplit, getCurrentEntries, descriptionDrafts, toastDuration, encryption, publishActiveEditorState, protectEntryTransition, setTimeEntries]
   );
 
   const handleCombine = React.useCallback(
@@ -5210,7 +5218,7 @@ export function TimeTrackerTable({
       return;
     }
 
-    const releaseCombine = protectCombine([currentEntry.id, olderEntry.id]);
+    const releaseCombine = protectEntryTransition([currentEntry.id, olderEntry.id]);
 
     const selectedCellIdBeforeCombine = selectedCellEntryIdRef.current;
     const entryToKeepSelectionId = resolveEntryId(entryToKeep.id);
@@ -5398,7 +5406,7 @@ export function TimeTrackerTable({
       if (!(error instanceof TogglRateLimitError)) toast.error("Combine failed. Dependent changes were stopped; refresh before trying again.");
     });
 
-  }, [entryToCombine, getCurrentEntries, descriptionDrafts, toastDuration, isReverseCombineSingle, protectCombine, setTimeEntries]);
+  }, [entryToCombine, getCurrentEntries, descriptionDrafts, toastDuration, isReverseCombineSingle, protectEntryTransition, setTimeEntries]);
 
   const startNewTimeEntry = React.useCallback(
     (
@@ -5418,7 +5426,9 @@ export function TimeTrackerTable({
 
       let originalEntries: TimeEntry[] = [];
       let newEntry: TimeEntry | null = null;
-      let runningEntry: TimeEntry | null = null;
+      const runningEntries = stopTime === undefined
+        ? timeEntriesRef.current.filter(isRunningTimeEntry) : [];
+      const runningEntry = runningEntries[0] ?? null;
 
       // Generate a monotonic temp ID so two starts in the same millisecond
       // cannot collapse onto the same optimistic row.
@@ -5433,6 +5443,7 @@ export function TimeTrackerTable({
       // Create timestamp once at the start
       const now = startOverride ?? stopTime ?? new Date().toISOString();
       const isRunning = stopTime === undefined;
+      const releaseTransition = protectEntryTransition([tempId, ...runningEntries.map(entry => entry.id)]);
 
       // Get project_id from projectName
       const project = projects.find((p) => p.name === projectName);
@@ -5450,9 +5461,6 @@ export function TimeTrackerTable({
         originalEntries = [...currentEntries];
 
         // Use the temp ID generated above (NOT -Date.now() again!)
-
-        const runningEntries = currentEntries.filter(isRunningTimeEntry);
-        runningEntry = runningEntries[0] || null;
 
         newEntry = {
           id: tempId,
@@ -5544,6 +5552,10 @@ export function TimeTrackerTable({
           }
 
           const executeStartRequest = async () => {
+            const previousId = runningEntry
+              ? syncQueueRef.current.getRealId(runningEntry.id) ?? runningEntry.id : undefined;
+            if (previousId !== undefined && previousId <= 0)
+              throw new Error("Sync the previous timer before starting this one.");
             recordSyncDiagnostic({ event: "timeline.create-request", entryId: tempId });
             const response = await apiFetch("/api/time-entries", {
               method: "POST",
@@ -5554,6 +5566,7 @@ export function TimeTrackerTable({
               body: JSON.stringify({
                 description: finalDescription,
                 start: latestEntry.start,
+                ...(previousId !== undefined && { previous_entry_id: previousId }),
                 ...(latestEntry.stop && { stop: latestEntry.stop }),
                 ...projectSelection(latestEntry.project_name, projectsRef.current),
                 tag_ids: latestEntry.tags
@@ -5618,7 +5631,8 @@ export function TimeTrackerTable({
             setTimeEntries((prev) => {
               const tempEntry = prev.find((entry) => entry.id === tempId);
               let reconciledEntries = prev.map((entry) => {
-                if (stoppedEntry && entry.id === stoppedEntry.id) {
+                if (stoppedEntry && entry.id === stoppedEntry.id &&
+                    (isRunningTimeEntry(entry) || Date.parse(entry.stop || "") === Date.parse(now))) {
                   const stoppedVersion = stopTimeEntryAt(
                     entry,
                     stoppedEntry.stop || createdEntry.start || latestEntry.start
@@ -5691,6 +5705,9 @@ export function TimeTrackerTable({
               entryRetryFunctions.current.set(realId, tempRetryFn);
             }
 
+            // Both sides are persisted. Invalidate stale refreshes before releasing their lease.
+            releaseTransition();
+
             // Flush any queued operations for this entry
             const results = await syncQueue.flushOperations(tempId, realId);
 
@@ -5724,6 +5741,7 @@ export function TimeTrackerTable({
       };
 
       const undoAction = () => {
+        releaseTransition();
         pendingCreateEntryIdsRef.current.delete(tempId);
         pendingCreateCommitCallbacksRef.current.delete(tempId);
         setTimeEntries(originalEntries);
@@ -5758,7 +5776,8 @@ export function TimeTrackerTable({
         undoAction,
         apiCall,
         undefined,
-        "create"
+        "create",
+        runningEntries.map(entry => entry.id)
       );
     },
     [
@@ -5768,6 +5787,7 @@ export function TimeTrackerTable({
       encryption,
       isFullscreen,
       beginClientMutation,
+      protectEntryTransition,
       setTimeEntries,
       timeEntriesRef,
     ]
@@ -6147,8 +6167,8 @@ export function TimeTrackerTable({
             writeTrackerCache(cacheScope, cacheKey, snapshot);
             writeTrackerCache(cacheScope, "latest-timeline", snapshot);
           }
-          const combineEntryIds = new Set(
-            Array.from(activeCombineEntryIdsRef.current.keys(), id =>
+          const transitionEntryIds = new Set(
+            Array.from(protectedEntryIdsRef.current.keys(), id =>
               syncQueueRef.current.getRealId(id) ?? id
             )
           );
@@ -6156,7 +6176,7 @@ export function TimeTrackerTable({
           // their stale server rows for both refreshes and pagination.
           const localEntryIds = new Set(timeEntriesRef.current.map(entry => entry.id));
           data.timeEntries = data.timeEntries.filter((entry: TimeEntry) =>
-            !deletedEntryIdsRef.current.has(entry.id) && (!combineEntryIds.has(entry.id) || localEntryIds.has(entry.id))
+            !deletedEntryIdsRef.current.has(entry.id) && (!transitionEntryIds.has(entry.id) || localEntryIds.has(entry.id))
           );
           if (resetData) {
             // Update recent timers cache with new entries
@@ -6168,7 +6188,7 @@ export function TimeTrackerTable({
             // version the user expects to see.
             setTimeEntries((prevEntries) => {
               const protectedEntryIds = new Set(
-                [...entrySyncStatusRef.current.keys(), ...combineEntryIds]
+                [...entrySyncStatusRef.current.keys(), ...transitionEntryIds]
               );
 
               if (protectedEntryIds.size === 0) {
@@ -6733,7 +6753,7 @@ export function TimeTrackerTable({
       const hasActiveSync = Array.from(entrySyncStatusRef.current.values()).some(
         (status) => status === "syncing" || status === "pending" || status === "synced"
       );
-      if (hasActiveSync || activeCombineEntryIdsRef.current.size > 0) {
+      if (hasActiveSync || protectedEntryIdsRef.current.size > 0) {
         return;
       }
 
@@ -8718,7 +8738,7 @@ export function TimeTrackerTable({
         if (!original) throw new Error("A selected entry is no longer loaded. Review the selection first.");
         const draft = descriptionDrafts?.drafts.get(change.id);
         const status = entrySyncStatusRef.current.get(change.id);
-        if (pendingEntryMutationsRef.current.has(change.id) || pendingCreateEntryIdsRef.current.has(change.id) || (draft && draft.status !== "synced") || status === "pending" || status === "syncing" || status === "error" || activeCombineEntryIdsRef.current.has(change.id)
+        if (pendingEntryMutationsRef.current.has(change.id) || pendingCreateEntryIdsRef.current.has(change.id) || (draft && draft.status !== "synced") || status === "pending" || status === "syncing" || status === "error" || protectedEntryIdsRef.current.has(change.id)
           || Object.values(activeEditorEntryIdsRef.current).some(ids => ids.has(change.id))) throw new Error("Finish syncing or editing the selected entries before applying a bulk edit.");
         const patch: BulkPatch = {};
         if (change.description !== undefined) {
