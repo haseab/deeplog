@@ -666,6 +666,13 @@ it("shows all cached descriptions for an empty entry's project and follows proje
   const settle = async () => { await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 80)); }); };
   await settle();
   const suggestions = () => document.querySelector('[aria-label="Description suggestions"]')!;
+  const scrollMore = async () => React.act(async () => {
+    document.querySelector("[data-mobile-entry-choices]")!.dispatchEvent(new Event("scroll"));
+  });
+  expect(suggestions().querySelectorAll("button")).toHaveLength(10);
+  await scrollMore();
+  expect(suggestions().querySelectorAll("button")).toHaveLength(20);
+  await scrollMore();
   expect(suggestions().querySelectorAll("button")).toHaveLength(25);
   expect(suggestions().textContent).toContain("Project activity 24");
   expect(suggestions().textContent).not.toContain("Other activity");
@@ -673,6 +680,8 @@ it("shows all cached descriptions for an empty entry's project and follows proje
   await click("Choose project"); await click("Other project");
   await React.act(async () => document.querySelector<HTMLTextAreaElement>("textarea")!.focus());
   await settle();
+  expect(suggestions().querySelectorAll("button")).toHaveLength(10);
+  await scrollMore(); await scrollMore();
   expect(suggestions().querySelectorAll("button")).toHaveLength(25);
   expect(suggestions().textContent).toContain("Other activity 24");
   expect(suggestions().textContent).not.toContain("Project activity");

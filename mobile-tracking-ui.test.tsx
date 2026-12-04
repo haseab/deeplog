@@ -301,3 +301,27 @@ it("fills the visible screen for new and past timers and stays above the keyboar
   expect(drawer.style.height).toBe("500px");
   expect(document.querySelector('[aria-label="Duration"]')).not.toBeNull();
 });
+
+
+it("pages new-timer activities, items and contexts in tens and resets on search and reopen", async () => {
+  const { updateRecentTimersCache } = await import("./src/lib/recent-timers-cache");
+  updateRecentTimersCache(Array.from({ length: 25 }, (_, index) => ({
+    id: 100 + index, description: `Task ${index} - Detail ${index} - Context ${index}`, project_id: 31, tag_ids: [],
+  })));
+  await React.act(async () => root.render(<MobileTimeTracker {...props()} entries={[]} />));
+  await click(button("Start timer"));
+  const count = () => document.querySelectorAll("#mobile-timer-suggestions button").length;
+  const scrollMore = async () => React.act(async () => {
+    document.querySelector("[data-mobile-timer-choices]")!.dispatchEvent(new Event("scroll"));
+  });
+  for (const query of ["", "Task", "Work - Detail", "Work - Detail - Context"]) {
+    await setInput(document.querySelector<HTMLTextAreaElement>("textarea")!, query);
+    expect(count()).toBe(10);
+    await scrollMore(); expect(count()).toBe(20);
+    await scrollMore(); expect(count()).toBe(25);
+    await scrollMore(); expect(count()).toBe(25);
+  }
+  await click(button("Close"));
+  await click(button("Start timer"));
+  expect(count()).toBe(10);
+});
