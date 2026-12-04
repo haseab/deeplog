@@ -62,7 +62,7 @@ export function SyncStatusBadge({
     };
     if (activity) return {
       icon: activity === "failed" ? AlertCircle : RefreshCw,
-      text: activity === "failed" ? "Not saved" : activity === "saving" ? "Saving…" : "Pending changes",
+      text: activity === "failed" ? "Not saved" : activity === "saving" ? "Saving…" : compact ? "Pending" : "Pending changes",
       color: "text-amber-700 dark:text-amber-400", bgColor: "bg-amber-50 dark:bg-amber-900/20", borderColor: "border-amber-200 dark:border-amber-800",
       description: activity === "failed" ? "An entry change could not be saved. Click to retry it." : activity === "saving" ? "Waiting for server confirmation" : "Local changes are waiting to be saved.",
       actionable: Boolean(activityAction),
@@ -163,7 +163,8 @@ export function SyncStatusBadge({
           isHovered &&
           "bg-blue-50 dark:bg-blue-900/20 border-blue-200 dark:border-blue-800 text-blue-600 dark:text-blue-400",
         compact && !activity && status === "synced" && "min-w-0 h-11 w-11 p-0 border-0 bg-transparent",
-        className
+        className,
+        compact && activity && "min-w-0 w-auto whitespace-nowrap",
       )}
       onClick={isClickable ? handleClick : undefined}
       role={isClickable ? "button" : undefined}

@@ -334,3 +334,12 @@
   -webkit-touch-callout: none;
 }
 .mobile-entry-trigger { -webkit-tap-highlight-color: transparent; }
+
+@media (max-width: 767px) {
+  .mobile-bottom-sheet[data-mobile-timer-drawer] {
+    padding-top: max(12px, env(safe-area-inset-top, 0px));
+  }
+  .mobile-bottom-sheet[data-mobile-timer-drawer] > button[aria-label="Close"] {
+    top: calc(max(12px, env(safe-area-inset-top, 0px)) + 2.25rem);
+  }
+}

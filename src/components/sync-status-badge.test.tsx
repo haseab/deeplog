@@ -11,10 +11,10 @@ it("retries failed entry writes and restores the regular sync status", async () 
   document.body.append(host);
   const root = createRoot(host);
   const retry = vi.fn(), refresh = vi.fn();
-  const render = (activity: SyncActivity) => root.render(
+  const render = (activity: SyncActivity, compact = false) => root.render(
     <SyncActivityContext.Provider value={activity}>
       <SyncActivityActionContext.Provider value={activity === "failed" ? retry : null}>
-        <SyncStatusBadge status="synced" onRetry={refresh} />
+        <SyncStatusBadge compact={compact} status="synced" onRetry={refresh} />
       </SyncActivityActionContext.Provider>
     </SyncActivityContext.Provider>
   );
@@ -26,6 +26,8 @@ it("retries failed entry writes and restores the regular sync status", async () 
     expect(refresh).not.toHaveBeenCalled();
     await React.act(async () => render("pending"));
     expect(host.textContent).toContain("Pending changes");
+    await React.act(async () => render("pending", true));
+    expect(host.textContent).toBe("Pending");
     await React.act(async () => render(null));
     expect(host.textContent).toContain("In Sync");
     await React.act(async () => host.querySelector<HTMLElement>('[role="button"]')!.click());
