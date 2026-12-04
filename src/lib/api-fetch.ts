@@ -1,3 +1,5 @@
+import { reserveProtectedWrite } from "./device-sync/transport";
+import { observeEntries, observeCurrent, syncDevice } from "./device-sync/local";
 import { connectedWrite } from "./offline-writes";
 import { browserTrackingBackend, TRACKING_BACKEND_HEADER } from "./tracking-backend";
 import { toast } from "./toast";
@@ -18,6 +20,7 @@ export async function apiFetch(input: string | URL | Request, init?: RequestInit
   const method=(init?.method??(input instanceof Request?input.method:"GET")).toUpperCase();
   if(!["GET","HEAD","OPTIONS"].includes(method)){
     const headers=new Headers(init?.headers??(input instanceof Request?input.headers:undefined));
+    if(typeof window!=="undefined")headers.set("x-deeplog-device-id",syncDevice());
     if(!headers.has("x-deeplog-request-id"))headers.set("x-deeplog-request-id",headers.get("x-deeplog-sync-request-id")??crypto.randomUUID());
     init={...init,headers};
   }
@@ -25,7 +28,13 @@ export async function apiFetch(input: string | URL | Request, init?: RequestInit
   const writeHeaders = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
   const backend = browserTrackingBackend();
   const queuedToken = typeof localStorage === "undefined" ? null : localStorage.getItem("toggl_session_token");
-  const send = () => fetch(input instanceof Request ? input.clone() : input, init);
+  const prepared = isEntryWrite && typeof window !== "undefined" ? reserveProtectedWrite(url, init ?? {}) : null;
+  const send = async () => {
+    const protectedInit = prepared ? await prepared.prepare() : init;
+    const result = await fetch(input instanceof Request ? input.clone() : input, protectedInit);
+    if (result.ok && prepared) { try { await prepared.complete(result); } catch { /* Retain recovery data if local acknowledgement fails. */ } }
+    return result;
+  };
   const response = isEntryWrite && typeof navigator !== "undefined" && typeof window !== "undefined"
     ? await connectedWrite(send, { native: writeHeaders.get(TRACKING_BACKEND_HEADER) === "deeplog", signal: init?.signal ?? (input instanceof Request ? input.signal : undefined), validate: () => {
       if (browserTrackingBackend() !== backend || localStorage.getItem("toggl_session_token") !== queuedToken) throw new Error("Your tracking account changed. Review the pending entry before retrying.");
@@ -34,6 +43,13 @@ export async function apiFetch(input: string | URL | Request, init?: RequestInit
   if(response.status===401){
     const data=await response.clone().json().catch(()=>null);
     if(data?.code==="DEEPLOG_SIGN_IN_REQUIRED")toast.error("Sign in to DeepLog to access your saved history.",{id:"deeplog-sign-in"});
+  }
+  if (response.ok && browserTrackingBackend() === backend && (typeof localStorage === "undefined" || localStorage.getItem("toggl_session_token") === queuedToken) && /\/api\/time-entries(?:[/?]|$)/.test(url)) {
+    const data = await response.clone().json().catch(() => null);
+    const entries = data?.timeEntries ?? (data?.entry ? [data.entry] : data?.createdEntry ? [data.createdEntry] : data?.id ? [data] : []);
+    if (/\/current(?:\?|$)/.test(url) && data && "entry" in data) observeCurrent(data.entry);
+    if (data?.stoppedEntry) observeEntries([data.stoppedEntry]);
+    if (Array.isArray(entries)) observeEntries(entries.filter(entry => Number.isSafeInteger(entry?.id) && typeof entry.start === "string"));
   }
   if (response.status !== 429 && response.status !== 402) return response;
   const data = await response.clone().json().catch(() => null);

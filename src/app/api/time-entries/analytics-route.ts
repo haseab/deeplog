@@ -1,3 +1,5 @@
+import { protectEntryWrite } from "@/lib/device-sync/guard";
+import { trackingStore, TrackingError } from "@/lib/tracking/runtime";
 import { trackingRoute } from "@/lib/tracking/runtime";
 import { timelineSnapshots, timelinePage, togglCredential } from "@/lib/timeline-snapshots";
 import { TogglRateLimitError } from "@/lib/toggl-rate-limit";
@@ -420,6 +422,7 @@ async function handleGET(request: NextRequest) {
       headers: { "Cache-Control": "no-store, max-age=0" },
     });
   } catch (error) {
+    if (error instanceof TrackingError) return createErrorResponse(error.message,error.status);
     if (error instanceof TogglRateLimitError) return error.response();
     console.error("Error fetching time entries:", error);
 
@@ -447,10 +450,12 @@ async function handleGET(request: NextRequest) {
 
 async function handlePOST(request: NextRequest) {
   try {
-    const { sessionToken, workspaceId, userId } = await setupSessionApi(request);
+    const session = await setupSessionApi(request);
+    const { sessionToken, workspaceId, userId } = session;
     const body = await request.json();
     const { description, start, stop, project_name, tag_ids, previous_entry_id } = body;
     const hasStop = stop !== undefined && stop !== null;
+    const protection = await protectEntryWrite(request,session,null,!hasStop || previous_entry_id !== undefined);
     if (typeof start !== "string" || !Number.isFinite(Date.parse(start)))
       return createErrorResponse("A valid start time is required", 400);
     if (
@@ -497,6 +502,11 @@ async function handlePOST(request: NextRequest) {
         }
 
         const currentEntry = await currentEntryResponse.json();
+        if ("_deeplog_current" in body) {
+          const expected = body._deeplog_current;
+          if ((expected?.id ?? null) !== (currentEntry?.id ?? null) || (expected && Date.parse(expected.start) !== Date.parse(currentEntry?.start))) return createErrorResponse("The running timer changed while this device was away. Your pending timer is retained for review.",409);
+        }
+        if (currentEntry?.id) await protectEntryWrite(request,session,currentEntry.id);
 
         // Persist the captured transition boundary, even after an offline wait.
         // The dedicated /stop endpoint uses processing time instead of tap time.
@@ -514,7 +524,7 @@ async function handlePOST(request: NextRequest) {
                 Accept: "application/json",
                 Authorization: `Bearer ${sessionToken}`,
               },
-              body: JSON.stringify({ stop: start }),
+              body: JSON.stringify({ stop: start,...(await trackingStore() ? {...protection,...(body._deeplog_current ? {_deeplog_expected:{start:body._deeplog_current.start,stop:body._deeplog_current.stop}} : {})} : {}) }),
             },
           );
 
@@ -591,7 +601,7 @@ async function handlePOST(request: NextRequest) {
             Accept: "application/json",
             Authorization: `Bearer ${sessionToken}`,
           },
-          body: JSON.stringify(timeEntryData),
+          body: JSON.stringify({...timeEntryData,...(await trackingStore() ? protection : {})}),
         },
       );
 
@@ -612,6 +622,7 @@ async function handlePOST(request: NextRequest) {
       });
     });
   } catch (error) {
+    if (error instanceof TrackingError) return createErrorResponse(error.message,error.status);
     if (error instanceof TogglRateLimitError) return error.response();
     console.error("Error creating time entry:", error);
 

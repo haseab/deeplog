@@ -19,6 +19,7 @@ import { bindingFromEvent } from "@/lib/keyboard-shortcuts";
 import { draftDiagnostic, recordSyncDiagnostic, setSyncDiagnosticAccount } from "@/lib/sync-diagnostics";
 
 type DraftContext = {
+  account: string;
   drafts: Map<number, DescriptionDraft>;
   syncing: Set<number>;
   save: (id: number, base: string, text: string, notify?: boolean, undoDescription?: string, start?: string) => Promise<void>;
@@ -545,7 +546,7 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
     } catch (error) { toast.error(error instanceof Error ? error.message : "Could not resolve conflict"); }
     finally { await publish(); setBusy(false); }
   };
-  return <Context.Provider value={{ drafts, syncing, save, decode, getDescription, hasPendingDescriptionToast, commit, open: id => { void openDraft(id); }, ready: !!account }}>
+  return <Context.Provider value={{ account, drafts, syncing, save, decode, getDescription, hasPendingDescriptionToast, commit, open: id => { void openDraft(id); }, ready: !!account }}>
     {children}
     <div role="group" aria-label="Pending description drafts" className="fixed bottom-16 right-4 z-40 flex max-w-[calc(100vw-2rem)] max-h-32 flex-wrap items-center gap-2 overflow-auto rounded-md border bg-background p-2 shadow-sm">
       {storageError && <span role="alert" className="max-w-xs text-xs text-destructive">Not saved: {storageError}</span>}

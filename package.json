@@ -9,6 +9,8 @@
     "lint": "next lint",
     "seed": "tsx scripts/seed-account.ts",
     "reset": "tsx scripts/reset-account.ts",
+    "test:device-sync": "vitest run --config vitest.device-sync.config.mts",
+    "test:device-sync:db": "python3 scripts/test-device-sync-db.py",
     "test:optimistic": "vitest run --config vitest.optimistic.config.mts",
     "db:limitless:status": "node scripts/limitless-db.mjs status",
     "db:limitless:apply": "node scripts/limitless-db.mjs apply",

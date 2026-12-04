@@ -74,3 +74,5 @@ next-env.d.ts
 /scripts/tracking/dist/
 
 /scripts/limitless/dist/
+
+!/scripts/test-device-sync-db.py
