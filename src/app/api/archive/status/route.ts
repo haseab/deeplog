@@ -11,7 +11,7 @@ export async function GET(request: NextRequest) {
     auth.client.rpc("collection_diagnostics"),
   ]);
   if (error) return auth.finish(NextResponse.json({ error: "Processing status unavailable." }, { status: 503 }));
-  return auth.finish(NextResponse.json({ ...data, diagnostics: diagnostics.error ? null : diagnostics.data }));
+  return auth.finish(NextResponse.json({ ...data, processingEnabled: process.env.PENDANT_WORKER_ENABLED !== "false", diagnostics: diagnostics.error ? null : diagnostics.data }));
 }
 
 export async function POST(request: NextRequest) {
