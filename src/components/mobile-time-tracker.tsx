@@ -167,7 +167,7 @@ export function MobileTimeTracker({
       }
     }
   }, [key, persistDraft, description, projectId, tagIds, minutes]);
-  const viewport = useMobileDrawerViewport(open);
+  const viewport = useMobileDrawerViewport(open, true);
   const start = (input: MobileTimerInput, clearDraft = false) => {
     if (launching.current || locked || !account) return;
     launching.current = true;
@@ -247,10 +247,10 @@ export function MobileTimeTracker({
           deepLogFrontendHost().getPortalContainer?.() ?? document.body,
         )}
       <Dialog open={open} onOpenChange={setOpen}>
-        <MobileDrawerContent data-keyboard-composer open={open} onDismiss={() => setOpen(false)}
+        <MobileDrawerContent data-keyboard-composer data-mobile-timer-drawer open={open} onDismiss={() => setOpen(false)}
             aria-modal="true"
-          style={viewport ? { height: picker ? Number(viewport.height) : Math.min(Number(viewport.height), manual ? 420 : 360), maxHeight: viewport.maxHeight, bottom: viewport.bottom } : { height: picker ? "100dvh" : manual ? 420 : 360 }}
-          className="mobile-tracker-sheet max-h-[90dvh] overflow-hidden px-3 pt-0 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
+          style={viewport ?? { height: "100dvh" }}
+          className="mobile-tracker-sheet min-h-0 overflow-hidden px-3 pt-0 pb-[var(--mobile-editor-footer-padding,max(0.5rem,env(safe-area-inset-bottom)))]"
           onOpenAutoFocus={(event) => {
             event.preventDefault();
             descriptionRef.current?.focus({ preventScroll: true });
@@ -315,7 +315,7 @@ export function MobileTimeTracker({
               {manual && <label className="mt-2 block space-y-1 text-sm"><span>Duration · ending now</span><input name="duration" aria-label="Duration" type="text" required value={minutes} onFocus={e => e.currentTarget.select()} onChange={e => setMinutes(e.target.value)} placeholder="30m or 1h 15m" className="h-10 w-full rounded-lg border bg-background px-3 text-base" /></label>}
             </div>
             {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-            <Button type="submit" disabled={!manual && checking} className="h-9 w-full shrink-0 gap-2 rounded-lg text-sm">
+            <Button type="submit" disabled={!manual && checking} className="h-11 w-full shrink-0 gap-2 rounded-lg text-sm">
               {manual ? <Check className="h-5 w-5" /> : <Play className="h-5 w-5 fill-current" />}
               {manual ? "Add entry" : current ? "Switch timer" : "Start timer"}
             </Button>

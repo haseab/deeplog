@@ -283,3 +283,21 @@ it("lists projects alphabetically rather than pinning the selected project first
  await setInput(host.querySelector<HTMLInputElement>('[aria-label="Find projects"]')!,"project");
  expect(names()).toEqual(["No Project","Project 2","Project 10"]);expect(change).not.toHaveBeenCalled();
 });
+
+it("fills the visible screen for new and past timers and stays above the keyboard", async () => {
+  const viewport = Object.assign(new EventTarget(), { height: 844, offsetTop: 0 });
+  vi.stubGlobal("visualViewport", viewport);
+  vi.stubGlobal("innerHeight", 844);
+  await React.act(async () => root.render(<MobileTimeTracker {...props()} />));
+  await click(button("Start timer"));
+  const drawer = document.querySelector<HTMLElement>("[data-mobile-timer-drawer]")!;
+  expect(drawer.style.height).toBe("844px");
+  expect(drawer.style.bottom).toBe("0px");
+  await React.act(async () => { viewport.height = 500; viewport.dispatchEvent(new Event("resize")); });
+  expect(drawer.style.height).toBe("500px");
+  expect(drawer.style.bottom).toBe("344px");
+  expect(document.activeElement).toBe(document.querySelector("textarea"));
+  await click(button("Past time"));
+  expect(drawer.style.height).toBe("500px");
+  expect(document.querySelector('[aria-label="Duration"]')).not.toBeNull();
+});
