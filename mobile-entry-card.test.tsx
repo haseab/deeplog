@@ -332,7 +332,7 @@ it("opens and edits offline before optional history work and cancels stale searc
   await frame(); await frame();
   await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
   expect(search).toHaveBeenCalledTimes(1);
-  expect(search).toHaveBeenLastCalledWith("Latest draft", expect.any(Number), [entry]);
+  expect(search).toHaveBeenLastCalledWith("Latest draft", expect.any(Number), [entry], entry.project_id);
   await change("Activity description", "Cancelled draft");
   await click("Hide keyboard");
   await frame(); await frame();
@@ -344,7 +344,7 @@ it("opens and edits offline before optional history work and cancels stale searc
   expect(fetch).not.toHaveBeenCalled();
 });
 
-it("primes input without a keyboard on open and preserves editing and cancellation", async () => {
+it("focuses the description on open and preserves editing and cancellation", async () => {
   const p = props();
   await React.act(async () => root.render(<MobileEntryCard {...p}/>));
   await click("Edit entry");
@@ -369,7 +369,7 @@ const pointer = (node: Element, type: string, x = 40, y = 40) => {
   Object.assign(event, { pointerId: 1, pointerType: "touch", isPrimary: true, button: 0, clientX: x, clientY: y });
   node.dispatchEvent(event);
 };
-it("acknowledges finger-down and mounts synchronously without opening the keyboard on a quick tap", async () => {
+it("acknowledges finger-down and focuses the description synchronously on a quick tap", async () => {
   const frames = new Map<number, FrameRequestCallback>(); let frameId = 0;
   vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) => { frames.set(++frameId, fn); return frameId; });
   vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
@@ -383,7 +383,9 @@ it("acknowledges finger-down and mounts synchronously without opening the keyboa
     pointer(button, "pointerup");
     button.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
     expect(document.activeElement).toBe(document.querySelector("textarea"));
-    expect(document.querySelector("textarea")?.getAttribute("inputmode")).toBe("none");
+    expect(document.querySelector("textarea")?.getAttribute("inputmode")).not.toBe("none");
+    const input = document.querySelector<HTMLTextAreaElement>("textarea")!;
+    expect(input.selectionStart).toBe(input.value.length);
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
   });
   expect(document.querySelector('[role="dialog"]')).not.toBeNull();
@@ -647,4 +649,41 @@ it("lightly marks changed time digits and Reset restores only the times", async 
  expect(start.value).toBe("00");expect(document.querySelectorAll('[data-time-changed="true"]')).toHaveLength(0);
  expect(document.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("Keep this draft");expect(document.querySelector<HTMLButtonElement>('[aria-label="Reset times"]')!.disabled).toBe(true);
  expect(p.onTime).not.toHaveBeenCalled();expect(p.onDescription).not.toHaveBeenCalled();
+});
+
+it("shows all cached descriptions for an empty entry's project and follows project changes", async () => {
+  const timers = [
+    ...Array.from({ length: 25 }, (_, index) => ({ id: 100 + index, description: `Other activity ${index}`, projectId: 32, tagIds: [], usageCount: 100 })),
+    ...Array.from({ length: 25 }, (_, index) => ({ id: 200 + index, description: `Project activity ${index}`, projectId: 31, tagIds: [], usageCount: 1 })),
+    { id: 300, description: "Unassigned activity", projectId: null, tagIds: [], usageCount: 100 },
+  ];
+  localStorage.setItem("deeplog_recent_timers", JSON.stringify(timers));
+  const p = props();
+  p.entry = { ...entry, description: "" };
+  p.projects.push({ id: 32, name: "Other project", color: "#654321" });
+  await React.act(async () => root.render(<MobileEntryCard {...p} />));
+  await click("Edit entry");
+  const settle = async () => { await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 80)); }); };
+  await settle();
+  const suggestions = () => document.querySelector('[aria-label="Description suggestions"]')!;
+  expect(suggestions().querySelectorAll("button")).toHaveLength(25);
+  expect(suggestions().textContent).toContain("Project activity 24");
+  expect(suggestions().textContent).not.toContain("Other activity");
+  expect(suggestions().textContent).not.toContain("Unassigned activity");
+  await click("Choose project"); await click("Other project");
+  await React.act(async () => document.querySelector<HTMLTextAreaElement>("textarea")!.focus());
+  await settle();
+  expect(suggestions().querySelectorAll("button")).toHaveLength(25);
+  expect(suggestions().textContent).toContain("Other activity 24");
+  expect(suggestions().textContent).not.toContain("Project activity");
+  await click("Choose project"); await click("No Project");
+  await React.act(async () => document.querySelector<HTMLTextAreaElement>("textarea")!.focus());
+  await settle();
+  expect(suggestions().querySelectorAll("button")).toHaveLength(1);
+  expect(suggestions().textContent).toContain("Unassigned activity");
+  await React.act(async () => suggestions().querySelector<HTMLButtonElement>("button")!.click());
+  expect(document.querySelector("textarea")?.value).toBe("Unassigned activity");
+  expect(p.onDescription).not.toHaveBeenCalled();
+  await save();
+  expect(p.onDescription).toHaveBeenCalledExactlyOnceWith("Unassigned activity", true, "");
 });

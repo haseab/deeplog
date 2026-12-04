@@ -5,13 +5,17 @@ import { descriptionCompletion } from "./description-sections";
 import { isRunningTimeEntry } from "./time-entry-state";
 
 /** Use the same section completion and frequency-ranked history as the desktop editor. */
-export function mobileTimerSuggestions(description: string, caret: number, entries: TimeEntry[]) {
+export function mobileTimerSuggestions(description: string, caret: number, entries: TimeEntry[], projectId?: number | null) {
   const completion = descriptionCompletion(description, caret);
   if (!completion) return { completion, suggestions: [] as RecentTimerEntry[] };
   if (completion.section !== "activity") {
     return { completion, suggestions: searchDescriptionSections(completion, 20) };
   }
-  const cached = searchRecentTimers(completion.query, 20);
+  // Empty entry editors browse the whole selected project, including timers
+  // ranked below the global top 20. Other callers retain the global shortlist.
+  const projectScoped = !description.trim() && projectId !== undefined;
+  const limit = projectScoped ? Infinity : 20;
+  const cached = searchRecentTimers(completion.query, limit);
   const past = new Map<string, RecentTimerEntry>();
   for (const entry of entries) {
     if (entry.bulkLocked || isRunningTimeEntry(entry) || !entry.description.trim()) continue;
@@ -26,9 +30,11 @@ export function mobileTimerSuggestions(description: string, caret: number, entri
     .map(({ timer }) => timer);
   const seen = new Set<string>();
   const suggestions = [...cached, ...fallback].filter(timer => {
+    if (projectScoped && timer.projectId !== projectId) return false;
+    if (!timer.description.trim()) return false;
     const key = JSON.stringify([timer.description, timer.projectId, [...timer.tagIds].sort()]);
     if (seen.has(key)) return false;
     seen.add(key); return true;
-  }).slice(0, 20);
+  }).slice(0, limit);
   return { completion, suggestions };
 }

@@ -3,7 +3,6 @@
 import * as React from "react";
 import { Keyboard, ChevronDown } from "lucide-react";
 import { flushSync } from "react-dom";
-import { focusEntryAfterPaint } from "@/lib/deferred-entry-focus";
 import { MobileTimeControls } from "./mobile-time-controls";
 import { MobileEntryComposer } from "./mobile-entry-composer";
 import { useEntryOpenTiming } from "@/lib/entry-open-timing";
@@ -146,9 +145,6 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
     const descriptionInput = React.useRef<HTMLTextAreaElement>(null);
     const title = React.useRef<HTMLHeadingElement>(null),
       trigger = React.useRef<HTMLElement | null>(null);
-    const cancelKeyboard = React.useRef<(() => void) | undefined>(undefined);
-    React.useLayoutEffect(() => { if (field === null) cancelKeyboard.current?.(); }, [field]);
-    React.useEffect(() => () => cancelKeyboard.current?.(), []);
     const instance = React.useId();
     const editingRef = React.useRef(onEditing);
     editingRef.current = onEditing;
@@ -346,9 +342,11 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
             if (entry.bulkLocked || (event.detail !== 0 && press.isCancelled())) return;
             timing.click(event);
             press.activate(() => {
-              // Mount and establish an input session inside the gesture, keeping
-              // the keyboard suppressed until the editor has a paint opportunity.
+              // Mount and focus within the tap so iOS can request the keyboard.
               flushSync(() => show(descriptionLocked ? "time" : "entry"));
+              const input = descriptionInput.current;
+              input?.focus({ preventScroll: true });
+              input?.setSelectionRange(input.value.length, input.value.length);
             }, event.detail === 0);
           }} className="mobile-entry-trigger flex min-h-[88px] min-w-0 flex-1 items-center gap-3 rounded-lg py-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
             {!selectionMode && <span aria-hidden className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: entry.project_color || "#6b7280" }} />}
@@ -379,10 +377,7 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
               timing.mounted();
               press.clear();
               e.preventDefault();
-              cancelKeyboard.current?.();
-              if (!descriptionLocked && (displayedField === "entry" || displayedField === "description") && descriptionInput.current) {
-                cancelKeyboard.current = focusEntryAfterPaint(descriptionInput.current, title.current, timing.id());
-              } else title.current?.focus({ preventScroll: true });
+              if (!compactEditor) title.current?.focus({ preventScroll: true });
               timing.focused(title.current?.closest<HTMLElement>("[data-mobile-entry-drawer]") ?? null);
             }}
             onCloseAutoFocus={(e) => {
@@ -422,7 +417,7 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
                   aria-label={inputFocused ? "Hide keyboard" : "Cancel"}
                   title={inputFocused ? "Hide keyboard" : "Cancel"}
                   className="h-11 rounded-lg px-2 text-xs"
-                  onClick={() => { cancelKeyboard.current?.(); if (!inputFocused) { timing.dismiss(); setField(null); return; } const focused = title.current?.ownerDocument.activeElement; if (focused instanceof HTMLElement && title.current?.closest("[data-mobile-entry-drawer]")?.contains(focused)) focused.blur(); if (!descriptionLocked) setField("entry"); requestDetails(); }}
+                  onClick={() => { if (!inputFocused) { timing.dismiss(); setField(null); return; } const focused = title.current?.ownerDocument.activeElement; if (focused instanceof HTMLElement && title.current?.closest("[data-mobile-entry-drawer]")?.contains(focused)) focused.blur(); if (!descriptionLocked) setField("entry"); requestDetails(); }}
                 >
                   {inputFocused ? <span aria-hidden="true" className="flex flex-col items-center"><Keyboard className="size-4"/><ChevronDown className="-mt-1 size-3"/></span> : "Cancel"}
                 </Button>
