@@ -30,7 +30,6 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { BbAnalyticsSettings } from "@/components/bb-analytics-settings";
-import { RecentTimerSyncSettings } from "@/components/recent-timer-sync-settings";
 import { KeyboardShortcutSettings } from "@/components/keyboard-shortcut-settings";
 import { Settings, Keyboard, Eye, EyeOff, Key, AlertTriangle, LayoutGrid, Shield, Check, ChevronsUpDown, Search, ChevronDown } from "lucide-react";
 import { toast } from "@/lib/toast";
@@ -46,7 +45,7 @@ interface AppSettingsProps {
   onResetCredentials?: () => void;
 }
 
-type SettingsSection = "general" | "api-keys" | "danger-zone" | "shortcuts" | "recent-sync";
+type SettingsSection = "general" | "api-keys" | "danger-zone" | "shortcuts";
 type TimeZoneChoice = { value: string; label: string };
 
 export function AppSettings({
@@ -379,7 +378,6 @@ export function AppSettings({
 
   const menuItems = [
     { id: "general" as const, label: "General", icon: LayoutGrid },
-    { id: "recent-sync" as const, label: "Device sync", icon: Check },
     { id: "shortcuts" as const, label: "Keyboard Shortcuts", icon: Keyboard },
     { id: "api-keys" as const, label: "API Keys", icon: Key },
     { id: "danger-zone" as const, label: "Danger Zone", icon: AlertTriangle },
@@ -495,7 +493,6 @@ export function AppSettings({
           <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain">
             <div className="p-5 md:p-8">
               {activeSection === "shortcuts" && <KeyboardShortcutSettings />}
-              {activeSection === "recent-sync" && <RecentTimerSyncSettings />}
               {activeSection === "general" && (
                 <div className="space-y-6">
                   <div>

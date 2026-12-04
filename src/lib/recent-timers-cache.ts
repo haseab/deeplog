@@ -1,3 +1,5 @@
+import { claimLegacySuggestionCaches } from "./suggestion-storage";
+import { DESCRIPTION_DICTIONARY_LIMIT } from "./description-item-cache";
 import { rememberDescriptionHistory } from "./description-history";
 import { rememberDescriptionItems } from "./description-item-cache";
 
@@ -9,24 +11,32 @@ export type RecentTimerEntry = {
   usageCount: number; // Track how many times this timer has been used
 };
 
-export type RecentTimerChange = { kind: "seed" | "observe" | "increment" | "reset" | "delete"; timer: RecentTimerEntry };
-let onChange: ((change: RecentTimerChange) => void) | undefined;
-export function observeRecentTimerChanges(listener?: (change: RecentTimerChange) => void) { onChange = listener; }
-export function replaceRecentTimers(timers: RecentTimerEntry[]) {
+function saveTimers(timers: RecentTimerEntry[]) {
   localStorage.setItem(cacheKey(), JSON.stringify(timers));
   window.dispatchEvent(new Event("deeplog-recents-updated"));
 }
-function saveTimers(timers: RecentTimerEntry[], kind: RecentTimerChange["kind"] = "observe") {
-  const previous = readRecentTimersCache();
-  localStorage.setItem(cacheKey(), JSON.stringify(timers));
-  const signature = (timer: RecentTimerEntry) => getTimerSignature(timer.description,timer.projectId,timer.tagIds);
-  const oldByKey = new Map(previous.map(timer => [signature(timer),timer]));
-  const nextKeys = new Set(timers.map(signature));
-  for (const timer of timers) {
-    const old = oldByKey.get(signature(timer));
-    if (!old || JSON.stringify(old) !== JSON.stringify(timer)) onChange?.({kind,timer});
+
+/** Keep existing suggestions scoped to their account without any network exchange. */
+export function activateRecentTimerAccount(account: string) {
+  if (!account) return;
+  claimLegacySuggestionCaches(account);
+  const legacy = !localStorage.getItem("deeplog_recent_active_account") ? getRecentTimers() : [];
+  localStorage.setItem("deeplog_recent_active_account", account);
+  if (legacy.length && !localStorage.getItem(cacheKey())) saveTimers(legacy);
+  window.dispatchEvent(new Event("deeplog-recents-updated"));
+}
+
+/** Retire pairing secrets and snapshots while preserving the local suggestion cache. */
+export function clearRetiredRecentTimerSync() {
+  const obsolete: string[] = [];
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i);
+    if (key && (key.startsWith("deeplog_private_recent_v1:") ||
+      key.startsWith("deeplog_recent_sync_v1:") || key.startsWith("deeplog_recent_sync_status:") ||
+      key === "deeplog_private_actor_v1" || key === "deeplog_recent_device_v1")) obsolete.push(key);
   }
-  for (const timer of previous) if (!nextKeys.has(signature(timer))) onChange?.({kind:"delete",timer});
+  for (const key of obsolete) localStorage.removeItem(key);
+  sessionStorage.removeItem("deeplog_pending_private_pair");
 }
 
 const CACHE_KEY = "deeplog_recent_timers";
@@ -265,7 +275,7 @@ export function incrementTimerUsage(
     if (index !== -1) {
       // Increment usage count
       timers[index].usageCount = (timers[index].usageCount || 0) + 1;
-      saveTimers(timers, "increment");
+      saveTimers(timers);
     }
   } catch (error) {
     console.error("Failed to increment timer usage:", error);
@@ -368,7 +378,7 @@ export function resetRecentTimerRanking(
     if (!timer || (timer.usageCount ?? 0) === 0) return;
 
     timer.usageCount = 0;
-    saveTimers(timers, "reset");
+    saveTimers(timers);
   } catch (error) {
     console.error("Failed to reset recent timer ranking:", error);
   }
@@ -379,4 +389,45 @@ export function forgetRecentTimerEntry(entryId: number): void {
   try {
     saveTimers(readRecentTimersCache().filter(timer => timer.id !== entryId));
   } catch { /* Optional suggestions must not interfere with a confirmed deletion. */ }
+}
+
+export type RecentHistoryEntry = { id: number; description: string; project_id: number | null; tag_ids: number[]; start: string };
+export const RECENT_TIMER_DICTIONARY_LIMIT = DESCRIPTION_DICTIONARY_LIMIT;
+
+/** Import older history without replacing newer representatives or learned rankings.
+ * Full descriptions feed autocomplete before recent-timer shortening is applied.
+ * Throws on storage failure so a backfill page is never acknowledged without its cache.
+ */
+export function accumulateRecentTimerHistory(entries: RecentHistoryEntry[]) {
+  const unique = new Map<string, RecentTimerEntry>();
+  for (const timer of getRecentTimers()) {
+    const description = getRecentTimerDescription(timer.description);
+    if (!description) continue;
+    const signature = getTimerSignature(description, timer.projectId, timer.tagIds);
+    const existing = unique.get(signature);
+    if (existing) existing.usageCount = Math.max(existing.usageCount, timer.usageCount);
+    else unique.set(signature, { ...timer, description });
+  }
+  const timers = [...unique.values()];
+  const known = new Set(unique.keys());
+  const ids = new Set(timers.map(timer => timer.id));
+  for (const entry of entries) {
+    const description = getRecentTimerDescription(entry.description);
+    if (!description || ids.has(entry.id)) continue;
+    const signature = getTimerSignature(description, entry.project_id, entry.tag_ids);
+    if (known.has(signature) || timers.length >= RECENT_TIMER_DICTIONARY_LIMIT) continue;
+    known.add(signature); ids.add(entry.id);
+    timers.push({ id: entry.id, description, projectId: entry.project_id, tagIds: entry.tag_ids, usageCount: 0 });
+  }
+  // Keep this path idempotent: rereading a page must never increment usage.
+  rememberDescriptionItems(entries.map(entry => entry.description), Math.max(1, ...entries.map(entry => Date.parse(entry.start))));
+  rememberDescriptionHistory(entries, true);
+  saveTimers(timers);
+}
+
+export function recentTimerDictionarySize(): number {
+  return new Set(getRecentTimers().flatMap(timer => {
+    const description = getRecentTimerDescription(timer.description);
+    return description ? [getTimerSignature(description, timer.projectId, timer.tagIds)] : [];
+  })).size;
 }

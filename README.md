@@ -368,39 +368,30 @@ storage location. Browser URL matching uses the configured BB public URL.
 The package is built from the application module graph, not a second source copy.
 See `packages/frontend/README.md` for host callbacks and release requirements.
 
-### Private recent-timer device sync
+### Local recent timers
 
-Settings → Device sync pairs one browser with one other device using a QR code
-or a copied pairing code. Both devices must use the same Toggl account and
-workspace. No additional DeepLog sign-in is required for Toggl-session users.
-Unpaired browsers keep recents locally; plain account-sync uploads are retired.
+Recent timer suggestions and usage rankings stay in each browser, scoped to the
+connected tracking account and workspace. Device pairing and cross-device recent
+timer sync have been removed. Existing local suggestions remain available offline.
 
-The pairing secret is generated in the browser and shared out of band. Pairing
-links carry it in the URL fragment, which is removed after capture. HKDF derives
-separate relay-access and AES-256-GCM keys. Fresh 96-bit nonces and authenticated
-message IDs/directions protect snapshots. The relay receives a capability and
-ciphertext, never the pairing secret or readable sync payload. Standard Toggl
-API requests retain their existing authentication and data handling; this
-protection applies to private-sync messages, not a compromised browser/origin.
+Each browser gradually accumulates suggestions from the connected account's last
+three calendar months of entries, 100 entries per page with a 15-second pause.
+An account/backend-scoped local coverage flag records the fixed date window,
+next page, oldest accumulated date, and completed coverage. Reopening resumes an
+unfinished page; later days top up the newer history. Requests pause in hidden
+tabs or offline, and follow upstream rate/quota cooldowns. Encrypted descriptions
+are accumulated only while unlocked and after successful decryption.
 
-Each device is a persistent replica. Per-device counters merge usage increments
-idempotently; newer reset epochs and deletion stamps prevent stale snapshots
-from restoring cleared rankings. Local mutations coordinate across tabs with
-Web Locks. Receiving a snapshot persists the merge before acknowledging it.
-Disconnecting removes the pairing but preserves local timer history.
+Backfill stops at 2,000 distinct recent timers. Existing local usage rankings and
+newer representatives are preserved; older imports never increment usage counts.
+Full descriptions pass through the same activity/item/context autocomplete parser
+before recent-timer truncation (each recent section must be under 50 characters).
+Autocomplete retains its 10-word candidate limit, case-insensitive deduplication,
+2,000-item section dictionaries, and protected explicit selections. All suggestion
+caches, exclusions and coverage flags are scoped to the connected account.
 
-The relay stores at most two directional messages per pair, with account-scoped
-capacity limits. Ciphertext is cleared on acknowledgement. Unread messages expire
-after 24 hours, and a database cron job purges expired rows every 15 minutes.
-Devices retain their own copies and can offer a fresh snapshot when the peer
-returns. A long-offline device may need both browsers open again. Sync runs only
-while the browser is visible and never blocks timer editing or offline suggestions.
-
-Older cloud-sync copies are not silently deleted. Settings offers an explicit,
-authenticated removal action after all devices have been updated. This removes
-the application copy, not unrelated tracking records or external backups.
-
-Apply the versioned tracking migration before deploying this feature. The
-read-only BB process monitor reports expiry-scheduler health without changing,
-starting, or retrying database jobs. Pairing keys and message contents must not
-be placed in logs, diagnostics, fixtures, or telemetry.
+Apply `202612040001_tracking_remove_private_device_sync.sql` with the normal database
+migrations when deploying this removal. It retires the encrypted relay, its
+mailboxes and expiry job. Historical migration files remain unchanged. Earlier
+account-sync cloud copies remain removable through the authenticated
+`DELETE /api/tracking/recent-timers` endpoint.

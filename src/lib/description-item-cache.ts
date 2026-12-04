@@ -1,4 +1,7 @@
+import { suggestionStorageKey } from "./suggestion-storage";
 import { descriptionSuggestions, isDescriptionSuggestion, descriptionSeparators, type DescriptionSection } from "./description-sections";
+
+export const DESCRIPTION_DICTIONARY_LIMIT = 2000;
 
 const CACHE_KEYS: Record<DescriptionSection, string> = {
   activity: "deeplog_description_activities",
@@ -8,7 +11,7 @@ const CACHE_KEYS: Record<DescriptionSection, string> = {
 
 export function removedDescriptionItems(section: DescriptionSection): Set<string> {
   try {
-    const values: unknown = JSON.parse(localStorage.getItem(`${CACHE_KEYS[section]}_removed`) || "[]");
+    const values: unknown = JSON.parse(localStorage.getItem(suggestionStorageKey(`${CACHE_KEYS[section]}_removed`)) || "[]");
     return new Set(Array.isArray(values) ? values.filter((value): value is string => typeof value === "string") : []);
   } catch {
     return new Set();
@@ -18,7 +21,7 @@ export function removedDescriptionItems(section: DescriptionSection): Set<string
 export function removeDescriptionItem(description: string, section: DescriptionSection = "item"): void {
   const removed = removedDescriptionItems(section);
   removed.add(description.trim().toLocaleLowerCase());
-  localStorage.setItem(`${CACHE_KEYS[section]}_removed`, JSON.stringify([...removed]));
+  localStorage.setItem(suggestionStorageKey(`${CACHE_KEYS[section]}_removed`), JSON.stringify([...removed]));
   writeItems(readDescriptionItems(section), section);
 }
 
@@ -38,7 +41,7 @@ export type DescriptionItem = {
 
 export function readDescriptionItems(section: DescriptionSection = "item"): DescriptionItem[] {
   try {
-    const items: unknown = JSON.parse(localStorage.getItem(CACHE_KEYS[section]) || "[]");
+    const items: unknown = JSON.parse(localStorage.getItem(suggestionStorageKey(CACHE_KEYS[section])) || "[]");
     if (!Array.isArray(items)) return [];
     const removed = removedDescriptionItems(section);
     const unique = new Map<string, DescriptionItem>();
@@ -77,12 +80,12 @@ function writeItems(items: DescriptionItem[], section: DescriptionSection = "ite
     .sort((a, b) => b.firstSeenAt - a.firstSeenAt);
   // The limit applies only while there are never-selected items to evict.
   // Explicit selections are protected even if they eventually exceed the cap.
-  const kept = [...protectedItems, ...unusedItems.slice(0, Math.max(0, 2000 - protectedItems.length))];
-  localStorage.setItem(CACHE_KEYS[section], JSON.stringify(kept));
+  const kept = [...protectedItems, ...unusedItems.slice(0, Math.max(0, DESCRIPTION_DICTIONARY_LIMIT - protectedItems.length))];
+  localStorage.setItem(suggestionStorageKey(CACHE_KEYS[section]), JSON.stringify(kept));
 }
 
 // Capture full descriptions before the recent-timer cache shortens them.
-export function rememberDescriptionItems(descriptions: string[]): void {
+export function rememberDescriptionItems(descriptions: string[], historicalAt?: number): void {
   try {
     const parts = descriptions.map(descriptionSuggestions);
     for (const section of ["activity", "item", "context"] as const) {
@@ -90,7 +93,7 @@ export function rememberDescriptionItems(descriptions: string[]): void {
       const known = new Set(existing.map((item) => item.description.toLocaleLowerCase()));
       const removed = removedDescriptionItems(section);
       const added: DescriptionItem[] = [];
-      const firstSeenAt = Date.now();
+      const firstSeenAt = historicalAt ?? Date.now();
       const candidates = section === "item" ? descriptions.flatMap(descriptionItems)
         : parts.map((part) => section === "activity" ? part.activity : part.context);
       for (const description of candidates) {
@@ -102,7 +105,8 @@ export function rememberDescriptionItems(descriptions: string[]): void {
       }
       writeItems([...added, ...existing], section);
     }
-  } catch {
+  } catch (error) {
+    if (historicalAt !== undefined) throw error;
     // Completion is optional when browser storage is unavailable.
   }
 }
