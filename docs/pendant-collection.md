@@ -307,3 +307,35 @@ diagnostics migration for owner-only numeric timing snapshots and the amount of
 newly covered audio in the last 15 wall-clock minutes, excluding shared overlap.
 The native diagnostics screen displays those measurements and labels stale
 status. Audio processing rate is not an ETA or proof of contiguous coverage.
+
+## Replayed streams and transcription reuse
+
+The continuous worker checks for completed sources from the same owner and
+Pendant with overlapping page numbers in a different collection stream. That
+range query identifies candidates only. Original stored JSON checksums,
+stream identity and supported page framing are verified before indexing the
+SHA-256 of each complete flash-storage message, excluding its transport envelope.
+The device run, session, page number, recording clock and raw contents all remain
+part of that proof. Matching dates, similar transcript text or matching page
+numbers alone never authorize reuse.
+
+A source is reused only when every page matches a completed source without an
+outstanding speech-review flag. Sources can have different upload boundaries.
+The existing transcript stays in the archive; no duplicate transcript or provider
+request is created. Per-page provenance, job completion and contiguous checkpoint
+advance commit together under the worker lease. Original objects are retained.
+An active recognition overlap is finished normally before reuse is attempted.
+Partial matches, unavailable old objects and review-required sources fall back to
+normal transcription. Reuse does not count as newly processed audio activity.
+The legacy per-chunk rollback mode retains its original recognition behavior.
+
+Apply the duplicate-transcription migration before updating the continuous
+worker. Old sources are fingerprinted lazily when a replay overlaps their range;
+no archive-wide download or retranscription is required. A bounded candidate
+search can miss a duplicate, which causes recognition rather than dropping audio.
+This release does not retroactively remove transcripts already duplicated.
+
+The owner-only status endpoint includes `processingEnabled`, independently of
+worker freshness and saved errors. The native app distinguishes an intentional
+server pause from an unavailable processor and stops promising automatic retries
+while processing is disabled. Old servers that omit the field remain readable.

@@ -11,6 +11,7 @@ struct ServerProgress: Codable {
     let needsReview: Int
     let lastCompletedAt: String?
     let oldestPendingAt: String?
+    let processingEnabled: Bool?
     let workerAvailable: Bool?
     let workerSeenAt: String?
     let observedAt: String?

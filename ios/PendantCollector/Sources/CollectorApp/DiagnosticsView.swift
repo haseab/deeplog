@@ -49,7 +49,8 @@ struct PendantFeedbackView:View {
             DeepCard {
                 VStack(alignment:.leading,spacing:12) {
                     Label(CollectionFeedback.summary(connected:model.isConnected,paused:model.manuallyPaused,
-                        saving:model.savingPages,devicePages:model.progress.pagesToDownload,serverError:error != nil,serverFresh:fresh),
+                        saving:model.savingPages,devicePages:model.progress.pagesToDownload,serverError:error != nil,serverFresh:fresh,
+                        processingEnabled:model.serverProgress?.processingEnabled,workerAvailable:model.serverProgress?.workerAvailable),
                         systemImage:"waveform.path.ecg").font(.headline)
                     if let pages=model.progress.pagesToDownload,pages>0 {
                         Text("Last observed: \(pages.formatted()) device pages still need saving on this phone.")
@@ -57,11 +58,19 @@ struct PendantFeedbackView:View {
                     }
                     if CollectionFeedback.stale(model.storageObservedAt,now:context.date) {Text("Device storage status needs a fresh observation.").foregroundStyle(DeepTheme.warning)}
                     if model.savingPages>0 {Text("\(model.savingPages.formatted()) page saves in progress. Peak this session: \(model.saveQueuePeak.formatted()).")}
-                    if let error {
+                    if model.serverProgress?.processingEnabled==false {
+                        Label((fresh ? "":"Last reported state: ")+"Server transcription is paused. New uploads remain queued until it is enabled.",systemImage:"pause.circle")
+                            .foregroundStyle(DeepTheme.warning)
+                    } else if fresh,model.serverProgress?.workerAvailable==false {
+                        Label("The server processor has no recent heartbeat. Uploaded audio is retained, but retries need a running processor.",systemImage:"exclamationmark.triangle")
+                            .foregroundStyle(DeepTheme.warning)
+                    }
+                    if let error,model.serverProgress?.processingEnabled != false {
                         Label((fresh ? "":"Last reported problem: ")+CollectionFeedback.processingProblem(error),systemImage:"exclamationmark.triangle")
                             .foregroundStyle(DeepTheme.warning)
                         if let retry=ArchiveTime.date(model.serverProgress?.diagnostics?.retryAt) {
-                            Text(retry>context.date ? "Server retry scheduled for "+retry.formatted(date:.omitted,time:.standard):"Scheduled retry time has passed. Waiting for updated server evidence.")
+                            Text(retry>context.date ? "Server retry scheduled for "+retry.formatted(date:.omitted,time:.standard):
+                                model.serverProgress?.workerAvailable==false ? "Retry time has passed; the server processor is unavailable.":"Retry time has passed. Checking for fresh processing progress.")
                         }
                     }
                     if let seconds=model.serverProgress?.diagnostics?.processedAudioSecondsLast15Minutes {
@@ -136,6 +145,7 @@ struct PendantDiagnosticsView:View {
                         if let server=model.serverProgress {
                             fact("Server jobs","\(server.queued) queued · \(server.processing) processing · \(server.retry) retry · \(server.failed) failed")
                             fact("No recognized speech",server.needsReview.formatted()+" recordings")
+                            fact("Transcription",server.processingEnabled==false ? "Paused":server.processingEnabled==true ? "Enabled":"Unverified")
                             fact("Worker",server.workerAvailable==true ? "Recently seen":server.workerAvailable==false ? "Not recently seen":"Unverified")
                             if let code=server.diagnostics?.errorCode {fact("Processor error code",code)}
                             if let attempts=server.diagnostics?.attempts {fact("Processor retry attempts",attempts.formatted())}
