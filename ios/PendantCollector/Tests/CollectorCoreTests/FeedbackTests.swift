@@ -29,6 +29,11 @@ final class FeedbackTests:XCTestCase {
         XCTAssertEqual(CollectionFeedback.summary(connected:true,paused:false,saving:600,devicePages:9000,serverError:true,serverFresh:true),"Phone saving cannot keep up")
         XCTAssertEqual(CollectionFeedback.summary(connected:true,paused:false,saving:0,devicePages:0,serverError:true,serverFresh:false),"Checking server progress")
     }
+    func testIntentionalServerPauseIsDistinctFromStaleErrorsAndMissingWorkers() {
+        XCTAssertEqual(CollectionFeedback.summary(connected:true,paused:false,saving:0,devicePages:0,serverError:true,serverFresh:true,processingEnabled:false,workerAvailable:false),"Server transcription paused")
+        XCTAssertEqual(CollectionFeedback.summary(connected:true,paused:false,saving:0,devicePages:0,serverError:true,serverFresh:true,processingEnabled:true,workerAvailable:false),"Server processor is not responding")
+        XCTAssertEqual(CollectionFeedback.summary(connected:true,paused:false,saving:0,devicePages:0,serverError:true,serverFresh:false,processingEnabled:false,workerAvailable:false),"Checking server progress")
+    }
     func testExportExcludesSourceIdentityAndPayloadAndKeepsBoundedTransitions()async throws {
         let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer{try? FileManager.default.removeItem(at:root)}

@@ -29,8 +29,10 @@ public enum CollectionFeedback {
         default:return "Server processing encountered an error. Saved source audio remains available for recovery."
         }
     }
-    public static func summary(connected:Bool,paused:Bool,saving:Int,devicePages:UInt64?,serverError:Bool,serverFresh:Bool)->String {
+    public static func summary(connected:Bool,paused:Bool,saving:Int,devicePages:UInt64?,serverError:Bool,serverFresh:Bool,processingEnabled:Bool?=nil,workerAvailable:Bool?=nil)->String {
         if paused{return "Collection paused by you"}
+        if serverFresh && processingEnabled==false{return "Server transcription paused"}
+        if serverFresh && workerAvailable==false{return "Server processor is not responding"}
         if saving>512{return "Phone saving cannot keep up"}
         if serverFresh && serverError{return "Server processing needs attention"}
         if !connected{return "Waiting for Bluetooth connection"}
