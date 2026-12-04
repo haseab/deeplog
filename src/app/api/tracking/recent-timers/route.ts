@@ -3,16 +3,12 @@ import { trackingRoute, trackingStore, TrackingError } from "@/lib/tracking/runt
 export const POST = trackingRoute(async (request: Request) => {
   void request; // Retired uploads deliberately never read the body.
   return Response.json(
-  {error:"Pair your devices in Settings → Device sync to share recent timers privately."},
+  {error:"Recent timer sync has been removed. Suggestions are stored locally on each device."},
   {status:410,headers:{"Cache-Control":"private, no-store"}},
 );
 });
 
-export const GET = trackingRoute(async () => {
-  const store = await trackingStore();
-  if (!store) throw new TrackingError("Sign in to DeepLog to view sync history.",401);
-  return Response.json(await store.rpc("tracking_recent_timer_diagnostics"),{headers:{"Cache-Control":"private, no-store"}});
-});
+export const GET = POST;
 
 export const DELETE = trackingRoute(async () => {
   const store = await trackingStore();

@@ -1,3 +1,4 @@
+import { suggestionStorageKey } from "./suggestion-storage";
 import { descriptionSuggestions, isDescriptionSuggestion, type DescriptionCompletion, type DescriptionParts } from "./description-sections";
 
 const HISTORY_KEY = "deeplog_description_history_v1";
@@ -7,7 +8,7 @@ const normalize = (text: string) => text.trim().toLocaleLowerCase();
 
 export function readDescriptionHistory(): Evidence[] {
   try {
-    const raw: unknown = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]");
+    const raw: unknown = JSON.parse(localStorage.getItem(suggestionStorageKey(HISTORY_KEY)) || "[]");
     if (!Array.isArray(raw)) return [];
     return raw.filter((entry): entry is Evidence => entry && Number.isSafeInteger(entry.id)
       && typeof entry.activity === "string" && typeof entry.context === "string"
@@ -21,18 +22,22 @@ export function readDescriptionHistory(): Evidence[] {
   } catch { return []; }
 }
 
-export function rememberDescriptionHistory(entries: Array<{ id: number; description: string; project_id?: number | null }>): void {
+export function rememberDescriptionHistory(entries: Array<{ id: number; description: string; project_id?: number | null }>, historical = false): void {
   try {
     const existing = readDescriptionHistory();
     const byId = new Map(existing.map((entry) => [entry.id, entry]));
+    const existingIds = new Set(byId.keys());
     for (const entry of entries) {
+      if (historical && byId.has(entry.id)) continue;
       // Replacing by source entry ID prevents reloads from adding evidence and
       // removes the old relationship when a description is edited.
       byId.set(entry.id, { id: entry.id, ...descriptionSuggestions(entry.description),
         projectId: typeof entry.project_id === "number" && Number.isSafeInteger(entry.project_id) && entry.project_id > 0 ? entry.project_id : undefined });
     }
-    localStorage.setItem(HISTORY_KEY, JSON.stringify([...byId.values()].slice(-MAX_HISTORY)));
-  } catch {
+    const values = historical ? [...byId.values()].filter(entry => !existingIds.has(entry.id)).concat(existing) : [...byId.values()];
+    localStorage.setItem(suggestionStorageKey(HISTORY_KEY), JSON.stringify(values.slice(-MAX_HISTORY)));
+  } catch (error) {
+    if (historical) throw error;
     // Suggestions remain usable when optional browser storage is unavailable.
   }
 }

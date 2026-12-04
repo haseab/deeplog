@@ -13,7 +13,6 @@ export type FrontendConnection = {
   reconnect: (token: string) => Promise<void>;
 };
 export type DeepLogFrontendHost = {
-  recentTimerSurface?: "bb";
   hideAppTitle?: boolean;
   isActive?: () => boolean;
   getPortalContainer?: () => HTMLElement | undefined;

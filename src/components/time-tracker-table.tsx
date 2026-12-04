@@ -16,7 +16,7 @@ import { SearchBulkEditDialog, type SearchEntryEdit } from "./search-bulk-edit-d
 import { EntryViewContext } from "./entry-view-context";
 import { searchParamsForEntries, compareEntryOrder, type EntrySearch } from "@/lib/entry-search";
 import { useInfiniteScroll } from "@/hooks/use-infinite-scroll";
-import { useRecentTimerSync } from "@/hooks/use-recent-timer-sync";
+import { useLocalRecentTimers } from "@/hooks/use-local-recent-timers";
 import { apiFetch } from "@/lib/api-fetch";
 import { TogglRateLimitError } from "@/lib/toggl-rate-limit";
 
@@ -2073,7 +2073,6 @@ export function TimeTrackerTable({
   const [multiSelectMenuOpen, setMultiSelectMenuOpen] = React.useState(false);
   const [bulkHistoryOpen, setBulkHistoryOpen] = React.useState(false);
   const [bulkAccount, setBulkAccount] = React.useState("");
-  useRecentTimerSync(bulkAccount);
   const bulkStoreRef = React.useRef<BulkTransactions | null>(null);
   const stageBulkRef = React.useRef<(changes: SearchEntryEdit[]) => boolean>(() => false);
   const [contextScrollEnabled, setContextScrollEnabled] = React.useState(false);
@@ -2084,6 +2083,12 @@ export function TimeTrackerTable({
   const specialInitializedRef = React.useRef(false);
   const { pinnedEntries, pinEntry, unpinEntry, isPinned } = usePinnedEntries();
   const encryption = useEncryptionContext();
+  useLocalRecentTimers(bulkAccount, !encryption.isE2EEEnabled || encryption.isUnlocked, entry => {
+    if (!encryption.isE2EEEnabled || !entry.description.match(/^[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+$/)) return entry;
+    const key = encryption.getSessionKey();
+    if (!key) throw new Error("Unlock descriptions before accumulating suggestions.");
+    return { ...entry, description: decryptDescription(entry.description, key, entry.id) };
+  });
   const descriptionDrafts = useDescriptionDrafts();
   const saveDraftRef = React.useRef(descriptionDrafts?.save);
   saveDraftRef.current = descriptionDrafts?.save;

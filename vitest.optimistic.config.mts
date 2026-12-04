@@ -5,13 +5,10 @@ export default defineConfig({
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
   test: {
     include: [
-      "src/components/recent-timer-sync-settings.test.tsx",
-      "src/lib/private-sync/*.test.ts",
-      "src/lib/private-sync/*.test.tsx",
-      "src/app/api/tracking/private-relay/route.test.ts",
+      "src/hooks/use-suggestion-backfill.test.tsx",
+      "src/lib/recent-suggestion-backfill.test.ts",
+      "src/hooks/use-local-recent-timers.test.tsx",
       "src/app/api/tracking/recent-timers/route.test.ts",
-      "src/lib/recent-timer-sync.test.ts",
-      "src/hooks/use-recent-timer-sync.test.tsx",
       "src/lib/entry-open-timing.test.tsx",
       "src/lib/deferred-entry-focus.test.ts",
       "src/components/sync-status-badge.test.tsx",
