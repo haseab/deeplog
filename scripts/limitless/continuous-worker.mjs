@@ -3,6 +3,7 @@ import {validateBundle,bundleClockAnchors,flashPage,frameTicks} from "../../src/
 import {waveFromOpus,pcmWave} from "./audio.mjs";
 import {transcribeAudio} from "./transcription.mjs";
 import {planWindows,serialisePlan,reconcileOverlap} from "./continuous.mjs";
+import {tryReuseSource} from "./duplicates.mjs";
 import {orderedPipeline,concurrencyLimit} from "./pipeline.mjs";
 
 const hash=value=>createHash("sha256").update(value).digest("hex");
@@ -65,7 +66,7 @@ export async function decodeSource(client,owner,chunk,{bucket,binary,onProcess=(
 // One owner lease serializes coverage commits across processes. Immutable source spans
 // and independently cached recognitions make a crash safe at every await.
 export async function continuousCycle({client,owner,bucket,model="gpt-transcribe",binary="ffmpeg",signal,
- onStage=()=>{},onProcess=()=>{},onMetrics=()=>{},concurrency=2,request=defaultRequest,decode=decodeSource,apiKey,now=()=>Date.now()}) {
+ onStage=()=>{},onProcess=()=>{},onMetrics=()=>{},concurrency=2,request=defaultRequest,decode=decodeSource,reuse=tryReuseSource,apiKey,now=()=>Date.now()}) {
  concurrency=concurrencyLimit(concurrency);
  const metrics={downloadMs:0,validationMs:0,decodeMs:0,decodeCacheHit:0,providerMs:0,providerRequests:0,recognitionCacheHits:0,commitMs:0,committedWindows:0,committedAudioSeconds:0,inFlight:0,concurrency};
  const began=performance.now();
@@ -103,6 +104,10 @@ export async function continuousCycle({client,owner,bucket,model="gpt-transcribe
     key+=":repair:"+candidates[0].id;state=await stateFor(key);
    }
   }
+  // Never cut across a retained recognition overlap or a partially covered
+  // source. Reuse is a whole-source transition under the same owner lease.
+  if(!state?.cursor_json&&!state?.previous_window_id&&await reuse({client,owner,chunk:first,bucket,lease}))
+   return {processed:true,reused:true};
   const {data:checkpoint,error:checkpointError}=await client.from("device_checkpoints").select("first_page,transcribed_through_page")
    .eq("owner_id",owner).eq("pendant_id",first.pendant_id).eq("stream_id",first.stream_id).maybeSingle();
   if(checkpointError)throw new Error("database_unavailable");

@@ -62,7 +62,7 @@ function pipelineFixture(count=17){
   single:async()=>({data:windows.get(filters.id)})};return q;}};
  const decode=async(_client,_owner,c)=>({blocks:[{chunkId:c.id,firstPage:c.first_page,lastPage:c.last_page,run:1,session:1,
   fromSample:0,toSample:160000,chunkSamples:160000,startMs:Date.parse(c.recorded_start),pcm:Buffer.alloc(320000),uploadedAt:1000000}]});
- return {client,decode,windows,recognitions,states,failNextCommit:()=>{failCommit=true;}};
+ return {client,decode,reuse:async()=>false,windows,recognitions,states,failNextCommit:()=>{failCommit=true;}};
 }
 it("processes cross-upload windows and finalizes the retained tail without retranscribing it",async()=>{
  const f=pipelineFixture();let clock=1000000;
@@ -152,4 +152,22 @@ it("decodes a fragmented stored source once across batches, then safely rebuilds
  expect(f.windows.size).toBe(20);expect(decodes).toBe(2);
  const spans=[...f.windows.values()].flatMap(w=>w.plan.sourceSpans);
  expect(spans.map(s=>[s.fromSample,s.toSample])).toEqual(Array.from({length:20},(_,i)=>[i*16000,(i+1)*16000]));
+});
+
+it("reuses fully covered duplicate sources without recognition or decoding",async()=>{
+ const f=pipelineFixture(),reuse=vi.fn().mockResolvedValue(true),decode=vi.fn(),request=vi.fn();
+ expect(await continuousCycle({...f,owner:"example-owner",reuse,decode,request})).toEqual({processed:true,reused:true});
+ expect(reuse.mock.calls[0][0].lease).toBe("example-lease");
+ expect(decode).not.toHaveBeenCalled();expect(request).not.toHaveBeenCalled();
+});
+it("keeps unmatched audio on the ordinary recognition path",async()=>{
+ const f=pipelineFixture(9),reuse=vi.fn().mockResolvedValue(false),request=vi.fn().mockResolvedValue({text:"Invented speech."});
+ await continuousCycle({...f,owner:"example-owner",reuse,request,now:()=>1030000});
+ expect(reuse).toHaveBeenCalled();expect(request).toHaveBeenCalled();expect(f.windows.size).toBeGreaterThan(0);
+});
+it("preserves an active overlap instead of reusing its source mid-window",async()=>{
+ const f=pipelineFixture(17),reuse=vi.fn().mockResolvedValue(false),request=vi.fn().mockResolvedValue({text:"Invented speech."});
+ await continuousCycle({...f,owner:"example-owner",reuse,request,now:()=>1000000});
+ reuse.mockClear();await continuousCycle({...f,owner:"example-owner",reuse,request,now:()=>1030000});
+ expect(reuse).not.toHaveBeenCalled();
 });

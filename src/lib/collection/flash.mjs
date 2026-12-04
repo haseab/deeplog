@@ -52,6 +52,12 @@ export function bundleClockAnchors(value) {
   }
   return [...anchors.values()];
 }
+export function flashPageFingerprint(payload) {
+  const storage=blob(2,fields(payload));
+  if(!storage)throw new Error("Flash page envelope missing");
+  const page=flashPage(payload,true);
+  return {page:page.index,sha256:createHash("sha256").update(storage).digest("hex")};
+}
 export function flashPage(payload, tolerateUndecoded = false, clockAnchors = []) {
   const envelope=fields(payload),page=blob(2,envelope);
   if(!page)throw new Error("Flash page envelope missing");
