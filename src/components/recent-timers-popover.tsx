@@ -1,7 +1,8 @@
 "use client";
-import { useRecentTimerRevision } from "@/hooks/use-recent-timer-revision";
 
 import * as React from "react";
+import { useRecentTimerRevision } from "@/hooks/use-recent-timer-revision";
+import { useSuggestionPages } from "@/hooks/use-suggestion-pages";
 import type { DescriptionCompletion } from "@/lib/description-sections";
 import { searchDescriptionItems, searchDescriptionSections } from "@/lib/description-completions";
 import { removeDescriptionItem } from "@/lib/description-item-cache";
@@ -37,7 +38,6 @@ interface RecentTimersPopoverProps {
   searchQuery: string;
   projects: Project[];
   availableTags: Tag[];
-  maxResults?: number;
   onSelect: (entry: {
     description: string;
     projectId: number | null;
@@ -59,7 +59,6 @@ export function RecentTimersPopover({
   searchQuery,
   projects,
   availableTags,
-  maxResults = 20,
   onSelect,
   highlightedIndex,
   onHighlightedIndexChange,
@@ -70,19 +69,24 @@ export function RecentTimersPopover({
 }: RecentTimersPopoverProps) {
   const syncedRevision = useRecentTimerRevision();
   const [recentTimers, setRecentTimers] = React.useState<RecentTimerEntry[]>([]);
-  const timerItemRefs = React.useRef<Array<HTMLDivElement | null>>([]);
+  const { visible: visibleTimers, scrollRef, onScroll } = useSuggestionPages(
+    recentTimers,
+    JSON.stringify([open, searchQuery, descriptionItemsOnly, completionContext, refreshRevision]),
+    highlightedIndex,
+    onHighlightedIndexChange,
+  );
 
   const refreshTimers = React.useCallback((): RecentTimerEntry[] => {
     // Re-read local storage when a keyboard ranking reset increments this revision.
     void refreshRevision;
     void syncedRevision;
-    const results = completionContext ? searchDescriptionSections(completionContext, maxResults) : descriptionItemsOnly
-      ? searchDescriptionItems(searchQuery, maxResults)
-      : searchRecentTimers(searchQuery, maxResults);
+    const results = completionContext ? searchDescriptionSections(completionContext, Infinity) : descriptionItemsOnly
+      ? searchDescriptionItems(searchQuery, Infinity)
+      : searchRecentTimers(searchQuery, Infinity);
     setRecentTimers(results);
     onTimersChange?.(results);
     return results;
-  }, [searchQuery, maxResults, onTimersChange, refreshRevision, syncedRevision, descriptionItemsOnly, completionContext]);
+  }, [searchQuery, onTimersChange, refreshRevision, syncedRevision, descriptionItemsOnly, completionContext]);
 
   React.useEffect(() => {
     if (!open) return;
@@ -107,18 +111,6 @@ export function RecentTimersPopover({
     }
   }, [recentTimers.length, highlightedIndex, onHighlightedIndexChange]);
 
-  // Keep keyboard navigation usable when the result set is taller than the
-  // popover. `nearest` moves only as much as needed and leaves manual
-  // wheel/trackpad scrolling undisturbed.
-  React.useEffect(() => {
-    if (!open) return;
-
-    timerItemRefs.current[highlightedIndex]?.scrollIntoView({
-      block: "nearest",
-      inline: "nearest",
-    });
-  }, [highlightedIndex, open]);
-
   const getProjectById = (projectId: number | null) => {
     if (!projectId) return null;
     return projects.find((p) => p.id === projectId);
@@ -133,6 +125,8 @@ export function RecentTimersPopover({
     <Popover open={open && recentTimers.length > 0} onOpenChange={onOpenChange}>
       <PopoverTrigger asChild>{children}</PopoverTrigger>
       <PopoverContent
+        ref={scrollRef}
+        onScroll={onScroll}
         className="w-[var(--radix-popover-trigger-width)] max-w-[calc(100vw-2rem)] p-2 border-border/60 max-h-[min(320px,var(--radix-popover-content-available-height))] overflow-auto overscroll-contain"
         align="start"
         side="bottom"
@@ -163,16 +157,14 @@ export function RecentTimersPopover({
             <Clock className="w-3 h-3" />
             {completionContext ? ({ activity: "Activities", item: "Description items", context: "Contexts" }[completionContext.section]) : descriptionItemsOnly ? "Description items" : "Recent Timers"}
           </div>
-          {recentTimers.map((timer, index) => {
+          {visibleTimers.map((timer, index) => {
             const project = getProjectById(timer.projectId);
             const tags = getTagsByIds(timer.tagIds);
 
             return (
               <div
                 key={index}
-                ref={(element) => {
-                  timerItemRefs.current[index] = element;
-                }}
+                data-suggestion-index={index}
                 className={cn(
                   "relative flex items-center gap-3 px-3 py-2.5 text-sm transition-all duration-150 rounded-md group",
                   index === highlightedIndex && "bg-gray-200 dark:bg-gray-700"

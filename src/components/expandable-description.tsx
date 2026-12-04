@@ -797,7 +797,6 @@ export function ExpandableDescription({
         searchQuery={searchQuery}
         projects={projects}
         availableTags={availableTags}
-        maxResults={20}
         completionContext={completionContext?.section === "activity" ? null : completionContext}
         refreshRevision={recentTimersRevision}
         onSelect={selectSuggestion}

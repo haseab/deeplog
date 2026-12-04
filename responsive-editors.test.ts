@@ -379,3 +379,58 @@ for (const input of ["keyboard", "mouse"] as const) {
     }
   });
 }
+
+
+it.each(["recent", "activity", "item", "context"] as const)("suggestions: pages %s results beyond twenty and resets on search", async (section) => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const storage = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value),
+  });
+  const { updateRecentTimersCache } = await import("./src/lib/recent-timers-cache");
+  const { descriptionCompletion } = await import("./src/lib/description-sections");
+  updateRecentTimersCache(Array.from({ length: 25 }, (_, index) => ({
+    id: 100 + index, description: `Task ${index} - Detail ${index} - Context ${index}`, project_id: null, tag_ids: [],
+  })));
+  const text = section === "item" ? "Work - " : section === "context" ? "Work - Detail - " : "";
+  const host = document.createElement("div"); document.body.append(host);
+  const root = createRoot(host);
+  const props = {
+    open: true, completionContext: section === "recent" ? undefined : descriptionCompletion(text, text.length),
+    searchQuery: "", onOpenChange: vi.fn(), onSelect: vi.fn(), projects: [], availableTags: [],
+    highlightedIndex: 0, onHighlightedIndexChange: vi.fn(), children: React.createElement("input"),
+  };
+  const count = () => document.querySelectorAll("[data-suggestion-index]").length;
+  const scrollMore = async () => React.act(async () => {
+    document.querySelector('[data-slot="popover-content"]')!.dispatchEvent(new Event("scroll"));
+  });
+  try {
+    await React.act(async () => root.render(React.createElement(RecentTimersPopover, props)));
+    expect(count()).toBe(10);
+    const list = document.querySelector<HTMLElement>('[data-slot="popover-content"]')!;
+    Object.defineProperties(list, {
+      scrollHeight: { configurable: true, value: 600 },
+      clientHeight: { configurable: true, value: 300 },
+    });
+    await scrollMore(); expect(count()).toBe(10);
+    list.scrollTop = 300;
+    await scrollMore(); expect(count()).toBe(20);
+    await scrollMore(); expect(count()).toBe(25);
+    await scrollMore(); expect(count()).toBe(25);
+    await React.act(async () => root.render(React.createElement(RecentTimersPopover, { ...props, open: false })));
+    await React.act(async () => root.render(React.createElement(RecentTimersPopover, props)));
+    expect(count()).toBe(10);
+    await React.act(async () => root.render(React.createElement(RecentTimersPopover, { ...props, highlightedIndex: 10 })));
+    expect(count()).toBe(20);
+    await React.act(async () => root.render(React.createElement(RecentTimersPopover, { ...props, highlightedIndex: 9 })));
+    expect(count()).toBe(20);
+    const next = text + (section === "item" ? "Detail" : section === "context" ? "Context" : "Task");
+    await React.act(async () => root.render(React.createElement(RecentTimersPopover, {
+      ...props, searchQuery: section === "recent" ? next : "", completionContext: section === "recent" ? undefined : descriptionCompletion(next, next.length),
+    })));
+    expect(count()).toBe(10);
+  } finally {
+    await React.act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals();
+  }
+});

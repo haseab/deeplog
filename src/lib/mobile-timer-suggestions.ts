@@ -9,12 +9,11 @@ export function mobileTimerSuggestions(description: string, caret: number, entri
   const completion = descriptionCompletion(description, caret);
   if (!completion) return { completion, suggestions: [] as RecentTimerEntry[] };
   if (completion.section !== "activity") {
-    return { completion, suggestions: searchDescriptionSections(completion, 20) };
+    return { completion, suggestions: searchDescriptionSections(completion, Infinity) };
   }
-  // Empty entry editors browse the whole selected project, including timers
-  // ranked below the global top 20. Other callers retain the global shortlist.
+  // Filter before paging so every matching project description stays reachable.
   const projectScoped = !description.trim() && projectId !== undefined;
-  const limit = projectScoped ? Infinity : 20;
+  const limit = Infinity;
   const cached = searchRecentTimers(completion.query, limit);
   const past = new Map<string, RecentTimerEntry>();
   for (const entry of entries) {
