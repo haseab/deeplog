@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""Run tracking regressions in a disposable DB on an existing local test server.
+
+Requires existing anon/authenticated/service_role roles. Never changes shared
+roles, existing databases, server settings, or system shared-memory resources.
+"""
+import os
+from pathlib import Path
+import subprocess
+import uuid
+
+root = Path(__file__).resolve().parents[1]
+database = "deeplog_device_sync_test_" + uuid.uuid4().hex
+# Explicitly use a local Unix socket. Do not inherit production PGHOST/service.
+env = {k: v for k, v in os.environ.items() if not k.startswith("PG") and k != "DATABASE_URL"}
+env.update(PGHOST="/tmp", PGCONNECT_TIMEOUT="5", PGOPTIONS="-c statement_timeout=60000 -c lock_timeout=5000")
+
+
+def sql(text, db=database):
+    result = subprocess.run(["psql", "-X", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-d", db],
+                            input=text, text=True, capture_output=True, env=env)
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip())
+    return result.stdout.strip()
+
+
+roles = sql("SELECT count(*) FROM pg_roles WHERE rolname IN ('anon','authenticated') OR (rolname='service_role' AND rolbypassrls)", "postgres")
+if roles != "3":
+    raise SystemExit("The local test server needs existing anon/authenticated/service_role roles; no shared roles were changed.")
+sql('CREATE DATABASE "' + database + '"', "postgres")
+try:
+    sql("""CREATE SCHEMA extensions;
+    CREATE EXTENSION pg_trgm WITH SCHEMA extensions;
+    CREATE SCHEMA auth;
+    CREATE TABLE auth.users(id uuid PRIMARY KEY);
+    CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$ SELECT nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $$;
+    GRANT USAGE ON SCHEMA auth,public TO authenticated,service_role;
+    GRANT EXECUTE ON FUNCTION auth.uid() TO authenticated,service_role;""")
+    # Only the storage/mutation prerequisites belong to this contract. Later
+    # suggestion/retired-relay migrations have unrelated scheduler dependencies.
+    migrations=[p for p in (root / "supabase/migrations").glob("*_tracking_*.sql")
+                if p.name[:12] <= "202611300001" or p.name.endswith("_tracking_protections.sql")]
+    for migration in sorted(migrations):
+        sql("BEGIN;\n" + migration.read_text() + "\nCOMMIT;")
+        print(migration.name + ": applied", flush=True)
+    for name in ["tracking.sql", "tracking-protections.sql"]:
+        sql((root / "supabase/tests" / name).read_text())
+        print(name + ": passed", flush=True)
+finally:
+    # Only the random database created by this invocation is removed.
+    sql('DROP DATABASE "' + database + '"', "postgres")
+    print("Task-owned test database removed", flush=True)

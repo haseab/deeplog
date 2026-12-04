@@ -1,0 +1,128 @@
+// @vitest-environment jsdom
+import {afterEach,beforeEach,expect,it,vi} from "vitest";
+import {captureProtection,localProtections,observeEntries,syncDevice,selectBaselineAccount,resolveLocal,recheckLocalProtection} from "./local";
+import {entryVersion,sharedMetadata} from "./model";
+import {exchangeProtections,reserveProtectedWrite,setProtectionAccount,sharedProtections,acknowledgeLedger} from "./transport";
+const account="17:31",namespace="toggl:"+account;
+const value=entryVersion({id:41,description:"Example private work",start:"2026-01-01T10:00:00Z",stop:null,duration:-1});
+beforeEach(()=>{localStorage.setItem("toggl_session_token","invented-session-a");setProtectionAccount(account);selectBaselineAccount(namespace);observeEntries([value]);});
+afterEach(()=>{setProtectionAccount("");localStorage.clear();selectBaselineAccount("");vi.unstubAllGlobals();vi.restoreAllMocks();});
+function cloud(){const fetch=vi.fn(async(_url,init:RequestInit)=>{const body=init.body?JSON.parse(String(init.body)):{};return Response.json({account,ledger:"00000000-0000-4000-8000-000000000099",sequence:0,devices:[],versions:body.operation==="publish"?body.rows:[]});});vi.stubGlobal("fetch",fetch);return fetch;}
+it("stores the timer locally but transmits only an explicit metadata allowlist",async()=>{
+  const fetch=cloud();
+  const operation=reserveProtectedWrite("/api/time-entries/41",{method:"PATCH",body:JSON.stringify({start:"2026-01-01T09:00:00Z",stop:null})});
+  expect(fetch).not.toHaveBeenCalled();expect(localProtections(namespace)[0].value?.description).toBe(value.description);
+  const request=await operation.prepare();
+  const sent=JSON.parse(String(fetch.mock.calls[0][1].body)).rows[0];
+  expect(Object.keys(sent).sort()).toEqual(["device","entryId","id","scope","state","version"]);
+  expect(JSON.stringify(sent)).not.toContain(value.description);expect(JSON.stringify(sent)).not.toContain(value.start);
+  expect(sent).not.toHaveProperty("expiresAt");
+  expect(new Headers(request.headers).get("x-deeplog-device-id")).toBe(syncDevice());
+  expect(JSON.parse(String(request.body))._deeplog_expected).toEqual({start:value.start,stop:null});
+});
+it("does not reveal a new timer's timestamp-encoded temporary ID",async()=>{
+  const fetch=cloud();const row=captureProtection(namespace,-Date.now(),{...value,id:-Date.now()},null);
+  await exchangeProtections("publish",[row]);
+  expect(JSON.parse(String(fetch.mock.calls[0][1].body)).rows[0].entryId).toBeNull();
+});
+it("receives foreign protection metadata without importing or uploading timer contents",async()=>{
+  const local=captureProtection(namespace,41,value,value);
+  const foreign={...sharedMetadata(local),id:crypto.randomUUID(),device:crypto.randomUUID()};
+  vi.stubGlobal("fetch",vi.fn(async()=>Response.json({account,ledger:"00000000-0000-4000-8000-000000000099",sequence:0,devices:[],versions:[foreign]})));
+  await exchangeProtections("list");expect(sharedProtections()).toEqual([foreign]);expect(localProtections(namespace)[0].value?.description).toBe(value.description);
+});
+it("does not revive a released protection or erase its unsaved local timer",async()=>{
+  const op=reserveProtectedWrite("/api/time-entries/41",{method:"PATCH",body:JSON.stringify({start:value.start})});
+  const fetch=vi.fn(async()=>Response.json({error:"Protection released"},{status:409}));vi.stubGlobal("fetch",fetch);
+  await expect(op.prepare()).rejects.toThrow("released");await expect(op.prepare()).rejects.toThrow("released");
+  expect(fetch).toHaveBeenCalledOnce();expect(localProtections(namespace)[0].value?.description).toBe(value.description);
+});
+it("retains protection after months offline and permits an explicit recheck",async()=>{
+  const fetch=cloud();const op=reserveProtectedWrite("/api/time-entries/41",{method:"PATCH",body:JSON.stringify({start:value.start})});
+  const original=localProtections(namespace)[0];
+  vi.spyOn(Date,"now").mockReturnValue(Date.now()+90*24*60*60*1000);
+  await op.prepare();expect(fetch).toHaveBeenCalledOnce();
+  expect(localProtections(namespace)[0].id).toBe(original.id);
+  const old=localProtections(namespace)[0],fresh=recheckLocalProtection(namespace,old,value);
+  expect(fresh.id).not.toBe(old.id);expect(fresh.value?.description).toBe(value.description);
+  expect(localProtections(namespace).find(d=>d.id===old.id)?.state).toBe("resolved");
+});
+it("deletes completed local contents and removes the release queue once acknowledged",async()=>{
+  cloud();const row=captureProtection(namespace,41,value,value);await exchangeProtections("publish",[row]);
+  resolveLocal(namespace,localProtections(namespace)[0]);const release=localProtections(namespace)[0];
+  expect(release.value).toBeNull();expect(release.base).toBeNull();
+  await exchangeProtections("resolve",[release]);expect(localProtections(namespace)).toEqual([]);
+});
+it("uses increasing device sequences without adding expiration to later edits",async()=>{
+  const fetch=cloud();const row=captureProtection(namespace,41,value,value);await exchangeProtections("publish",[row]);
+  const next=captureProtection(namespace,41,{...value,start:"2026-01-01T09:00:00Z"},value);await exchangeProtections("publish",[next]);
+  const bodies=fetch.mock.calls.map(call=>JSON.parse(String(call[1].body)));
+  expect(bodies[1].sequence).toBeGreaterThan(bodies[0].sequence);expect(bodies[1].rows[0]).not.toHaveProperty("expiresAt");
+});
+it("rejects account changes during a metadata upload",async()=>{
+  const local=captureProtection(namespace,41,value,value);
+  vi.stubGlobal("fetch",vi.fn(async()=>{localStorage.setItem("toggl_session_token","invented-session-b");return Response.json({account,ledger:"00000000-0000-4000-8000-000000000099",sequence:0,devices:[],versions:[]});}));
+  await expect(exchangeProtections("publish",[local])).rejects.toThrow("account changed");expect(sharedProtections()).toEqual([]);
+});
+it("advances dependent edits only after this tab's own acknowledgement",async()=>{
+  cloud();const op=reserveProtectedWrite("/api/time-entries/41",{method:"PATCH",body:JSON.stringify({start:"2026-01-01T09:00:00Z"})});await op.prepare();
+  captureProtection(namespace,41,{...value,start:"2026-01-01T08:00:00Z"},value);await op.complete(Response.json({...value,start:"2026-01-01T09:00:00Z"}));
+  const next=reserveProtectedWrite("/api/time-entries/41",{method:"PATCH",body:JSON.stringify({start:"2026-01-01T08:00:00Z"})});
+  expect(JSON.parse(String((await next.prepare()).body))._deeplog_expected.start).toBe("2026-01-01T09:00:00Z");
+});
+
+const ledgerId="00000000-0000-4000-8000-000000000099";
+function ackCloud({failRead=false,editDuringRead=false,failAck=false}={}) {
+  const settled={id:crypto.randomUUID(),device:crypto.randomUUID(),entryId:41,version:2,state:"resolved",scope:"entry"};
+  const fetch=vi.fn(async(url:string,init:RequestInit)=>{
+    if(url==="/api/tracking/protections") {
+      const body=init.body?JSON.parse(String(init.body)):{};
+      if(body.operation==="ack"&&failAck)return Response.json({error:"Ledger changed during reconciliation"},{status:503});
+      return Response.json({account,ledger:ledgerId,sequence:body.sequence??0,devices:[{id:syncDevice(),acknowledged:body.operation==="ack"}],versions:body.operation==="ack"?[]:[settled]});
+    }
+    if(failRead)return Response.json({error:"Unavailable"},{status:503});
+    if(editDuringRead)captureProtection(namespace,42,{...value,id:42},null);
+    return Response.json(url.endsWith("/current")?{entry:value}:value);
+  });vi.stubGlobal("fetch",fetch);return fetch;
+}
+it("reads settled timers before acknowledging the exact ledger, without uploading contents",async()=>{
+  const fetch=ackCloud();await exchangeProtections("list");await acknowledgeLedger();
+  expect(fetch.mock.calls.map(call=>call[0])).toEqual(["/api/tracking/protections","/api/time-entries/41","/api/time-entries/current","/api/tracking/protections"]);
+  const ack=JSON.parse(String(fetch.mock.calls[3][1].body));
+  expect(ack).toMatchObject({operation:"ack",ledger:ledgerId,rows:[]});
+  expect(JSON.stringify(ack)).not.toContain(value.description);expect(JSON.stringify(ack)).not.toContain(value.start);
+});
+it("does not acknowledge when a saved-state read fails",async()=>{
+  const fetch=ackCloud({failRead:true});await exchangeProtections("list");
+  await expect(acknowledgeLedger()).rejects.toThrow("Read the saved timers");
+  expect(fetch.mock.calls.some(call=>String(call[1].body).includes('"operation":"ack"'))).toBe(false);
+});
+it("does not acknowledge if local work begins while reconciled timers are being fetched",async()=>{
+  const fetch=ackCloud({editDuringRead:true});await exchangeProtections("list");await acknowledgeLedger();
+  expect(fetch.mock.calls.some(call=>String(call[1].body).includes('"operation":"ack"'))).toBe(false);
+  expect(localProtections(namespace)[0].value).toBeTruthy();
+});
+it("keeps the reconciliation pending if the ledger changed during its reads",async()=>{
+  const fetch=ackCloud({failAck:true});await exchangeProtections("list");
+  await expect(acknowledgeLedger()).rejects.toThrow("Ledger changed");
+  expect(fetch.mock.calls.at(-1)?.[0]).toBe("/api/tracking/protections");
+  await expect(acknowledgeLedger()).rejects.toThrow("Ledger changed");
+});
+
+it("uses this page's acknowledged predecessor for a start reserved before the first response",async()=>{
+  cloud();
+  const first=reserveProtectedWrite("/api/time-entries",{method:"POST",body:JSON.stringify({start:"2026-01-01T11:00:00Z"})});
+  const next=reserveProtectedWrite("/api/time-entries",{method:"POST",body:JSON.stringify({start:"2026-01-01T12:00:00Z",stop:"2026-01-01T13:00:00Z",previous_entry_id:43})});
+  await first.prepare();await first.complete(Response.json({createdEntry:{...value,id:43,start:"2026-01-01T11:00:00Z"}}));
+  const prepared=await next.prepare();
+  expect(JSON.parse(String(prepared.body))._deeplog_current.id).toBe(43);
+});
+it("advances a reserved edit from this page's own response and keeps its dispatched retry body stable",async()=>{
+  cloud();
+  const first=reserveProtectedWrite("/api/time-entries/41",{method:"PATCH",body:JSON.stringify({start:"2026-01-01T09:00:00Z"})});
+  const next=reserveProtectedWrite("/api/time-entries/41",{method:"PATCH",body:JSON.stringify({start:"2026-01-01T08:00:00Z"})});
+  await first.prepare();await first.complete(Response.json({...value,start:"2026-01-01T09:00:00Z"}));
+  const prepared=await next.prepare();expect(JSON.parse(String(prepared.body))._deeplog_expected.start).toBe("2026-01-01T09:00:00Z");
+  await first.complete(Response.json({...value,start:"2026-01-01T07:00:00Z"}));
+  expect((await next.prepare()).body).toBe(prepared.body);
+});

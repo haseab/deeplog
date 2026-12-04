@@ -1,4 +1,7 @@
 "use client";
+import { useDeviceProtections } from "@/hooks/use-device-protections";
+import { PendingTimerVersions } from "./pending-timer-versions";
+import { isEncryptedDescription } from "@/lib/ai-summary";
 import { trackerCacheScope, readTrackerCache, writeTrackerCache } from "@/lib/local-tracker-cache";
 import { MobileEntryCard } from "./mobile-entry-card";
 import { MobileTimeTracker } from "./mobile-time-tracker";
@@ -2873,6 +2876,23 @@ export function TimeTrackerTable({
     return () => window.removeEventListener("beforeunload", warn);
   }, []);
 
+  const entryMutationVersionsRef = React.useRef(new Map<number, number>());
+  const releaseDeviceProtection = React.useCallback((id:number) => {
+    beginClientMutation();
+    entryMutationVersionsRef.current.set(id,(entryMutationVersionsRef.current.get(id)??0)+1);
+    entryRetryFunctions.current.delete(id);
+    setEntrySyncStatus(previous=>{const next=new Map(previous);next.delete(id);entrySyncStatusRef.current=next;return next;});
+    if(id<0)setTimeEntries(previous=>previous.filter(entry=>entry.id!==id));
+    window.dispatchEvent(new Event("deeplog-protection-resolved"));
+  },[beginClientMutation,setTimeEntries]);
+
+  const deviceProtections = useDeviceProtections(descriptionDrafts?.account ?? "", timeEntries, entrySyncStatus, (entry) => {
+    if (!encryption.isE2EEEnabled || isEncryptedDescription(entry.description)) return entry.description;
+    const key = encryption.getSessionKey();
+    if (!key || !encryption.isUnlocked) throw new Error("Unlock encryption to save this pending version.");
+    return encryptDescription(entry.description,key,entry.id);
+  },releaseDeviceProtection);
+
   // Toast duration - read from localStorage (default 4000ms)
   const toastDuration = React.useMemo(() => {
     if (typeof window !== "undefined") {
@@ -2882,7 +2902,6 @@ export function TimeTrackerTable({
     return 4000;
   }, []);
 
-  const entryMutationVersionsRef = React.useRef(new Map<number, number>());
 
   const showUpdateToast = React.useCallback(
     (
@@ -8895,6 +8914,13 @@ export function TimeTrackerTable({
     return () => cancelAnimationFrame(frame);
   }, [searchOpen, mobileTimer.isMobile]);
 
+  React.useEffect(()=>{
+    const refresh=()=>{void fetchData(false);};
+    window.addEventListener("deeplog-protection-resolved",refresh);
+    window.addEventListener("deeplog-timers-reconciled",refresh);
+    return()=>{window.removeEventListener("deeplog-protection-resolved",refresh);window.removeEventListener("deeplog-timers-reconciled",refresh);};
+  },[fetchData]);
+
   // No need to show unlock dialog - it auto-unlocks from localStorage
 
   return (
@@ -8915,6 +8941,7 @@ export function TimeTrackerTable({
         onTouchMove={() => { if (contextId) setContextScrollEnabled(true); }}
         onKeyDown={event => { if (contextId && ["PageUp", "PageDown", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) setContextScrollEnabled(true); }}
       >
+        {!specialMode && <PendingTimerVersions sync={deviceProtections} liveIds={entrySyncStatus} onRestored={(id) => { releaseDeviceProtection(id); void fetchData(false); }} />}
         {mobileTimer.isMobile && <MobileTimeTracker current={mobileCurrent} checking={mobileTimer.checking} onRetryCurrent={mobileTimer.retry} searchOpen={searchOpen} entries={decryptedEntries} projects={projects} tags={availableTags} account={bulkAccount} persistDraft={!encryption.isE2EEEnabled} locked={encryption.isE2EEEnabled && !encryption.isUnlocked} unavailable={mobileTimer.unavailable} onToday={mobileToday} onEditCurrent={() => {
             const row = tableRef.current?.querySelector<HTMLButtonElement>(`tr[data-entry-id="${mobileCurrent?.id}"] [aria-label="Edit entry"]`);
             if (row) row.click();

@@ -1,7 +1,8 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 const upstream = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/tracking/runtime", () => ({ trackingRoute: (handler: unknown) => handler }));
+vi.mock("@/lib/tracking/runtime", () => ({ trackingRoute: (handler: unknown) => handler,trackingStore:async()=>null,TrackingError:class extends Error{} }));
+vi.mock("@/lib/device-sync/guard",()=>({protectEntryWrite:async()=>({})}));
 vi.mock("@/lib/toggl-fetch", () => ({ togglFetch: upstream }));
 vi.mock("./session-utils", () => ({
   setupSessionApi: async () => ({

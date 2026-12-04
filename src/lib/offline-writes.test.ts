@@ -2,6 +2,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { connectedWrite, offlineWriteCount } from "./offline-writes";
 import { apiFetch } from "./api-fetch";
+vi.mock("./device-sync/transport",()=>({reserveProtectedWrite:(_url:unknown,init:RequestInit)=>({prepare:async()=>init,complete:async()=>{}})}));
 vi.mock("./toast-diagnostics", () => ({recordToastDiagnostic:vi.fn()}));
 let online = true;
 Object.defineProperty(navigator, "onLine", {configurable:true,get:()=>online});

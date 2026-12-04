@@ -34,6 +34,12 @@ export async function trackingFetch(input:string|URL|Request,init?:RequestInit):
  const entry=url.pathname.match(/^\/api\/v9\/workspaces\/(\d+)\/time_entries(?:\/(\d+)(\/stop)?)?$/);
  if(["POST","PUT","PATCH","DELETE"].includes(method)&&(entry||metadata)){
   const scope=trackingRequest.getStore()!;const body=method==="DELETE"?{}:JSON.parse(String(init?.body??"{}"));
+  if(entry){
+   const device=scope.request.headers.get("x-deeplog-device-id");
+   const protection=scope.request.headers.get("x-deeplog-protection-id");
+   if(device)body._deeplog_device=device;
+   if(protection)body._deeplog_protection=protection;
+  }
   const kind=entry?"entry":metadata![2]==="projects"?"project":"tag";
   const operation=entry?.[3]?"stop":method==="POST"?"create":method==="DELETE"?"delete":"update";
   const result=await store.rpc("tracking_mutate",{p_kind:kind,p_operation:operation,p_id:entry?.[2]?Number(entry[2]):null,p_workspace:Number((entry??metadata)![1]),p_body:body,p_key:`${scope.key}:${++scope.mutation}`});
