@@ -22,6 +22,7 @@ type Props = {
 export function MobileEntryComposer({ inputRef, description, onDescription, project, onProject, tagNames, onTags, projects, tags, entry, children, detailsRequest = 0 }: Props) {
   const recentRevision = useRecentTimerRevision();
   const selectedProject = projects.find(item => item.name === project);
+  const suggestionProjectId = selectedProject?.id ?? (project === "No Project" ? null : entry.project_id);
   const [pane, setPane] = React.useState<"suggestions" | "project" | "tags" | "details">("details");
   const [focused, setFocused] = React.useState(false);
   const choices = React.useRef<HTMLDivElement>(null);
@@ -45,7 +46,7 @@ export function MobileEntryComposer({ inputRef, description, onDescription, proj
   // Commit the local editor and allow a paint before reading/ranking optional
   // history. A microtask or a single animation frame still blocks that paint.
   const [matches, setMatches] = React.useState<{
-    description: string; caret: number; entry: TimeEntry;
+    description: string; caret: number; entry: TimeEntry; projectId: number | null;
     suggestions: RecentTimerEntry[];
   } | null>(null);
   React.useEffect(() => {
@@ -57,9 +58,9 @@ export function MobileEntryComposer({ inputRef, description, onDescription, proj
       secondFrame = requestAnimationFrame(() => {
         task = setTimeout(() => {
           if (cancelled) return;
-          const result = mobileTimerSuggestions(description, caret, [entry]);
+          const result = mobileTimerSuggestions(description, caret, [entry], suggestionProjectId);
           React.startTransition(() => {
-            if (!cancelled) setMatches({ description, caret, entry, suggestions: result.suggestions });
+            if (!cancelled) setMatches({ description, caret, entry, projectId: suggestionProjectId, suggestions: result.suggestions });
           });
         }, 0);
       });
@@ -70,10 +71,10 @@ export function MobileEntryComposer({ inputRef, description, onDescription, proj
       cancelAnimationFrame(secondFrame);
       clearTimeout(task);
     };
-  }, [description, caret, entry, recentRevision, focused, pane]);
+  }, [description, caret, entry, recentRevision, focused, pane, suggestionProjectId]);
   const completion = descriptionCompletion(description, caret);
   // Never apply a suggestion computed for an older draft or selected entry.
-  const suggestions = matches?.description === description && matches.caret === caret && matches.entry === entry
+  const suggestions = matches?.description === description && matches.caret === caret && matches.entry === entry && matches.projectId === suggestionProjectId
     ? matches.suggestions : [];
   const focus = () => inputRef.current?.focus({ preventScroll: true });
   const choose = (suggestion: RecentTimerEntry) => {
@@ -111,7 +112,7 @@ export function MobileEntryComposer({ inputRef, description, onDescription, proj
       {pane === "project" ? <MobileProjectChoices projects={projects} value={project} onChange={name => { onProject(name); setPane("details"); }}/>
         : pane === "tags" ? <><div className="flex items-center justify-between"><span className="text-xs text-muted-foreground">Choose tags</span><Button type="button" variant="ghost" size="sm" onClick={() => { setPane("details"); }}>Done</Button></div><MobileTagChoices names={[...tags.map(tag => tag.name), ...tagNames]} value={tagNames} onChange={onTags}/></>
         : pane === "details" || !focused ? <div className="flex min-h-full flex-col">{children}</div>
-        : <><p className="px-2 py-1 text-xs text-muted-foreground">{completion?.section === "item" ? "Description items" : completion?.section === "context" ? "Contexts" : description.trim() ? "Suggestions" : "Frequently used"}</p>
+        : <><p className="px-2 py-1 text-xs text-muted-foreground">{completion?.section === "item" ? "Description items" : completion?.section === "context" ? "Contexts" : description.trim() ? "Suggestions" : "Project descriptions"}</p>
           <div id={listId} role="group" aria-label="Description suggestions">{suggestions.map((suggestion, index) => <button key={JSON.stringify([suggestion.description, suggestion.projectId, suggestion.tagIds])} type="button" onPointerDown={event => event.preventDefault()} onMouseDown={event => event.preventDefault()} onClick={() => choose(suggestion)} className={`flex min-h-10 w-full items-center rounded-lg px-2 py-1 text-left ${index === highlighted ? "bg-accent/60" : "hover:bg-accent/40"}`}><span className="min-w-0 flex-1"><span className="block truncate text-sm">{suggestion.description}</span>{(completion?.section === "activity" || (completion?.section === "context" && projects.some(project => project.id === suggestion.projectId))) && <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"><span aria-hidden="true" className="size-2 shrink-0 rounded-full" style={{ backgroundColor: projects.find(p => p.id === suggestion.projectId)?.color || "#6b7280" }}/><span className="truncate">{projects.find(p => p.id === suggestion.projectId)?.name || "No Project"}</span></span>}</span></button>)}
           {!suggestions.length && <p className="px-2 py-2 text-xs text-muted-foreground">Keep typing. This description can be saved as written.</p>}</div></>}
     </div>
