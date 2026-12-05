@@ -5,8 +5,8 @@ const entry=(id:number,start:string,description="Saved activity"):TimeEntry=>({i
 const preview:RecoveryPreview={at:"2026-01-01T12:00:00Z",entry:entry(-41,"2026-01-01T11:00:00Z","Proposed activity")};
 it("immediately previews the chosen running timer and closes the previous current timer",()=>{
  const saved=entry(41,"2026-01-01T10:00:00Z");const result=previewRecovery([saved],[preview]);
- expect(result[0]).toMatchObject({id:-41,description:"Proposed activity",bulkLocked:true,syncStatus:"syncing",stop:""});
- expect(result[1]).toMatchObject({id:41,stop:preview.at,duration:7200,syncStatus:"syncing"});expect(saved.stop).toBe("");
+ expect(result[0]).toMatchObject({id:-41,description:"Proposed activity",recoverySaving:true,syncStatus:"syncing",stop:""});
+ expect(result[1]).toMatchObject({id:41,stop:preview.at,duration:7200,syncStatus:"syncing"});expect(saved.stop).toBe("");expect(result[0].bulkLocked).not.toBe(true);
 });
 it("rolls back by dropping the overlay while preserving newer authoritative changes",()=>{
  const newer=entry(41,"2026-01-01T10:00:00Z","Changed remotely");const entries=[newer];
