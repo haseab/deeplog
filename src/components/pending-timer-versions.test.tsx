@@ -62,9 +62,10 @@ it("blocks creating a duplicate when an earlier request may already have saved",
 it("shares the existing bottom-right recovery dock and keeps device details out of the timeline",async()=>{
  const {DescriptionDraftsProvider}=await import("@/contexts/description-drafts-context");
  const sync=state();sync.waitingFor=1;const row=captureProtection("toggl:17:31",-41,{...value,id:-41},null);sync.versions=[row];sync.device=row.device;
- await act(async()=>root.render(<DescriptionDraftsProvider><main data-timeline><PendingTimerVersions sync={sync} liveIds={new Map()} onRestored={()=>{}}/><p>Timeline entries</p></main></DescriptionDraftsProvider>));
+ await act(async()=>root.render(<DescriptionDraftsProvider><main data-timeline style={{transform:"scale(1)",overflow:"hidden"}}><PendingTimerVersions sync={sync} liveIds={new Map()} onRestored={()=>{}}/><p>Timeline entries</p></main></DescriptionDraftsProvider>));
  const dock=document.querySelector('[aria-label="Local changes and recovery"]')!;
- expect(dock.className).toContain("fixed bottom-16 right-4");expect(dock.textContent).toContain("Review 1 timer");expect(dock.querySelector('[aria-label="Description recovery history"]')).not.toBeNull();
+ expect(node.contains(dock)).toBe(false);expect(document.body.contains(dock)).toBe(true);
+ expect(dock.className).toContain("md:bottom-16");expect(dock.className).toContain("env(safe-area-inset-bottom)");expect(dock.textContent).toContain("Review 1 timer");expect(dock.querySelector('[aria-label="Description recovery history"]')).not.toBeNull();
  expect(document.querySelector('[data-pending-timer-fallback]')).toBeNull();expect(document.querySelector('[data-timeline]')!.textContent).toBe("Timeline entries");expect(document.body.textContent).not.toContain("waiting for confirmation");
  await click("Review pending timers (1)");expect(document.body.textContent).not.toContain("waiting for confirmation");
  expect(document.querySelector("details")?.open).toBe(false);
