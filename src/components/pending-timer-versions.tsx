@@ -1,7 +1,7 @@
 "use client";
 import * as React from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, Laptop } from "lucide-react";
+import { AlertTriangle, Laptop, RefreshCw } from "lucide-react";
 import { ReviewControlsContext } from "@/contexts/review-controls-context";
 import { Dialog,DialogContent,DialogHeader,DialogTitle,DialogDescription } from "./ui/dialog";
 import { Button } from "./ui/button";
@@ -71,24 +71,33 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],timeZo
     if(!discard||working.current)return;working.current=true;setBusy(true);setError("");
     try{await sync.resolve(discard);setDiscard(null);setSelected(null);}catch(e){setError(e instanceof Error?e.message:"Could not discard the local version.");}finally{working.current=false;setBusy(false);}
   };
-  const count=sync.versions.length+sync.remote.length;
-  const control=(count>0||sync.waitingFor>0||sync.error)?<Button variant="outline" size="sm" onClick={()=>setOpen(true)} aria-label={count>0?`Review pending timers (${count})`:sync.error?"Review timer sync error":"Review device confirmation"}>
+  const localCount=sync.versions.length;
+  const remoteCounts=new Map<string,number>();
+  for(const row of sync.remote)remoteCounts.set(row.device,(remoteCounts.get(row.device)??0)+1);
+  const remoteGroups=Array.from(remoteCounts,([device,count])=>({device,count})).sort((a,b)=>a.device.localeCompare(b.device));
+  const count=localCount+sync.remote.length;
+  const control=(count>0||sync.error)?<Button variant="outline" size="sm" onClick={()=>setOpen(true)} aria-label={localCount>0?`Review pending timers (${localCount})`:count>0?"View changes on other browsers":sync.error?"Review timer sync error":"Review device confirmation"}>
     {count>0||sync.error?<AlertTriangle aria-hidden className="mr-2 h-4 w-4 text-amber-500"/>:<Laptop aria-hidden className="mr-2 h-4 w-4 text-muted-foreground"/>}
-    {count>0?`Review ${count} ${count===1?"timer":"timers"}`:sync.error?"Timer sync issue":`Devices (${sync.waitingFor})`}
+    {localCount>0?`Review ${localCount} ${localCount===1?"timer":"timers"}`:sync.error?"Timer sync issue":count>0?"Changes on other browsers":`Device sync (${sync.waitingFor})`}
   </Button>:null;
   return <>
     {reviewControls?createPortal(control,reviewControls):control&&<div className="fixed bottom-16 right-4 z-40 rounded-md border bg-background p-2 shadow-sm" data-pending-timer-fallback>{control}</div>}
     <Dialog open={open} onOpenChange={setOpen}><DialogContent className="max-h-[90dvh] overflow-y-auto p-0 sm:max-w-2xl">
-      <DialogHeader className="px-5 pt-6"><DialogTitle>Local changes</DialogTitle><DialogDescription>Swipe a row to use its local version or keep the saved version. Using a running local timer stops the current timer and makes the local one run.</DialogDescription></DialogHeader>
-      {sync.waitingFor>0&&<p role="status" className="px-5 text-sm text-muted-foreground">Saved changes are waiting for confirmation from {sync.waitingFor} other {sync.waitingFor===1?"device":"devices"}.</p>}
+      <DialogHeader className="px-5 pt-6"><DialogTitle>{localCount>0?"Local changes":"Device sync"}</DialogTitle><DialogDescription>{localCount>0?"Swipe a row to use its local version or keep the saved version. Using a running local timer stops the current timer and makes the local one run.":sync.remote.length>0?"This browser has no local changes to review. Unsaved timers are still stored in the browsers where they were edited.":"Your changes are saved. Check sync to refresh this browser."}</DialogDescription></DialogHeader>
       {sync.error&&<p role="status" className="px-5 text-sm text-amber-700">{sync.error}</p>}
-      <div className="divide-y border-y" data-pending-timer-rows>
+      {localCount>0&&<div className="divide-y border-y" data-pending-timer-rows>
         {sync.versions.map(row=><MobileEntrySwipe key={row.id} disabled={busy||saving(row)} fullSwipeLabel="Release to use local" onStart={()=>void restore(row)} actions={<>
           <button type="button" className="flex-1 bg-emerald-600 px-3 text-sm font-semibold text-white disabled:opacity-50" disabled={busy||saving(row)||!row.value||(row.entryId<0&&row.dispatched)} onClick={()=>void restore(row)}>Use local</button>
           <button type="button" className="flex-1 bg-muted px-3 text-sm font-semibold" disabled={busy||saving(row)} onClick={()=>{setDiscard(row);setSelected(row);setError("");}}>Keep saved</button>
         </>}><PendingTimerRow value={row.value??row.base} projects={projects} timeZone={timeZone} label={saving(row)?"Saving local changes…":row.value&&!row.value.stop?"Running locally · Not saved":"Local changes · Not saved"} onReview={()=>void review(row)}/></MobileEntrySwipe>)}
-      </div>
-      {sync.remote.map(row=><p key={row.id} className="px-5 text-sm text-muted-foreground">A timer has unsaved changes on another device. Reopen that device to review its local version.</p>)}
+      </div>}
+      {remoteGroups.length>0&&<section className="mx-5 space-y-3 rounded-xl border p-4" aria-label="Changes on other browsers">
+        <h3 className="text-sm font-medium">{sync.remote.length} unsaved {sync.remote.length===1?"timer":"timers"} on {remoteGroups.length} other {remoteGroups.length===1?"browser":"browsers"}</h3>
+        <p className="text-sm text-muted-foreground">Return to the DeepLog or BB page where you made these edits, then use its recovery dock to save or review them.</p>
+        <ul className="space-y-2">{remoteGroups.map((group,index)=><li key={group.device} className="flex items-center justify-between gap-3 text-sm"><span>Other browser {index+1}</span><span className="text-muted-foreground">{group.count} {group.count===1?"timer":"timers"}</span></li>)}</ul>
+      </section>}
+      {!localCount&&!sync.remote.length&&!sync.error&&<p role="status" className="px-5 text-sm text-muted-foreground">All changes are saved.</p>}
+      <details className="mx-5 text-xs text-muted-foreground"><summary className="cursor-pointer">Browser sync details</summary><p className="mt-2">Compare these IDs with Browser sync details on your other browsers.</p><p className="mt-1 break-all">This browser: <code>{sync.device}</code></p>{remoteGroups.map((group,index)=><p key={group.device} className="mt-1 break-all">Other browser {index+1}: <code>{group.device}</code></p>)}{sync.waitingFor>0&&<p className="mt-2">{sync.waitingFor} registered {sync.waitingFor===1?"browser has":"browsers have"} yet to acknowledge saved changes. Saved entries are available while acknowledgments are pending.</p>}</details>
       {selected&&<section className="space-y-3 px-5" aria-label="Review local changes">
         {saved&&<div className="overflow-hidden rounded-xl border"><p className="px-4 pt-3 text-xs font-medium text-muted-foreground">Saved version</p><PendingTimerRow value={saved} projects={projects} timeZone={timeZone} label="Saved to DeepLog"/></div>}
         {current&&current.id!==selected.entryId&&<div className="overflow-hidden rounded-xl border"><p className="px-4 pt-3 text-xs font-medium text-muted-foreground">Current timer will stop when you use the local timer</p><PendingTimerRow value={current} projects={projects} timeZone={timeZone} label="Current running timer"/></div>}
@@ -97,7 +106,7 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],timeZo
       </section>}
       {discard&&<div role="alert" className="mx-5 space-y-3 rounded-xl border p-4"><p>Keep the saved version and discard this local change?</p><div className="flex gap-2"><Button variant="outline" disabled={busy} onClick={()=>setDiscard(null)}>Cancel</Button><Button disabled={busy||sync.busy} onClick={()=>void keepSaved()}>Discard local changes</Button></div></div>}
       {error&&<p role="alert" className="px-5 text-sm text-amber-700">{error}</p>}
-      <p className="px-5 pb-5 text-xs text-muted-foreground">Pending contents stay on this device until saved or discarded.</p>
+      <div className="flex items-center justify-between gap-3 px-5 pb-5">{localCount>0&&<p className="text-xs text-muted-foreground">Local copies stay here until saved or discarded.</p>}<Button variant="outline" size="sm" className="ml-auto" disabled={sync.checking||busy||sync.busy} onClick={()=>void sync.checkSync()}><RefreshCw aria-hidden className={`mr-2 h-4 w-4 ${sync.checking?"animate-spin":""}`}/>{sync.checking?"Checking…":"Check sync"}</Button></div>
     </DialogContent></Dialog>
   </>;
 }
