@@ -50,14 +50,15 @@ export function resolveLocal(account: string, row: ProtectedVersion) {
   window.dispatchEvent(new Event(PROTECTIONS_DIRTY));
 }
 /** Explicit review creates a fresh protection; queued old requests retain their old ID. */
-export function recheckLocalProtection(account:string,row:ProtectedVersion,base:EntryVersion|null) {
+export function recheckLocalProtection(account:string,row:ProtectedVersion,base:EntryVersion|null,renewCreation=false) {
   const current=localProtections(account).find(d=>d.id===row.id&&d.state==="active");
   if(!current||current.version!==row.version)throw new Error("This local timer changed. Review the latest version before saving.");
-  const fresh:ProtectedVersion={id:crypto.randomUUID(),device:syncDevice(),writer:syncWriter(),entryId:current.entryId,version:1,
-    state:"active",value:current.value,base,runningBase:runningBaseline(),updatedAt:Date.now(),
-    // An explicitly reviewed completed timer is a new intent. Reusing a
-    // rejected running-timer request key would cause an idempotency conflict.
-    ...(current.dispatched?{dispatched:true,...(current.createRequestId?{createRequestId:current.createRequestId}:{})}:{})};
+  if(renewCreation&&(current.entryId>0||!current.value))throw new Error("Only a new local timer can renew its save request.");
+  const fresh:ProtectedVersion={id:crypto.randomUUID(),device:syncDevice(),writer:syncWriter(),entryId:base?.id??current.entryId,version:1,
+    state:"active",value:current.value&&{...current.value,id:base?.id??current.entryId},base,runningBase:runningBaseline(),updatedAt:Date.now(),
+    // Explicit Use local creates a new attempt after checking the original save.
+    // Ordinary reviews preserve a dispatched request identity and uncertainty.
+    ...(renewCreation?{createRequestId:crypto.randomUUID()}:current.dispatched?{dispatched:true,...(current.createRequestId?{createRequestId:current.createRequestId}:{})}:{})};
   // Persist the pending contents before removing the superseded local copy.
   putProtection(account,fresh);resolveLocal(account,current);return fresh;
 }

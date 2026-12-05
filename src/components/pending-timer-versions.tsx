@@ -50,11 +50,19 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],timeZo
   const restore=async(row:ProtectedVersion)=>{
     if(!row.value||working.current||saving(row))return;
     setSelected(row);setError("");setDiscard(null);
-    if(row.entryId<0&&row.dispatched){setError("This timer may already have been saved. Check saved history before creating another copy.");return;}
+
     working.current=true;setBusy(true);let attempted=row;
     try{
-      const checked=await compare(row);
-      const fresh=recheckLocalProtection(namespace,row,checked.server);attempted=fresh;setSelected(fresh);
+      let verified:EntryVersion|null=row.base&&row.base.id>0?row.base:null;
+      if(row.entryId<0&&row.dispatched&&row.createRequestId){
+        const response=await apiFetch(`/api/time-entries/requests?requestId=${row.createRequestId}`);
+        const result=await readTimerResponse(response,"Earlier timer save") as {entry?:EntryVersion|null;error?:string};
+        if(!response.ok||!("entry" in result))throw Error(result.error??"Could not check the earlier save. Your local copy is retained. Try Use local again.");
+        verified=result.entry?entryVersion(result.entry):verified;
+        if(verified&&(!validVersion(verified)||verified.id<=0))throw Error("The earlier saved timer could not be verified. Your local copy is retained.");
+      }
+      const checked=await compare(verified?{...row,entryId:verified.id}:row);
+      const fresh=recheckLocalProtection(namespace,row,checked.server,row.entryId<0);attempted=fresh;setSelected(fresh);
       const value=fresh.value!,running=!value.stop;
       const expected=checked.server&&{start:checked.server.start,stop:checked.server.stop,description:checked.server.description,project_id:checked.server.project_id,tag_ids:checked.server.tag_ids};
       const body={...value,...(fresh.entryId>0?{_deeplog_expected:expected}:{}),...(running?{entry_id:fresh.entryId>0?fresh.entryId:null,stop:null,stopped_at:new Date().toISOString(),_deeplog_current:checked.running&&{id:checked.running.id,start:checked.running.start,stop:checked.running.stop}}:{})};
@@ -63,7 +71,7 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],timeZo
       if(!response.ok)throw Error(result.error??"The saved timer changed. Review it again before saving.");
       const raw=result.createdEntry??result,confirmed=entryVersion({...raw,id:raw.id??0});
       if(confirmed.id<=0||!validVersion(confirmed)||(running&&confirmed.stop!==null))throw Error("The server did not confirm the local timer. Your pending copy is retained.");
-      await sync.discardSaved(fresh.id);setSelected(null);setSaved(null);setCurrent(null);onRestored(fresh.entryId);
+      await sync.discardSaved(fresh.id);setSelected(null);setSaved(null);setCurrent(null);onRestored(row.entryId);
     }catch(e){const latest=localProtections(namespace).find(item=>item.id===attempted.id);if(latest)setSelected(latest);setError(e instanceof Error?e.message:"Could not save the local timer.");}
     finally{working.current=false;setBusy(false);}
   };
@@ -76,20 +84,22 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],timeZo
   for(const row of sync.remote)remoteCounts.set(row.device,(remoteCounts.get(row.device)??0)+1);
   const remoteGroups=Array.from(remoteCounts,([device,count])=>({device,count})).sort((a,b)=>a.device.localeCompare(b.device));
   const count=localCount+sync.remote.length;
-  const control=(count>0||sync.error)?<Button variant="outline" size="sm" onClick={()=>setOpen(true)} aria-label={localCount>0?`Review pending timers (${localCount})`:count>0?"View changes on other browsers":sync.error?"Review timer sync error":"Review device confirmation"}>
+  const control=<Button variant="outline" size="sm" onClick={()=>setOpen(true)} aria-label={localCount>0?`Review pending timers (${localCount})`:count>0?"View changes on other browsers":sync.error?"Review timer sync error":"Open device sync"}>
     {count>0||sync.error?<AlertTriangle aria-hidden className="mr-2 h-4 w-4 text-amber-500"/>:<Laptop aria-hidden className="mr-2 h-4 w-4 text-muted-foreground"/>}
-    {localCount>0?`Review ${localCount} ${localCount===1?"timer":"timers"}`:sync.error?"Timer sync issue":count>0?"Changes on other browsers":`Device sync (${sync.waitingFor})`}
-  </Button>:null;
+    {localCount>0?`Review ${localCount} ${localCount===1?"timer":"timers"}`:sync.error?"Timer sync issue":count>0?"Changes on other browsers":"Device sync"}
+  </Button>;
   return <>
     {reviewControls?createPortal(control,reviewControls):control&&<div className="fixed bottom-[calc(max(0.5rem,env(safe-area-inset-bottom))+7rem)] md:bottom-16 right-4 z-40 rounded-md border bg-background p-2 shadow-sm" data-pending-timer-fallback>{control}</div>}
     <Dialog open={open} onOpenChange={setOpen}><DialogContent className="max-h-[90dvh] overflow-y-auto p-0 sm:max-w-2xl">
-      <DialogHeader className="px-5 pt-6"><DialogTitle>{localCount>0?"Local changes":"Device sync"}</DialogTitle><DialogDescription>{localCount>0?"Swipe a row to use its local version or keep the saved version. Using a running local timer stops the current timer and makes the local one run.":sync.remote.length>0?"This browser has no local changes to review. Unsaved timers are still stored in the browsers where they were edited.":"Your changes are saved. Check sync to refresh this browser."}</DialogDescription></DialogHeader>
+      <DialogHeader className="px-5 pt-6"><DialogTitle>{localCount>0?"Local changes":"Device sync"}</DialogTitle><DialogDescription>{localCount>0?"Choose which version to keep. Swipe on mobile or use the row buttons on desktop. Applying a running local timer stops the current timer.":sync.remote.length>0?"This browser has no local changes to review. Unsaved timers are still stored in the browsers where they were edited.":"Your changes are saved. Check sync to refresh this browser."}</DialogDescription></DialogHeader>
       {sync.error&&<p role="status" className="px-5 text-sm text-amber-700">{sync.error}</p>}
       {localCount>0&&<div className="divide-y border-y" data-pending-timer-rows>
-        {sync.versions.map(row=><MobileEntrySwipe key={row.id} disabled={busy||saving(row)} fullSwipeLabel="Release to use local" onStart={()=>void restore(row)} actions={<>
-          <button type="button" className="flex-1 bg-emerald-600 px-3 text-sm font-semibold text-white disabled:opacity-50" disabled={busy||saving(row)||!row.value||(row.entryId<0&&row.dispatched)} onClick={()=>void restore(row)}>Use local</button>
+        {sync.versions.map(row=><div key={row.id} className="bg-card"><MobileEntrySwipe disabled={busy||saving(row)} fullSwipeLabel="Release to use local" onStart={()=>void restore(row)} actions={<>
+          <button type="button" className="flex-1 bg-emerald-600 px-3 text-sm font-semibold text-white disabled:opacity-50" disabled={busy||saving(row)||!row.value} onClick={()=>void restore(row)}>Use local</button>
           <button type="button" className="flex-1 bg-muted px-3 text-sm font-semibold" disabled={busy||saving(row)} onClick={()=>{setDiscard(row);setSelected(row);setError("");}}>Keep saved</button>
-        </>}><PendingTimerRow value={row.value??row.base} projects={projects} timeZone={timeZone} label={saving(row)?"Saving local changes…":row.value&&!row.value.stop?"Running locally · Not saved":"Local changes · Not saved"} onReview={()=>void review(row)}/></MobileEntrySwipe>)}
+        </>}><PendingTimerRow value={row.value??row.base} projects={projects} timeZone={timeZone} label={saving(row)?"Saving local changes…":row.value&&!row.value.stop?"Running locally · Not saved":"Local changes · Not saved"} onReview={()=>void review(row)}/></MobileEntrySwipe>
+          <div className="hidden justify-end gap-2 px-4 pb-3 sm:flex" data-desktop-recovery-actions><Button size="sm" disabled={busy||saving(row)||!row.value} onClick={()=>void restore(row)}>Use local</Button><Button size="sm" variant="outline" disabled={busy||saving(row)} onClick={()=>{setDiscard(row);setSelected(row);setError("");}}>Keep saved</Button></div>
+        </div>)}
       </div>}
       {remoteGroups.length>0&&<section className="mx-5 space-y-3 rounded-xl border p-4" aria-label="Changes on other browsers">
         <h3 className="text-sm font-medium">{sync.remote.length} unsaved {sync.remote.length===1?"timer":"timers"} on {remoteGroups.length} other {remoteGroups.length===1?"browser":"browsers"}</h3>
@@ -101,8 +111,8 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],timeZo
       {selected&&<section className="space-y-3 px-5" aria-label="Review local changes">
         {saved&&<div className="overflow-hidden rounded-xl border"><p className="px-4 pt-3 text-xs font-medium text-muted-foreground">Saved version</p><PendingTimerRow value={saved} projects={projects} timeZone={timeZone} label="Saved to DeepLog"/></div>}
         {current&&current.id!==selected.entryId&&<div className="overflow-hidden rounded-xl border"><p className="px-4 pt-3 text-xs font-medium text-muted-foreground">Current timer will stop when you use the local timer</p><PendingTimerRow value={current} projects={projects} timeZone={timeZone} label="Current running timer"/></div>}
-        {saving(selected)?<p role="status">This page is still saving this timer.</p>:<div className="flex flex-wrap gap-2"><Button disabled={busy||!selected.value||(selected.entryId<0&&selected.dispatched)} onClick={()=>void restore(selected)}>{selected.value&&!selected.value.stop?"Use local timer":"Use local changes"}</Button><Button variant="outline" disabled={busy} onClick={()=>setDiscard(selected)}>Keep saved version</Button></div>}
-        {selected.entryId<0&&selected.dispatched&&<p className="text-sm text-amber-700">This timer may already have been saved. Check saved history before creating another copy.</p>}
+        {saving(selected)?<p role="status">This page is still saving this timer.</p>:<div className="flex flex-wrap gap-2"><Button disabled={busy||!selected.value} onClick={()=>void restore(selected)}>{selected.value&&!selected.value.stop?"Use local timer":"Use local changes"}</Button><Button variant="outline" disabled={busy} onClick={()=>setDiscard(selected)}>Keep saved version</Button></div>}
+
       </section>}
       {discard&&<div role="alert" className="mx-5 space-y-3 rounded-xl border p-4"><p>Keep the saved version and discard this local change?</p><div className="flex gap-2"><Button variant="outline" disabled={busy} onClick={()=>setDiscard(null)}>Cancel</Button><Button disabled={busy||sync.busy} onClick={()=>void keepSaved()}>Discard local changes</Button></div></div>}
       {error&&<p role="alert" className="px-5 text-sm text-amber-700">{error}</p>}
