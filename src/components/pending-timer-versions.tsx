@@ -84,12 +84,12 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],timeZo
   for(const row of sync.remote)remoteCounts.set(row.device,(remoteCounts.get(row.device)??0)+1);
   const remoteGroups=Array.from(remoteCounts,([device,count])=>({device,count})).sort((a,b)=>a.device.localeCompare(b.device));
   const count=localCount+sync.remote.length;
-  const control=<Button variant="outline" size="sm" onClick={()=>setOpen(true)} aria-label={localCount>0?`Review pending timers (${localCount})`:count>0?"View changes on other browsers":sync.error?"Review timer sync error":"Open device sync"}>
+  const control=<Button className={count===0&&!sync.error?"hidden sm:inline-flex":undefined} variant="outline" size="sm" onClick={()=>setOpen(true)} aria-label={localCount>0?`Review pending timers (${localCount})`:count>0?"View changes on other browsers":sync.error?"Review timer sync error":"Open device sync"}>
     {count>0||sync.error?<AlertTriangle aria-hidden className="mr-2 h-4 w-4 text-amber-500"/>:<Laptop aria-hidden className="mr-2 h-4 w-4 text-muted-foreground"/>}
     {localCount>0?`Review ${localCount} ${localCount===1?"timer":"timers"}`:sync.error?"Timer sync issue":count>0?"Changes on other browsers":"Device sync"}
   </Button>;
   return <>
-    {reviewControls?createPortal(control,reviewControls):control&&<div className="fixed bottom-[calc(max(0.5rem,env(safe-area-inset-bottom))+7rem)] md:bottom-16 right-4 z-40 rounded-md border bg-background p-2 shadow-sm" data-pending-timer-fallback>{control}</div>}
+    {reviewControls?createPortal(control,reviewControls):control&&<div className={`${count===0&&!sync.error?"hidden sm:block ":""}fixed bottom-[calc(max(0.5rem,env(safe-area-inset-bottom))+7rem)] md:bottom-16 right-4 z-40 rounded-md border bg-background p-2 shadow-sm`} data-pending-timer-fallback>{control}</div>}
     <Dialog open={open} onOpenChange={setOpen}><DialogContent className="max-h-[90dvh] overflow-y-auto p-0 sm:w-[calc(100%-3rem)] sm:max-w-3xl lg:max-w-5xl">
       <DialogHeader className="px-5 pt-6"><DialogTitle>{localCount>0?"Local changes":"Device sync"}</DialogTitle><DialogDescription>{localCount>0?"Choose the changes to keep. Use local applies your version; Keep saved discards it. A running local timer replaces the current timer.":sync.remote.length>0?"This browser has no local changes to review. Unsaved timers are still stored in the browsers where they were edited.":"Your changes are saved. Check sync to refresh this browser."}</DialogDescription></DialogHeader>
       {sync.error&&<p role="status" className="px-5 text-sm text-amber-700">{sync.error}</p>}
