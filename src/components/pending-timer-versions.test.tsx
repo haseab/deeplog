@@ -3,7 +3,7 @@ import React,{act} from "react";
 import {createRoot,type Root} from "react-dom/client";
 import {afterEach,beforeEach,expect,it,vi} from "vitest";
 import {PendingTimerVersions} from "./pending-timer-versions";
-import {captureProtection,localProtections} from "@/lib/device-sync/local";
+import {captureProtection,localProtections,putProtection} from "@/lib/device-sync/local";
 import {entryVersion,sharedMetadata} from "@/lib/device-sync/model";
 vi.mock("@/contexts/encryption-context",()=>({useEncryptionContext:()=>({getSessionKey:()=>null,isUnlocked:false})}));
 const api=vi.hoisted(()=>vi.fn());vi.mock("@/lib/api-fetch",()=>({apiFetch:api}));
@@ -53,10 +53,17 @@ it("rejects a completed response to a running-timer recovery",async()=>{
 it("requires confirmation before keeping saved and discarding local changes",async()=>{
  respond(()=>Response.json(value));const {sync,row}=await mount();await click("Keep saved");expect(sync.resolve).not.toHaveBeenCalled();await click("Cancel");expect(sync.resolve).not.toHaveBeenCalled();await click("Keep saved");await click("Discard local changes");expect(sync.resolve).toHaveBeenCalledWith(row);
 });
-it("blocks creating a duplicate when an earlier request may already have saved",async()=>{
- const sync=state(),row=captureProtection("toggl:17:31",-41,{...value,id:-41},null);sync.versions=[{...row,dispatched:true}];sync.device=row.device;
- respond(()=>Response.json(value));await act(async()=>root.render(<PendingTimerVersions sync={sync} liveIds={new Map()} onRestored={()=>{}}/>));await click("Review pending timers (1)");await click(`Review local timer: ${value.description}`);expect(document.body.textContent).toContain("may already have been saved");
- expect([...document.querySelectorAll<HTMLButtonElement>("button")].find(b=>b.textContent==="Use local timer")?.disabled).toBe(true);
+it.each([true,false])("verifies an uncertain creation and applies local directly (saved=%s)",async(saved)=>{
+ const sync=state(),original=captureProtection("toggl:17:31",-41,{...value,id:-41},null),row={...original,dispatched:true,creationUncertain:true,createRequestId:crypto.randomUUID()};putProtection("toggl:17:31",row);sync.versions=[row];sync.device=row.device;
+ api.mockImplementation(async(url,init)=>init?Response.json({createdEntry:{...value,id:43}}):Response.json(url.includes("/requests?")?{entry:saved?{...value,id:43}:null}:url.endsWith("/current")?{entry:current}:{...value,id:43}));
+ await act(async()=>root.render(<PendingTimerVersions sync={sync} liveIds={new Map()} onRestored={()=>{}}/>));await click("Review pending timers (1)");
+ const action=document.querySelector('[data-desktop-recovery-actions] button') as HTMLButtonElement;expect(action.disabled).toBe(false);expect(action.textContent).toBe("Use local");await act(async()=>action.click());
+ expect(api.mock.calls[0][0]).toBe(`/api/time-entries/requests?requestId=${row.createRequestId}`);
+ const write=api.mock.calls.find(call=>call[1]);expect(write?.[0]).toBe("/api/time-entries/reconcile");expect(JSON.parse(write?.[1].body).entry_id).toBe(saved?43:null);expect(sync.discardSaved).toHaveBeenCalledOnce();expect(document.body.textContent).not.toContain("Save a separate entry");
+});
+it("retains uncertain local contents when verification is unavailable and allows retry",async()=>{
+ const sync=state(),row={...captureProtection("toggl:17:31",-41,{...value,id:-41},null),dispatched:true,createRequestId:crypto.randomUUID()};putProtection("toggl:17:31",row);sync.versions=[row];sync.device=row.device;api.mockResolvedValue(Response.json({error:"Verification unavailable"},{status:503}));
+ await act(async()=>root.render(<PendingTimerVersions sync={sync} liveIds={new Map()} onRestored={()=>{}}/>));await click("Review pending timers (1)");const action=document.querySelector('[data-desktop-recovery-actions] button') as HTMLButtonElement;await act(async()=>action.click());expect(action.disabled).toBe(false);expect(sync.discardSaved).not.toHaveBeenCalled();expect(localProtections("toggl:17:31").find(d=>d.id===row.id)?.value).toEqual(row.value);expect(api.mock.calls.some(call=>call[1])).toBe(false);
 });
 
 it("shares the existing bottom-right recovery dock and keeps device details out of the timeline",async()=>{
@@ -84,5 +91,11 @@ it("groups remote timers by browser without local-only instructions or repeated 
 it("keeps acknowledgments for already-saved changes out of the recovery dock",async()=>{
  const sync=state();sync.waitingFor=4;
  await act(async()=>root.render(<PendingTimerVersions sync={sync} liveIds={new Map()} onRestored={()=>{}}/>));
- expect(document.body.textContent).toBe("");expect(document.querySelector('[data-pending-timer-fallback]')).toBeNull();
+ expect(document.body.textContent).toBe("Device sync");await click("Open device sync");expect(document.querySelector('[role="dialog"]')).not.toBeNull();expect(document.querySelector("details")?.open).toBe(false);
+});
+
+it("shows direct desktop actions for ordinary local changes",async()=>{
+ respond(()=>Response.json({...value,id:43}));await mount({...value,id:-41,stop:"2026-01-01T11:00:00Z",duration:3600});
+ const actions=document.querySelector('[data-desktop-recovery-actions]')!;expect(actions.className).toContain("sm:flex");expect([...actions.querySelectorAll('button')].map(b=>b.textContent)).toEqual(["Use local","Keep saved"]);
+ await act(async()=>actions.querySelector<HTMLButtonElement>('button')!.click());expect(api.mock.calls.some(call=>call[0]==="/api/time-entries"&&call[1]?.method==="POST")).toBe(true);
 });
