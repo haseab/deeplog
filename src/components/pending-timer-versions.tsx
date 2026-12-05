@@ -90,7 +90,7 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],timeZo
   </Button>;
   return <>
     {reviewControls?createPortal(control,reviewControls):control&&<div className="fixed bottom-[calc(max(0.5rem,env(safe-area-inset-bottom))+7rem)] md:bottom-16 right-4 z-40 rounded-md border bg-background p-2 shadow-sm" data-pending-timer-fallback>{control}</div>}
-    <Dialog open={open} onOpenChange={setOpen}><DialogContent className="max-h-[90dvh] overflow-y-auto p-0 sm:max-w-3xl lg:max-w-5xl">
+    <Dialog open={open} onOpenChange={setOpen}><DialogContent className="max-h-[90dvh] overflow-y-auto p-0 sm:w-[calc(100%-3rem)] sm:max-w-3xl lg:max-w-5xl">
       <DialogHeader className="px-5 pt-6"><DialogTitle>{localCount>0?"Local changes":"Device sync"}</DialogTitle><DialogDescription>{localCount>0?"Choose the changes to keep. Use local applies your version; Keep saved discards it. A running local timer replaces the current timer.":sync.remote.length>0?"This browser has no local changes to review. Unsaved timers are still stored in the browsers where they were edited.":"Your changes are saved. Check sync to refresh this browser."}</DialogDescription></DialogHeader>
       {sync.error&&<p role="status" className="px-5 text-sm text-amber-700">{sync.error}</p>}
       {localCount>0&&<div className="divide-y border-y sm:space-y-3 sm:divide-y-0 sm:border-0 sm:px-5" data-pending-timer-rows>
