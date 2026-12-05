@@ -1,4 +1,4 @@
-import { trackingRoute } from "@/lib/tracking/runtime";
+import { trackingRoute,TrackingError } from "@/lib/tracking/runtime";
 import { TogglRateLimitError } from "@/lib/toggl-rate-limit";
 import { togglFetch } from "@/lib/toggl-fetch";
 import { NextRequest, NextResponse } from "next/server";
@@ -85,6 +85,7 @@ async function handlePOST(request: NextRequest, { params }: { params: Promise<{ 
       await reply({ error: error.message, code: error.code, retryAfter: error.retryAfter }, error.status, error.reason === "quota" ? "quota-exhausted" : "rate-limited", error.status);
       return error.response({ "x-deeplog-sync-request-id": requestId });
     }
+    if(error instanceof TrackingError)return reply({error:error.message,code:error.code},error.status,"storage-rejected");
     const message = error instanceof Error ? error.message : "Description sync failed";
     return reply({ error: message }, /session|authenticate/i.test(message) ? 401 : 503, "request-failed");
   }

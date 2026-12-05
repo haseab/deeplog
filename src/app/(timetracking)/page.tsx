@@ -4,7 +4,6 @@ import { activateNativeTracking, activateTogglTracking, browserTrackingBackend, 
 import { deepLogFrontendHost } from "@/lib/frontend-runtime";
 import { TimeTrackerTable } from "@/components/time-tracker-table";
 import { apiFetch } from "@/lib/api-fetch";
-import { TrackingSyncStatus } from "@/components/tracking-sync-status";
 import { AppSettings } from "@/components/app-settings";
 import { WelcomeForm } from "@/components/welcome-form";
 import { EncryptionProvider } from "@/contexts/encryption-context";
@@ -156,7 +155,6 @@ function HomeContent() {
               </h1>
             </div>
             <div className="flex items-center space-x-2">
-              <TrackingSyncStatus />
               {!isMobile && <AppSettings showTogglKey={true} showLimitlessKey={true} onResetCredentials={handleCredentialsReset} />}
             </div>
           </div>

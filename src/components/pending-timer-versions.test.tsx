@@ -13,7 +13,7 @@ let root:Root,node:HTMLDivElement;
 beforeEach(()=>{Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});node=document.createElement("div");document.body.append(node);root=createRoot(node);api.mockReset();});
 afterEach(async()=>{await act(async()=>root.unmount());node.remove();localStorage.clear();});
 async function click(text:string){const button=[...document.querySelectorAll("button")].find(b=>b.textContent===text||b.getAttribute("aria-label")===text);expect(button).toBeTruthy();await act(async()=>button!.click());}
-function state(){return {account:"17:31",versions:[] as ReturnType<typeof localProtections>,remote:[] as ReturnType<typeof sharedMetadata>[],waitingFor:0,error:"",busy:false,device:"00000000-0000-4000-8000-000000000092",checking:false,checkSync:vi.fn(async()=>{}),resolve:vi.fn(async()=>{}),discardSaved:vi.fn(async()=>{})};}
+function state(){return {account:"17:31",versions:[] as ReturnType<typeof localProtections>,remoteVersions:[] as ReturnType<typeof localProtections>,claim:vi.fn(async(row:ReturnType<typeof localProtections>[number])=>row),resolveRemote:vi.fn(async()=>{}),remote:[] as ReturnType<typeof sharedMetadata>[],waitingFor:0,error:"",busy:false,device:"00000000-0000-4000-8000-000000000092",checking:false,checkSync:vi.fn(async()=>{}),resolve:vi.fn(async()=>{}),discardSaved:vi.fn(async()=>{})};}
 async function mount(local={...value,id:-41},existing=false){
  const sync=state(),row=captureProtection("toggl:17:31",local.id,local,existing?value:null);sync.versions=[row];sync.device=row.device;const restored=vi.fn();
  await act(async()=>root.render(<PendingTimerVersions sync={sync} liveIds={new Map()} onRestored={restored} timeZone="UTC"/>));
@@ -98,4 +98,74 @@ it("shows direct desktop actions for ordinary local changes",async()=>{
  respond(()=>Response.json({...value,id:43}));await mount({...value,id:-41,stop:"2026-01-01T11:00:00Z",duration:3600});
  const actions=document.querySelector('[data-desktop-recovery-actions]')!;expect(actions.className).toContain("sm:flex");expect([...actions.querySelectorAll('button')].map(b=>b.textContent)).toEqual(["Use local","Keep saved"]);
  await act(async()=>actions.querySelector<HTMLButtonElement>('button')!.click());expect(api.mock.calls.some(call=>call[0]==="/api/time-entries"&&call[1]?.method==="POST")).toBe(true);
+});
+
+it("renders recovered local copies directly in time history after remount without a floating review button",async()=>{
+ const sync=state(),row=captureProtection("toggl:17:31",-41,{...value,id:-41,stop:"2026-01-01T11:00:00Z",duration:3600},null);sync.versions=[row];sync.device=row.device;
+ const render=()=>root.render(<PendingTimerVersions sync={sync} liveIds={new Map()} onRestored={()=>{}}>{renderRow=><section aria-label="Time history">{sync.versions.map(renderRow)}</section>}</PendingTimerVersions>);
+ await act(async()=>render());
+ const history=document.querySelector('[aria-label="Time history"]')!;
+ expect(history.textContent).toContain(value.description);expect(history.textContent).toContain("Not saved");expect(history.textContent).toContain("Use local");
+ expect(document.querySelector('[data-pending-timer-fallback]')).toBeNull();expect(document.querySelector('[aria-label="Review pending timers (1)"]')).toBeNull();
+ await act(async()=>root.render(null));await act(async()=>render());
+ expect(document.querySelector('[aria-label="Time history"]')?.textContent).toContain(value.description);
+ respond(()=>Response.json({...value,id:43,stop:"2026-01-01T11:00:00Z",duration:3600}));
+ const action=document.querySelector<HTMLButtonElement>('[data-desktop-recovery-actions] button')!;
+ await act(async()=>action.click());expect(sync.discardSaved).toHaveBeenCalledOnce();
+});
+
+async function mountInline() {
+ const sync=state(),row=captureProtection("toggl:17:31",-41,{...value,id:-41,stop:"2026-01-01T11:00:00Z",duration:3600},null);
+ sync.versions=[row];sync.device=row.device;
+ await act(async()=>root.render(<PendingTimerVersions sync={sync} liveIds={new Map()} onRestored={()=>{}}>{renderRow=><section aria-label="Time history">{sync.versions.map(renderRow)}</section>}</PendingTimerVersions>));
+ return {sync,row};
+}
+it("optimistically applies a local timer inline and rolls back failed saves without a modal",async()=>{
+ let finish!:(response:Response)=>void;
+ api.mockImplementation(()=>new Promise<Response>(resolve=>{finish=resolve;}));
+ await mountInline();
+ const action=document.querySelector<HTMLButtonElement>('[data-desktop-recovery-actions] button')!;
+ await act(async()=>action.click());
+ expect(document.querySelector('[role="dialog"]')).toBeNull();
+ expect(document.querySelector('[aria-label="Time history"]')?.textContent).toContain("Saving local changes…");
+ expect(document.querySelector('[data-desktop-recovery-actions]')).toBeNull();
+ await act(async()=>finish(Response.json({error:"Save failed. Try again."},{status:503})));
+ expect(document.querySelector('[role="dialog"]')).toBeNull();
+ expect(document.querySelector('[aria-label="Time history"] [role="alert"]')?.textContent).toContain("Save failed");
+ expect(document.querySelector('[data-desktop-recovery-actions]')).not.toBeNull();
+ expect(localProtections("toggl:17:31").some(row=>row.state==="active"&&row.value?.description===value.description)).toBe(true);
+});
+it("optimistically removes an inline local version and restores it if keeping saved fails",async()=>{
+ const {sync}=await mountInline();let fail!:(error:Error)=>void;
+ sync.resolve.mockImplementation(()=>new Promise<void>((_,reject)=>{fail=reject;}));
+ const action=document.querySelectorAll<HTMLButtonElement>('[data-desktop-recovery-actions] button')[1];
+ await act(async()=>action.click());
+ expect(document.querySelector('[role="dialog"]')).toBeNull();expect(document.querySelector('[aria-label="Time history"]')?.textContent).not.toContain(value.description);
+ await act(async()=>fail(new Error("Could not keep saved. Try again.")));
+ expect(document.querySelector('[role="dialog"]')).toBeNull();expect(document.querySelector('[aria-label="Time history"]')?.textContent).toContain(value.description);
+ expect(document.querySelector('[role="alert"]')?.textContent).toContain("Could not keep saved");
+});
+it("compares a recovered timer inline when its row is tapped",async()=>{
+ api.mockResolvedValue(Response.json(current));await mountInline();
+ await click(`Review local timer: ${value.description}`);
+ expect(document.querySelector('[role="dialog"]')).toBeNull();expect(document.querySelector('[aria-label="Compare local timer"]')).not.toBeNull();
+});
+
+it("shows a desktop comparison for a shared change in the loaded history and settles it inline",async()=>{
+ const sync=state(),foreign={...captureProtection("toggl:17:31",41,{...value,description:"Proposed device activity",stop:"2026-01-01T11:00:00Z",duration:3600},value),device:"00000000-0000-4000-8000-000000000091"};
+ sync.remoteVersions=[foreign];
+ sync.claim.mockImplementation(async row=>{const owned={...row,id:crypto.randomUUID(),device:sync.device,version:1};putProtection("toggl:17:31",owned);return owned;});
+ api.mockImplementation(async(_url,init)=>Response.json(init?{...foreign.value,id:41}:value));
+ const loaded={...value,stop:"",project_name:"No Project",project_color:"#666666",tags:[]};
+ await act(async()=>root.render(<PendingTimerVersions sync={sync} liveIds={new Map()} loadedEntries={[loaded]} onRestored={()=>{}}>{renderRow=><section>{sync.remoteVersions.map(renderRow)}</section>}</PendingTimerVersions>));
+ expect(document.querySelector('[data-inline-timer-comparison]')?.textContent).toContain("Saved version");
+ expect(document.querySelector('[data-inline-timer-comparison]')?.textContent).toContain("Proposed device activity");
+ await act(async()=>document.querySelector<HTMLButtonElement>('[data-desktop-recovery-actions] button')!.click());
+ expect(sync.claim).toHaveBeenCalledWith(foreign);expect(sync.discardSaved).toHaveBeenCalledOnce();expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+it("lets this device keep the saved version of another device's pending change",async()=>{
+ const sync=state(),foreign={...captureProtection("toggl:17:31",41,value,value),device:"00000000-0000-4000-8000-000000000091"};sync.remoteVersions=[foreign];
+ await act(async()=>root.render(<PendingTimerVersions sync={sync} liveIds={new Map()} onRestored={()=>{}}>{renderRow=><section>{sync.remoteVersions.map(renderRow)}</section>}</PendingTimerVersions>));
+ await act(async()=>document.querySelectorAll<HTMLButtonElement>('[data-desktop-recovery-actions] button')[1].click());
+ expect(sync.resolveRemote).toHaveBeenCalledWith(foreign);expect(sync.resolve).not.toHaveBeenCalled();expect(document.querySelector('[role="dialog"]')).toBeNull();
 });

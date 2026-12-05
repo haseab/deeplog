@@ -1,5 +1,9 @@
 "use client";
+import {publishSaveFeedback,clearSaveFeedback,saveResponseError} from "@/lib/save-feedback";
+import {EntrySaveFeedbackRow} from "./entry-save-feedback";
+import { browserTrackingBackend } from "@/lib/tracking-backend";
 import { useDeviceProtections } from "@/hooks/use-device-protections";
+import { timerHistoryRows } from "@/lib/device-sync/history";
 import { PendingTimerVersions } from "./pending-timer-versions";
 import { isEncryptedDescription } from "@/lib/ai-summary";
 import { trackerCacheScope, readTrackerCache, writeTrackerCache } from "@/lib/local-tracker-cache";
@@ -2946,7 +2950,7 @@ export function TimeTrackerTable({
             toastDismissed = true;
             // Clear retry function since user is undoing
             if (entryRetryFunctions.current.get(entryId) === retry) entryRetryFunctions.current.delete(entryId);
-            undoAction();
+            undoAction();clearSaveFeedback(entryId);
           },
         },
         duration: Infinity, // Keep toast until API completes
@@ -3076,6 +3080,7 @@ export function TimeTrackerTable({
       relatedEntryIds: number[] = []
     ) => {
       setSearchNeedsRefresh(true);
+      queueMicrotask(()=>publishSaveFeedback({entryId,phase:"queued",message:"Your edit is kept. Waiting for the Undo window before saving…"}));
       let transaction = pendingEntryMutationsRef.current.get(entryId);
 
       if (!transaction) {
@@ -3245,9 +3250,8 @@ export function TimeTrackerTable({
             const response = await apiCall(realId, sessionToken || "");
 
             if (!response.ok) {
-              const errorText = await response.text();
-              console.error("API Error:", response.status, errorText);
-              throw new Error(`${operationType} failed (${response.status})`);
+              console.error("Entry save rejected", {status:response.status});
+              throw saveResponseError(response);
             }
 
             return response.json();
@@ -3396,22 +3400,7 @@ export function TimeTrackerTable({
               body: JSON.stringify(projectSelection(newProject, projectsRef.current)),
             });
 
-            if (!response.ok) {
-              const errorText = await response.text();
-              console.error("API Error:", response.status, errorText);
-
-              let errorMessage = `Failed to update project (${response.status})`;
-              if (response.status === 401) {
-                errorMessage =
-                  "Authentication failed. Please check your API key";
-              } else if (response.status === 403) {
-                errorMessage = "Permission denied";
-              } else if (response.status === 400) {
-                errorMessage = "Invalid project selection";
-              }
-
-              throw new Error(errorMessage);
-            }
+            if (!response.ok) { throw saveResponseError(response); }
 
             await response.json();
           }
@@ -3481,22 +3470,7 @@ export function TimeTrackerTable({
               body: JSON.stringify({ tag_ids: tagIds }),
             });
 
-            if (!response.ok) {
-              const errorText = await response.text();
-              console.error("API Error:", response.status, errorText);
-
-              let errorMessage = `Failed to update tags (${response.status})`;
-              if (response.status === 401) {
-                errorMessage =
-                  "Authentication failed. Please check your API key";
-              } else if (response.status === 403) {
-                errorMessage = "Permission denied";
-              } else if (response.status === 400) {
-                errorMessage = "Invalid tags";
-              }
-
-              throw new Error(errorMessage);
-            }
+            if (!response.ok) { throw saveResponseError(response); }
           }
         );
 
@@ -3690,9 +3664,8 @@ export function TimeTrackerTable({
               });
 
               if (!response.ok) {
-                const errorText = await response.text();
-                console.error("API Error:", response.status, errorText);
-                throw new Error(`Failed to update entry (${response.status})`);
+                console.error("Entry save rejected", {status:response.status});
+                throw saveResponseError(response);
               }
 
               const result = await response.json();
@@ -3798,9 +3771,8 @@ export function TimeTrackerTable({
               });
 
               if (!response.ok) {
-                const errorText = await response.text();
-                console.error("API Error:", response.status, errorText);
-                throw new Error(`Failed to update entry (${response.status})`);
+                console.error("Entry save rejected", {status:response.status});
+                throw saveResponseError(response);
               }
 
               await response.json();
@@ -4045,7 +4017,7 @@ export function TimeTrackerTable({
             });
 
             if (!response1.ok) {
-              throw new Error(`Failed to update ${updateType === 'time' ? 'time' : 'duration'}`);
+              throw saveResponseError(response1);
             }
 
             // Update previous entry if needed
@@ -4066,7 +4038,7 @@ export function TimeTrackerTable({
               });
 
               if (!response2.ok) {
-                throw new Error("Failed to update previous entry");
+                throw saveResponseError(response2);
               }
             }
 
@@ -4090,7 +4062,7 @@ export function TimeTrackerTable({
               });
 
               if (!response3.ok) {
-                throw new Error("Failed to update next entry");
+                throw saveResponseError(response3);
               }
             }
           }
@@ -4177,22 +4149,7 @@ export function TimeTrackerTable({
               }),
             });
 
-            if (!response.ok) {
-              const errorText = await response.text();
-              console.error("API Error:", response.status, errorText);
-
-              let errorMessage = `Failed to update time (${response.status})`;
-              if (response.status === 401) {
-                errorMessage =
-                  "Authentication failed. Please check your API key";
-              } else if (response.status === 403) {
-                errorMessage = "Permission denied";
-              } else if (response.status === 400) {
-                errorMessage = "Invalid time range";
-              }
-
-              throw new Error(errorMessage);
-            }
+            if (!response.ok) { throw saveResponseError(response); }
           }
         );
 
@@ -4324,22 +4281,7 @@ export function TimeTrackerTable({
               body: JSON.stringify(payload),
             });
 
-            if (!response.ok) {
-              const errorText = await response.text();
-              console.error("API Error:", response.status, errorText);
-
-              let errorMessage = `Failed to update duration (${response.status})`;
-              if (response.status === 401) {
-                errorMessage =
-                  "Authentication failed. Please check your API key";
-              } else if (response.status === 403) {
-                errorMessage = "Permission denied";
-              } else if (response.status === 400) {
-                errorMessage = "Invalid duration";
-              }
-
-              throw new Error(errorMessage);
-            }
+            if (!response.ok) { throw saveResponseError(response); }
           }
         );
 
@@ -4416,9 +4358,8 @@ export function TimeTrackerTable({
             });
 
             if (!response.ok) {
-              const errorText = await response.text();
-              console.error("API Error:", response.status, errorText);
-              throw new Error("Failed to update start time");
+              console.error("Entry save rejected", {status:response.status});
+              throw saveResponseError(response);
             }
           }
         );
@@ -4763,10 +4704,8 @@ export function TimeTrackerTable({
               });
 
               if (!response.ok) {
-                const errorText = await response.text();
                 console.error(`[handleCombineMultiple] ❌ DELETE FAILED:`, {
                   status: response.status,
-                  errorText,
                   entryId: entry.id,
                 });
                 errors.push(`Failed to delete entry ${entry.id}`);
@@ -4809,13 +4748,11 @@ export function TimeTrackerTable({
             );
 
             if (!updateResponse.ok) {
-              const errorText = await updateResponse.text();
               console.error(`[handleCombineMultiple] ❌ UPDATE FAILED:`, {
                 status: updateResponse.status,
-                errorText,
                 entryId: entryToKeep.id,
               });
-              throw new Error("Failed to update entry");
+              throw saveResponseError(updateResponse);
             }
 
             // A later action may already have split or edited this row.
@@ -5019,9 +4956,8 @@ export function TimeTrackerTable({
         })
           .then(async (response) => {
             if (!response.ok) {
-              const errorText = await response.text();
-              console.error("API Error:", response.status, errorText);
-              throw new Error("Failed to split entry");
+              console.error("Entry save rejected", {status:response.status});
+              throw saveResponseError(response);
             }
             return response.json();
           })
@@ -5350,7 +5286,7 @@ export function TimeTrackerTable({
           reverse: isReverseCombineSingle,
         }),
       });
-      if (!response.ok) throw new Error(`Combine failed (${response.status})`);
+      if (!response.ok) throw saveResponseError(response);
       const data = await response.json();
       releaseCombine();
       toast.success(data.message || "Entries combined successfully");
@@ -5578,7 +5514,7 @@ export function TimeTrackerTable({
           const executeStartRequest = async () => {
             const previousId = runningEntry
               ? syncQueueRef.current.getRealId(runningEntry.id) ?? runningEntry.id : undefined;
-            if (previousId !== undefined && previousId <= 0)
+            if (browserTrackingBackend() !== "deeplog" && previousId !== undefined && previousId <= 0)
               throw new Error("Sync the previous timer before starting this one.");
             recordSyncDiagnostic({ event: "timeline.create-request", entryId: tempId });
             const response = await apiFetch("/api/time-entries", {
@@ -5590,7 +5526,7 @@ export function TimeTrackerTable({
               body: JSON.stringify({
                 description: finalDescription,
                 start: latestEntry.start,
-                ...(previousId !== undefined && { previous_entry_id: previousId }),
+                ...(isRunning && browserTrackingBackend() === "deeplog" ? {_deeplog_action:"start"} : previousId !== undefined ? {previous_entry_id:previousId} : {}),
                 ...(latestEntry.stop && { stop: latestEntry.stop }),
                 ...projectSelection(latestEntry.project_name, projectsRef.current),
                 tag_ids: latestEntry.tags
@@ -5605,12 +5541,9 @@ export function TimeTrackerTable({
             });
 
             if (!response.ok) {
-              const errorText = await response.text();
-              console.error("API Error:", response.status, errorText);
+              console.error("Entry save rejected", {status:response.status});
               recordSyncDiagnostic({ event: "timeline.create-failed", entryId: tempId, fields: { status: response.status } });
-              let message="Failed to create entry";
-              try { const result=JSON.parse(errorText);if(typeof result.error==="string")message=result.error; } catch { /* Keep the fallback for a non-JSON gateway response. */ }
-              throw new Error(message);
+              throw saveResponseError(response);
             }
 
             const created = await response.json();
@@ -5678,6 +5611,7 @@ export function TimeTrackerTable({
                     ...entry,
                     id: realId,
                     tempId,
+                    ...(!entry.stop && createdEntry.stop ? {stop:createdEntry.stop,duration:createdEntry.duration} : {}),
                     syncStatus: "syncing" as SyncStatus,
                   } as TimeEntry;
                 }
@@ -5867,6 +5801,26 @@ export function TimeTrackerTable({
     );
     const stop = now.toISOString();
 
+    // An unsaved local timer has no server identity yet. Stop the saved current
+    // timer independently and retain the local segment as a completed draft.
+    if (entry.id < 0 && browserTrackingBackend() === "deeplog") {
+      const original = entry;
+      setTimeEntries(previous => previous.map(row => row.id === original.id ? {...row,stop,duration:durationInSeconds} : row));
+      try {
+        const response = await apiFetch("/api/time-entries/actions", {
+          method:"POST", headers:{"Content-Type":"application/json","x-toggl-session-token":localStorage.getItem("toggl_session_token") || ""},
+          body:JSON.stringify({stop}),
+        });
+        if (!response.ok) throw new Error("Stop could not be saved.");
+        toast("Timer stopped. Earlier local changes remain available for review.");
+        return true;
+      } catch {
+        setTimeEntries(previous => previous.map(row => row.id === original.id && row.stop === stop ? original : row));
+        toast.error("Stop could not be confirmed. Your local timer is retained; try again.");
+        return false;
+      }
+    }
+
     const wasQueued = handleUpdateWithQueue(
       entry.id,
       { stop },
@@ -5879,7 +5833,7 @@ export function TimeTrackerTable({
             "Content-Type": "application/json",
             "x-toggl-session-token": sessionToken,
           },
-          body: JSON.stringify({ stop }),
+          body: JSON.stringify({ stop, ...(browserTrackingBackend() === "deeplog" ? {_deeplog_action:"stop"} : {}) }),
         })
     );
 
@@ -5893,9 +5847,9 @@ export function TimeTrackerTable({
         const response = await apiFetch(`/api/time-entries/${original.id}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json", "x-toggl-session-token": localStorage.getItem("toggl_session_token") || "" },
-          body: JSON.stringify({ stop }),
+          body: JSON.stringify({ stop, ...(browserTrackingBackend() === "deeplog" ? {_deeplog_action:"stop"} : {}) }),
         });
-        if (!response.ok) throw new Error("Failed to stop timer. Retry from the entry status.");
+        if (!response.ok) throw saveResponseError(response);
       });
     return true;
   }, [handleUpdateWithQueue, getCurrentEntries, setTimeEntries, beginClientMutation, queueEntryMutation]);
@@ -8901,14 +8855,18 @@ export function TimeTrackerTable({
     handleDateChange({from: day, to: day});
   };
 
-  // Pending timers and description drafts share the bottom-right recovery dock.
-  // Keep the toolbar status focused on entry writes and server refreshes.
+  // Recovered local copies remain visible in history and count as unsaved after reload.
   const statuses = [...entrySyncStatus.values()];
   const failedEntry = [...entrySyncStatus].find(([, status]) => status === "error")?.[0];
-  const syncActivity: SyncActivity = failedEntry !== undefined ? "failed"
+  const recoveredTimers = [...deviceProtections.versions,...deviceProtections.remoteVersions].some(row => !["pending","syncing"].includes(entrySyncStatus.get(row.entryId) ?? ""));
+  const syncActivity: SyncActivity = failedEntry !== undefined || recoveredTimers ? "failed"
     : statuses.includes("syncing") ? "saving"
     : statuses.includes("pending") ? "pending" : null;
-  const syncActivityAction = failedEntry !== undefined ? () => retryEntry(failedEntry) : null;
+  const syncActivityAction = recoveredTimers ? () => {
+    const row = tableRef.current?.querySelector<HTMLElement>("[data-local-timer-history]");
+    row?.scrollIntoView({block:"center",behavior:"smooth"});
+    row?.querySelector<HTMLButtonElement>("button")?.focus({preventScroll:true});
+  } : failedEntry !== undefined ? () => retryEntry(failedEntry) : null;
 
   React.useEffect(() => {
     if (!searchOpen || !mobileTimer.isMobile) return;
@@ -8943,7 +8901,6 @@ export function TimeTrackerTable({
         onTouchMove={() => { if (contextId) setContextScrollEnabled(true); }}
         onKeyDown={event => { if (contextId && ["PageUp", "PageDown", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) setContextScrollEnabled(true); }}
       >
-        {!specialMode && <PendingTimerVersions sync={deviceProtections} liveIds={entrySyncStatus} projects={projects} timeZone={timeZone} onRestored={(id) => { releaseDeviceProtection(id); void fetchData(false); }} />}
         {mobileTimer.isMobile && <MobileTimeTracker current={mobileCurrent} checking={mobileTimer.checking} onRetryCurrent={mobileTimer.retry} searchOpen={searchOpen} entries={decryptedEntries} projects={projects} tags={availableTags} account={bulkAccount} persistDraft={!encryption.isE2EEEnabled} locked={encryption.isE2EEEnabled && !encryption.isUnlocked} unavailable={mobileTimer.unavailable} onToday={mobileToday} onEditCurrent={() => {
             const row = tableRef.current?.querySelector<HTMLButtonElement>(`tr[data-entry-id="${mobileCurrent?.id}"] [aria-label="Edit entry"]`);
             if (row) row.click();
@@ -9110,7 +9067,7 @@ export function TimeTrackerTable({
           <Button variant="ghost" className="h-8 rounded-lg text-xs font-normal text-muted-foreground" disabled={loading || contextBusy} onClick={() => { newerScroll.clearError(); void loadSpecialData(false, "newer").catch(() => {}); }}>Load newer entries</Button>
         </div>}
         {searchMode && appliedSearch && !loading && !timeEntries.length && <p className="py-6 text-center text-sm text-muted-foreground">{!appliedSearch ? "Choose your filters and search past entries." : hasMore ? "No matches in the entries checked so far. Load more to continue searching." : "No entries match these filters."}</p>}
-        {loading && !timeEntries.length ? (
+        {loading && !timeEntries.length && !deviceProtections.versions.length && !deviceProtections.remoteVersions.length ? (
           <div className="flex items-center justify-center py-20">
             <div className="flex flex-col items-center space-y-4">
               <div className="w-8 h-8 border-4 border-primary/30 border-t-primary rounded-full animate-spin" />
@@ -9129,7 +9086,8 @@ export function TimeTrackerTable({
               isTransitioning && "opacity-30"
             )}
           >
-            <Table className="md:table-auto table-fixed w-full">
+            <PendingTimerVersions sync={deviceProtections} liveIds={entrySyncStatus} loadedEntries={decryptedEntries} projects={projects} tags={availableTags} timeZone={timeZone} onRestored={(id) => { releaseDeviceProtection(id); void fetchData(false); }}>
+            {renderLocal => <Table className="md:table-auto table-fixed w-full">
               <TableHeader>
                 <MemoizedTableHeaderRow
                   isFullscreen={isFullscreen}
@@ -9140,7 +9098,12 @@ export function TimeTrackerTable({
                 />
               </TableHeader>
               <TableBody>
-                {decryptedEntries.map((entry, rowIndex) => {
+                {timerHistoryRows(decryptedEntries, [...deviceProtections.versions,...deviceProtections.remoteVersions], entrySyncStatus, deviceProtections.device).map(historyRow => {
+                  if (historyRow.kind === "local") {
+                    const localRow=renderLocal(historyRow.version);
+                    return localRow ? <TableRow key={`local:${historyRow.version.id}`} data-local-timer-history={historyRow.version.id}><TableCell colSpan={8} className="p-0">{localRow}</TableCell></TableRow> : null;
+                  }
+                  const {entry,index:rowIndex} = historyRow;
                   // Calculate adjacent entries for snap functionality
                   // Entries are sorted newest-first (descending chronologically)
                   // rowIndex - 1 = newer entry (happened after current) = next chronologically
@@ -9153,7 +9116,7 @@ export function TimeTrackerTable({
                     !searchMode && rowIndex > 0 ? decryptedEntries[rowIndex - 1] : null;
 
                   return (
-                    <MemoizedTableRow
+                    <React.Fragment key={entry.tempId ?? entry.id}><MemoizedTableRow
                       key={entry.tempId ?? entry.id}
                       entry={entry}
                       timeZone={timeZone}
@@ -9217,6 +9180,10 @@ export function TimeTrackerTable({
                       onRetrySync={retryEntry}
                       isFullscreen={isFullscreen}
                     />
+                    <EntrySaveFeedbackRow entryId={entry.id} onRetry={()=>retryEntry(entry.id)} onRefresh={()=>void fetchData(false)} onReconnect={handleReauthenticate} onReview={async()=>{
+                      await deviceProtections.checkSync();
+                      requestAnimationFrame(()=>tableRef.current?.querySelector<HTMLElement>(`[data-pending-entry-id="${entry.id}"]`)?.scrollIntoView({block:"center",behavior:"smooth"}));
+                    }}/></React.Fragment>
                   );
                 })}
                 {hasMore && (
@@ -9245,7 +9212,8 @@ export function TimeTrackerTable({
                   </TableRow>
                 )}
               </TableBody>
-            </Table>
+            </Table>}
+            </PendingTimerVersions>
           </div>
         )}
 

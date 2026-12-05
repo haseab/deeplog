@@ -182,3 +182,19 @@ it.each([Response.json({error:"Conflict"},{status:409}),new Response(null,{statu
  cloud();const operation=reserveProtectedWrite("/api/time-entries",{method:"POST",body:JSON.stringify({start:value.start})});await operation.prepare();await operation.complete(response);
  await operation.complete(Response.json({code:"DEEPLOG_CREATE_NOT_APPLIED"},{status:409}));expect(localProtections(namespace)[0]).toMatchObject({dispatched:true,creationUncertain:true});
 });
+
+it("uses the explicitly chosen pending version when this device also has another draft of the same entry",async()=>{
+ cloud();const older=captureProtection(namespace,41,{...value,description:"Other local proposal"},value);
+ const chosen={...older,id:crypto.randomUUID(),base:{...value,start:"2026-01-01T08:00:00Z"}};putProtection(namespace,chosen);
+ const request=await reserveProtectedWrite("/api/time-entries/41",{method:"PATCH",headers:{"x-deeplog-protection-id":chosen.id},body:JSON.stringify({start:"2026-01-01T09:00:00Z"})}).prepare();
+ expect(new Headers(request.headers).get("x-deeplog-protection-id")).toBe(chosen.id);
+ expect(JSON.parse(String(request.body))._deeplog_expected.start).toBe(chosen.base.start);
+});
+it("keeps native tap actions independent of historical baseline comparisons",async()=>{
+ setProtectionAccount("");localStorage.setItem("toggl_session_token","deeplog-storage");setProtectionAccount(account);
+ selectBaselineAccount("deeplog:"+account);observeEntries([value]);cloud();
+ for(const [url,body] of [["/api/time-entries",{start:"2026-01-01T11:00:00Z",_deeplog_action:"start"}],["/api/time-entries/41",{stop:"2026-01-01T12:00:00Z",_deeplog_action:"stop"}]] as const) {
+  const request=await reserveProtectedWrite(url,{method:url.endsWith("41")?"PATCH":"POST",body:JSON.stringify(body)}).prepare();
+  const sent=JSON.parse(String(request.body));expect(sent).not.toHaveProperty("_deeplog_current");expect(sent).not.toHaveProperty("_deeplog_expected");expect(sent._deeplog_action).toBe(body._deeplog_action);
+ }
+});

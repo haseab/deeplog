@@ -4,10 +4,11 @@ import type { TimeEntry } from "@/types";
 import { browserTrackingBackend } from "@/lib/tracking-backend";
 import { baseline, captureProtection, localProtections, resolveLocal, syncDevice, syncWriter, selectBaselineAccount, PROTECTIONS_DIRTY } from "@/lib/device-sync/local";
 import { entryVersion, type ProtectedVersion, type SharedProtection } from "@/lib/device-sync/model";
-import { synchronizeProtections, PROTECTIONS_CHANGED, setProtectionAccount, sharedProtections, protectionLedger } from "@/lib/device-sync/transport";
+import { synchronizeProtections, sharedPendingVersions, claimPendingVersion, discardPendingVersion, PROTECTIONS_CHANGED, setProtectionAccount, sharedProtections, protectionLedger } from "@/lib/device-sync/transport";
 
 export function useDeviceProtections(account: string, entries: TimeEntry[], statuses: Map<number,string>, encode: (entry: TimeEntry) => string, release?: (id:number) => void) {
   const [versions,setVersions]=React.useState<ProtectedVersion[]>([]);
+  const [remoteVersions,setRemoteVersions]=React.useState<ProtectedVersion[]>([]);
   const [remote,setRemote]=React.useState<SharedProtection[]>([]);
   const [waitingFor,setWaitingFor]=React.useState(0);
   const [error,setError]=React.useState("");
@@ -17,11 +18,12 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
   const seen=React.useRef(new Map<number,string>());
   const live=React.useRef({account,encode,release});live.current={account,encode,release};
   const namespace=account?`${browserTrackingBackend()}:${account}`:"";
-  React.useLayoutEffect(()=>{setProtectionAccount(account);selectBaselineAccount(namespace);seen.current.clear();},[account,namespace]);
+  React.useLayoutEffect(()=>{setProtectionAccount(account);selectBaselineAccount(namespace);seen.current.clear();setRemoteVersions([]);setRemote([]);},[account,namespace]);
   const refresh=React.useCallback(()=>{
-    if(!namespace){setVersions([]);setRemote([]);setWaitingFor(0);return;}
+    if(!namespace){setVersions([]);setRemote([]);setRemoteVersions([]);setWaitingFor(0);return;}
     try {
       setVersions(localProtections(namespace).filter(row=>row.state==="active"));
+      setRemoteVersions(sharedPendingVersions().filter(row=>row.device!==syncDevice()||!localProtections(namespace).some(local=>local.id===row.id&&local.state==="active")));
       setRemote(sharedProtections().filter(row=>row.device!==syncDevice()));
       const ledger=protectionLedger();
       setWaitingFor(ledger?.versions.some(row=>row.state==="resolved")?ledger.devices.filter(d=>d.id!==syncDevice()&&!d.acknowledged).length:0);
@@ -61,12 +63,13 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
       finally{inflight=false;if(queued&&!disposed){queued=false;queueMicrotask(()=>void run());}}
     };
     const changed=()=>refresh();
+    const settled=(event:Event)=>{const id=(event as CustomEvent<{entryId:number}>).detail.entryId;seen.current.delete(id);live.current.release?.(id);refresh();};
     const visible=()=>{if(document.visibilityState==="visible")void run();};
     const timer=setInterval(()=>void run(),10000);
-    window.addEventListener(PROTECTIONS_CHANGED,changed);window.addEventListener(PROTECTIONS_DIRTY,visible);
+    window.addEventListener("deeplog-protection-settled",settled);window.addEventListener(PROTECTIONS_CHANGED,changed);window.addEventListener(PROTECTIONS_DIRTY,visible);
     window.addEventListener("online",visible);window.addEventListener("focus",visible);window.addEventListener("storage",changed);
     document.addEventListener("visibilitychange",visible);refresh();void run();
-    return()=>{disposed=true;clearInterval(timer);window.removeEventListener(PROTECTIONS_CHANGED,changed);window.removeEventListener(PROTECTIONS_DIRTY,visible);window.removeEventListener("online",visible);window.removeEventListener("focus",visible);window.removeEventListener("storage",changed);document.removeEventListener("visibilitychange",visible);};
+    return()=>{disposed=true;clearInterval(timer);window.removeEventListener("deeplog-protection-settled",settled);window.removeEventListener(PROTECTIONS_CHANGED,changed);window.removeEventListener(PROTECTIONS_DIRTY,visible);window.removeEventListener("online",visible);window.removeEventListener("focus",visible);window.removeEventListener("storage",changed);document.removeEventListener("visibilitychange",visible);};
   },[account,refresh]);
   const resolve=async(row:ProtectedVersion)=>{
     setBusy(true);
@@ -93,5 +96,5 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
     catch(e){setError(e instanceof Error?e.message:"Could not check device sync.");}
     finally{checkingRef.current=false;setChecking(false);}
   };
-  return {account,versions,remote,waitingFor,error,busy,resolve,discardSaved,checkSync,checking,device:account?syncDevice():""};
+  return {account,versions,remote,remoteVersions,claim:claimPendingVersion,resolveRemote:discardPendingVersion,waitingFor,error,busy,resolve,discardSaved,checkSync,checking,device:account?syncDevice():""};
 }

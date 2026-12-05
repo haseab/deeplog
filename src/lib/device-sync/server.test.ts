@@ -1,11 +1,14 @@
 import {beforeEach,afterEach,expect,it,vi} from "vitest";
 import {NextRequest} from "next/server";
-const mock=vi.hoisted(()=>({rpc:vi.fn(),upstream:vi.fn(),native:vi.fn(async()=>null)}));
+const mock=vi.hoisted(()=>({rpc:vi.fn(),upstream:vi.fn(),native:vi.fn<() => Promise<unknown>>(async()=>null)}));
 vi.mock("@supabase/supabase-js",()=>({createClient:()=>({rpc:mock.rpc})}));
 vi.mock("@/lib/tracking/runtime",async original=>({...await original<typeof import("@/lib/tracking/runtime")>(),trackingRoute:(handler:unknown)=>handler,trackingStore:mock.native}));
 vi.mock("@/lib/toggl-fetch",()=>({togglFetch:mock.upstream}));
 vi.mock("@/app/api/time-entries/session-utils",()=>({setupSessionApi:async(request:NextRequest)=>{if(!request.headers.get("x-toggl-session-token"))throw Error("Session required");return {userId:17,workspaceId:31,sessionToken:request.headers.get("x-toggl-session-token"),organizationId:51,profileTimeZone:"UTC"};},createErrorResponse:(error:string,status=500)=>Response.json({error},{status})}));
+import {POST as pending,GET as pendingList} from "@/app/api/tracking/pending-versions/route";
 import {POST as publish,GET as list} from "@/app/api/tracking/protections/route";
+import {POST as stopCurrent} from "@/app/api/time-entries/actions/route";
+import {POST as startTimer} from "@/app/api/time-entries/analytics-route";
 import {PATCH} from "@/app/api/time-entries/[id]/route";
 import {protectEntryWrite} from "./guard";
 import {entryVersion,sharedMetadata} from "./model";
@@ -14,7 +17,7 @@ const id="00000000-0000-4000-8000-000000000093";
 const value=entryVersion({id:41,description:"Example activity",start:"2026-01-01T10:00:00Z",stop:null,duration:-1});
 const row=sharedMetadata({id,device:phone,entryId:41,version:1,state:"active",value,base:value,updatedAt:1});
 const request=(path:string,device:string,token="invented-session-a",body?:unknown,headers:Record<string,string>={})=>new NextRequest("https://example.com/api/"+path,{method:body?"POST":"GET",headers:{"Content-Type":"application/json","x-deeplog-device-id":device,"x-toggl-session-token":token,...headers},...(body?{body:JSON.stringify(body)}:{})});
-beforeEach(()=>{vi.stubEnv("SUPABASE_URL","https://storage.example.com");vi.stubEnv("SUPABASE_SECRET_KEY","invented-test-key");mock.rpc.mockResolvedValue({data:{ledger:id,sequence:0,devices:[],versions:[row]},error:null});mock.upstream.mockReset();});
+beforeEach(()=>{mock.native.mockResolvedValue(null);vi.stubEnv("SUPABASE_URL","https://storage.example.com");vi.stubEnv("SUPABASE_SECRET_KEY","invented-test-key");mock.rpc.mockResolvedValue({data:{ledger:id,sequence:0,devices:[],versions:[row]},error:null});mock.upstream.mockReset();});
 afterEach(()=>{vi.unstubAllEnvs();vi.clearAllMocks();});
 it("groups different session credentials by the same verified user and workspace",async()=>{
   expect((await list(request("tracking/protections",phone))).status).toBe(200);
@@ -74,4 +77,60 @@ it("does not let a foreign completed draft block an unrelated new running timer"
   mock.rpc.mockResolvedValue({data:{ledger:id,sequence:0,devices:[],versions:[{...row,entryId:null,scope:"entry"}]},error:null});
   const session={sessionToken:"invented-session-a",userId:17,workspaceId:31,organizationId:51,profileTimeZone:"UTC"};
   await expect(protectEntryWrite(request("time-entries",laptop),session,null,true)).resolves.toEqual({_deeplog_device:laptop});
+});
+
+it("shares pending contents only through the authenticated account-private endpoint",async()=>{
+ const snapshot={id,device:phone,entryId:41,version:1,state:"active",value,base:value,updatedAt:1};
+ mock.rpc.mockImplementation(async(name,args)=>({data:name==="tracking_pending_versions"?{versions:args.p_rows,claimed:null}:{ledger:id,sequence:0,devices:[],versions:[row]},error:null}));
+ const response=await pending(request("tracking/pending-versions",phone,"invented-session-a",{operation:"publish",rows:[snapshot],account:"untrusted-account"}));
+ expect(response.status).toBe(200);expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+ expect(mock.rpc).toHaveBeenCalledWith("tracking_pending_versions",expect.objectContaining({p_account:"toggl:17:31",p_device:phone,p_rows:[snapshot]}));
+});
+it("rejects extra snapshot fields and device impersonation before storing contents",async()=>{
+ const snapshot={id,device:phone,entryId:41,version:1,state:"active",value,base:value,updatedAt:1,sessionToken:"invented-secret"};
+ await expect(pending(request("tracking/pending-versions",phone,"invented-session-a",{operation:"publish",rows:[snapshot]}))).rejects.toThrow("Invalid pending versions");
+ await expect(pending(request("tracking/pending-versions",laptop,"invented-session-a",{operation:"publish",rows:[{...snapshot,sessionToken:undefined}]}))).rejects.toThrow("Invalid pending versions");
+ expect(mock.rpc).not.toHaveBeenCalled();
+});
+it("requires a verified session before reading shared pending contents",async()=>{
+ expect((await pendingList(request("tracking/pending-versions",phone,""))).status).toBe(401);expect(mock.rpc).not.toHaveBeenCalled();
+});
+it("saves a native start independently of a foreign pending timer and stale baseline",async()=>{
+ const rpc=vi.fn().mockResolvedValue({createdEntry:{...value,id:42},stoppedEntry:value});
+ mock.native.mockResolvedValue({rpc,config:{ownerId:"00000000-0000-4000-8000-000000000096"}});
+ const response=await startTimer(request("time-entries",laptop,"invented-session-a",{
+  start:"2026-01-01T11:00:00Z",description:"New activity",_deeplog_action:"start",
+  _deeplog_current:{id:99,start:"2026-01-01T01:00:00Z"},project_id:null,
+ },{"x-deeplog-request-id":"00000000-0000-4000-8000-000000000095"}));
+ expect(response.status).toBe(201);expect(mock.upstream).not.toHaveBeenCalled();
+ expect(rpc).toHaveBeenCalledWith("tracking_timer_action",expect.objectContaining({p_action:"start",p_at:"2026-01-01T11:00:00Z",p_body:{description:"New activity",project_id:null,tag_ids:[],_deeplog_device:laptop}}));
+});
+it("uses an independent stop action without applying the browser's stale fields",async()=>{
+ const rpc=vi.fn().mockResolvedValue({stoppedEntry:{...value,id:42,stop:"2026-01-01T11:00:00Z"}});
+ mock.native.mockResolvedValue({rpc,config:{ownerId:"00000000-0000-4000-8000-000000000096"}});
+ const response=await PATCH(request("time-entries/41",laptop,"invented-session-a",{stop:"2026-01-01T11:00:00Z",_deeplog_action:"stop"},{"x-deeplog-request-id":"00000000-0000-4000-8000-000000000095"}),{params:Promise.resolve({id:"41"})});
+ expect(response.status).toBe(200);expect((await response.json()).id).toBe(42);
+ expect(rpc).toHaveBeenCalledWith("tracking_timer_action",expect.objectContaining({p_action:"stop",p_at:"2026-01-01T11:00:00Z",p_body:{_deeplog_device:laptop}}));
+ expect(mock.upstream).not.toHaveBeenCalled();
+});
+it("does not allow an action marker to smuggle historical edits into a stop",async()=>{
+ const rpc=vi.fn();mock.native.mockResolvedValue({rpc,config:{ownerId:"00000000-0000-4000-8000-000000000096"}});
+ const response=await PATCH(request("time-entries/41",laptop,"invented-session-a",{stop:"2026-01-01T11:00:00Z",start:value.start,_deeplog_action:"stop"}),{params:Promise.resolve({id:"41"})});
+ expect(response.status).toBe(400);expect(rpc).not.toHaveBeenCalled();
+});
+
+it("keeps a failed native action response uncertain until its receipt is checked",async()=>{
+ const {TrackingError}=await import("@/lib/tracking/runtime");
+ const rpc=vi.fn().mockRejectedValue(new TrackingError("Storage unavailable",503));
+ mock.native.mockResolvedValue({rpc,config:{ownerId:"00000000-0000-4000-8000-000000000096"}});
+ const response=await startTimer(request("time-entries",laptop,"invented-session-a",{start:"2026-01-01T11:00:00Z",_deeplog_action:"start",project_id:null},{"x-deeplog-request-id":"00000000-0000-4000-8000-000000000095"}));
+ expect(response.status).toBe(503);expect((await response.json()).code).not.toBe("DEEPLOG_CREATE_NOT_APPLIED");
+});
+
+it("can stop the saved timer when the browser only has an unsaved local timer",async()=>{
+ const rpc=vi.fn().mockResolvedValue({createdEntry:null,stoppedEntry:{...value,stop:"2026-01-01T11:00:00Z"}});
+ mock.native.mockResolvedValue({rpc,config:{ownerId:"00000000-0000-4000-8000-000000000096"}});
+ const response=await stopCurrent(request("time-entries/actions",laptop,"invented-session-a",{stop:"2026-01-01T11:00:00Z"},{"x-deeplog-request-id":"00000000-0000-4000-8000-000000000095"}));
+ expect(response.status).toBe(200);expect(rpc).toHaveBeenCalledWith("tracking_timer_action",expect.objectContaining({p_action:"stop"}));
+ expect(mock.upstream).not.toHaveBeenCalled();
 });

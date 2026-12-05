@@ -5,18 +5,19 @@ import { protectionStore } from "./server";
 import { uuidPattern } from "./model";
 const unknownDevice = "00000000-0000-4000-8000-000000000000";
 /** Legacy clients are also checked. Missing device headers do not bypass protection. */
-export async function protectEntryWrite(request: NextRequest, session: SessionApiSetup, entryId: number | null, runningCreate = false) {
+export async function protectEntryWrite(request: NextRequest, session: SessionApiSetup, entryId: number | null, runningCreate = false, timerAction = false) {
   const device = request.headers.get("x-deeplog-device-id") ?? unknownDevice;
   if (!uuidPattern.test(device)) throw new TrackingError("Invalid timer device.",400);
   const id = request.headers.get("x-deeplog-protection-id");
   if (id && !uuidPattern.test(id)) throw new TrackingError("Invalid pending timer identity.",400);
   const versions = await (await protectionStore(session)).call("inspect",device);
   const selected = versions.versions.find(d=>d.id===id);
-  if (id && (!selected || selected.state!=="active" || selected.device!==device)) throw new TrackingError("This timer protection was released. Recheck the saved timer before retrying.",409);
+  if (id && (!selected || selected.state!=="active" || selected.device!==device)) throw new TrackingError("This timer protection was released. Recheck the saved timer before retrying.",409,"DEEPLOG_PROTECTION_RELEASED");
   // New timers all have a null entry reference. They are independent entries,
-  // not a shared identity. Only running-timer transitions share timer scope.
-  if (versions.versions.some(d=>d.state==="active" && d.id !== id && d.device !== device && ((entryId!==null && d.entryId===entryId) || (runningCreate && d.scope==="timer")))) {
-    throw new TrackingError("This timer has a pending version on another device. Review Pending timers before changing it.",409);
+  // not a shared identity. Ordinary historical activations share timer scope.
+  // Native tap actions preserve drafts and record their own boundary atomically.
+  if (!timerAction && versions.versions.some(d=>d.state==="active" && d.id !== id && d.device !== device && ((entryId!==null && d.entryId===entryId) || (runningCreate && d.scope==="timer")))) {
+    throw new TrackingError("This timer has a pending version on another device. Review Pending timers before changing it.",409,"DEEPLOG_PENDING_VERSION");
   }
   return {
     _deeplog_device:device,

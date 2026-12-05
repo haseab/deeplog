@@ -1,4 +1,4 @@
-/** Full pending versions are local-only. Shared records never contain timer contents. */
+/** Full pending versions have a local journal and a separate account-private sync copy. */
 export type EntryVersion = {
   id: number; description: string; start: string; stop: string | null;
   duration: number; project_id: number | null; tag_ids: number[];
@@ -7,7 +7,7 @@ export type ProtectedVersion = {
   id: string; device: string; writer?: string; createRequestId?: string; dispatched?: boolean; creationUncertain?: boolean; entryId: number; version: number;
   state: "active" | "resolved"; value: EntryVersion | null;
   base: EntryVersion | null; runningBase?: EntryVersion | null; updatedAt: number;
-  sharedAcknowledged?: boolean; protectionInvalid?: boolean; protectionScope?: "entry" | "timer";
+  sharedAcknowledged?: boolean; sharedContent?: string; protectionInvalid?: boolean; protectionScope?: "entry" | "timer";
 };
 export function entryVersion(entry: Partial<EntryVersion> & { id: number }): EntryVersion {
   return { id: entry.id, description: entry.description ?? "", start: entry.start ?? "",
@@ -34,6 +34,7 @@ export function validProtection(value: unknown): value is ProtectedVersion {
     (d.dispatched === undefined || typeof d.dispatched === "boolean") &&
     (d.creationUncertain === undefined || typeof d.creationUncertain === "boolean") &&
     (d.sharedAcknowledged === undefined || typeof d.sharedAcknowledged === "boolean") &&
+    (d.sharedContent === undefined || (typeof d.sharedContent === "string" && d.sharedContent.length<=4_000_000)) &&
     (d.protectionInvalid === undefined || typeof d.protectionInvalid === "boolean") &&
     ["active", "resolved"].includes(d.state) && Number.isSafeInteger(d.updatedAt) &&
     (d.value === null || validVersion(d.value)) && (d.base === null || validVersion(d.base)) && (d.runningBase === undefined || d.runningBase === null || validVersion(d.runningBase));

@@ -39,13 +39,16 @@ try:
     # Only the storage/mutation prerequisites belong to this contract. Later
     # suggestion/retired-relay migrations have unrelated scheduler dependencies.
     migrations=[p for p in (root / "supabase/migrations").glob("*_tracking_*.sql")
-                if p.name[:12] <= "202611300001" or p.name.endswith(("_tracking_protections.sql", "_tracking_reconcile_timer.sql", "_tracking_creation_receipt.sql"))]
+                if p.name[:12] <= "202611300001" or p.name.endswith(("_tracking_protections.sql", "_tracking_reconcile_timer.sql", "_tracking_creation_receipt.sql", "_tracking_pending_versions.sql", "_tracking_timer_actions.sql"))]
     for migration in sorted(migrations):
         sql("BEGIN;\n" + migration.read_text() + "\nCOMMIT;")
         print(migration.name + ": applied", flush=True)
-    for name in ["tracking.sql", "tracking-protections.sql", "tracking-reconcile-timer.sql", "tracking-creation-receipt.sql"]:
+    for name in ["tracking.sql", "tracking-protections.sql", "tracking-reconcile-timer.sql", "tracking-creation-receipt.sql", "tracking-pending-versions.sql", "tracking-timer-actions.sql"]:
         sql((root / "supabase/tests" / name).read_text())
         print(name + ": passed", flush=True)
+    sql((root / "supabase/migrations/202612050005_tracking_retire_toggl_mirror.sql").read_text())
+    sql((root / "supabase/tests/tracking-retire-toggl-mirror.sql").read_text())
+    print("tracking-retire-toggl-mirror.sql: passed", flush=True)
 finally:
     # Only the random database created by this invocation is removed.
     sql('DROP DATABASE "' + database + '"', "postgres")

@@ -1,0 +1,25 @@
+import {expect,it} from "vitest";
+import {timerHistoryRows} from "./history";
+import type {TimeEntry} from "@/types";
+import type {ProtectedVersion} from "./model";
+const entry=(id:number,start:string):TimeEntry=>({id,start,stop:"2026-01-01T13:00:00Z",duration:3600,description:"Saved activity",project_id:null,project_name:"No Project",project_color:"#666666",tags:[],tag_ids:[]});
+const draft=(id:number,start:string):ProtectedVersion=>({id:`draft-${id}`,device:"example-device",entryId:id,version:1,state:"active",value:{...entry(id,start),stop:null},base:null,updatedAt:1});
+it("restores locally persisted timers in chronological history after live progress resets",()=>{
+ const versions=JSON.parse(JSON.stringify([draft(-1,"2026-01-01T12:00:00Z"),draft(-2,"2026-01-01T10:00:00Z")]));
+ const rows=timerHistoryRows([entry(41,"2026-01-01T11:00:00Z")],versions,new Map());
+ expect(rows.map(row=>row.kind==="local"?row.version.entryId:row.entry.id)).toEqual([-1,41,-2]);
+ expect(versions).toHaveLength(2);
+});
+it("keeps saved rows addressable and shows local versions separately without changing editor indices",()=>{
+ const rows=timerHistoryRows([entry(41,"2026-01-01T11:00:00Z"),entry(42,"2026-01-01T09:00:00Z")],[draft(41,"2026-01-01T12:00:00Z")],new Map());
+ expect(rows).toHaveLength(3);expect(rows[0].kind).toBe("local");expect(rows[1]).toMatchObject({kind:"saved",index:0});expect(rows[2]).toMatchObject({kind:"saved",index:1});
+});
+it("does not replace actively saving rows or mutate the live timer data",()=>{
+ const entries=[entry(41,"2026-01-01T11:00:00Z")],versions=[draft(41,"2026-01-01T12:00:00Z")];
+ expect(timerHistoryRows(entries,versions,new Map([[41,"syncing"]]))[0]).toMatchObject({kind:"saved"});
+ expect(entries[0].description).toBe("Saved activity");expect(versions[0].value?.stop).toBeNull();
+});
+it("preserves pending deletions and separate local versions of one entry",()=>{
+ const first=draft(41,"2026-01-01T12:00:00Z"),second={...first,id:"other-draft",base:first.value,value:null};
+ expect(timerHistoryRows([entry(41,"2026-01-01T11:00:00Z")],[first,second],new Map()).map(row=>row.kind)).toEqual(["local","local","saved"]);
+});

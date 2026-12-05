@@ -36,37 +36,15 @@ save changed entries and new source revisions, then verify the entire database
 against the refreshed manifest. Historical import tools refuse to run after
 storage is activated.
 
-## Native writes and Toggl sync
+## Native writes
 
-Native writes require the configured owner session on the website or the existing
-caller-restricted owner RPC in BB. Public tables permit owner reads; authenticated
-clients cannot write tables or invoke service-only mutation/sync functions.
-Credentials and raw snapshots are inaccessible to anonymous and authenticated
-clients. The existing Toggl session is verified against the imported source
-account and stored in Supabase Vault by the owner integration.
+DeepLog is the authoritative store. Native edits commit the entry, revision and
+idempotency receipt together. Repeated identical requests return the same result;
+creation receipts and reconciliation keep working without an external provider.
 
-A native edit commits the entry, revision and outbox item together. A request key
-makes a repeated identical mutation idempotent. Local UUIDs and numeric compatibility
-IDs remain stable when a Toggl ID is assigned. Imported rows never enter the outbox.
-
-The supervised worker syncs in order, with one leased item per owner. It checks
-provider state before overwriting an existing entry. Changes made directly in Toggl
-can block an overwrite for review. During this transition, make edits through
-DeepLog; this worker does not continuously import external Toggl changes.
-
-A write is dispatched once. A failed/lost acknowledgement, provider rejection,
-source conflict or returned field difference blocks that queue item for review.
-An expired dispatched lease is never replayed automatically. Pre-dispatch reads
-may retry. The shared Toggl session transport retains its existing burst, rate,
-quota and backoff policy. DeepLog keeps the full committed edit when sync fails.
-
-The header shows sync state. BB's Processes card is a read-only monitor of database
-counts and the cloud worker heartbeat. Monitoring cannot start or retry cloud work.
-The existing production supervisor runs the tracking worker alongside the recording
-worker; either worker restarts independently. `TRACKING_WORKER_ENABLED=false`
-disables the tracking process without changing the database flags.
-
-Activate storage and sync only after a successful refreshed verification, a bound
-Vault session, and a deployed worker. Rollback consists of disabling the account
-flags after preserving any native edits and queued changes. Switching reads back
-to Toggl does not copy unsynced DeepLog edits there.
+Toggl mirroring is retired. The retirement migration disables account sync flags,
+prevents reactivation, and fences both job claiming and dispatch in old workers.
+New mutation receipts are immediately complete and never become mirror work.
+Historical queue records remain private audit records, not unsaved timers.
+The service no longer launches the mirror worker and the native UI no longer
+polls or displays its queue. Direct Toggl mode for public users remains separate.

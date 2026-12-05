@@ -1,3 +1,4 @@
+import { applyTimerAction } from "@/lib/device-sync/timer-action";
 import { protectEntryWrite } from "@/lib/device-sync/guard";
 import { trackingStore, TrackingError } from "@/lib/tracking/runtime";
 import { trackingRoute } from "@/lib/tracking/runtime";
@@ -460,7 +461,8 @@ async function handlePOST(request: NextRequest) {
     const body = await request.json();
     const { description, start, stop, project_name, tag_ids, previous_entry_id } = body;
     const hasStop = stop !== undefined && stop !== null;
-    const protection = await protectEntryWrite(request,session,null,!hasStop || previous_entry_id !== undefined);
+    const nativeAction = body._deeplog_action === "start" && !!(await trackingStore());
+    const protection = await protectEntryWrite(request,session,null,!hasStop || previous_entry_id !== undefined,nativeAction);
     if (typeof start !== "string" || !Number.isFinite(Date.parse(start)))
       return rejectCreation("A valid start time is required", 400);
     if (
@@ -483,7 +485,7 @@ async function handlePOST(request: NextRequest) {
     return await serializeTimerStart(userId, async () => {
       let stoppedEntry: Record<string, unknown> | null = null;
 
-      if (!hasStop || previous_entry_id !== undefined) {
+      if (!nativeAction && (!hasStop || previous_entry_id !== undefined)) {
         // A queued timer may already be stopped by the next optimistic start.
         // Its predecessor must still end at this timer's original start.
         // Legacy callers without an explicit predecessor use the current timer.
@@ -594,6 +596,17 @@ async function handlePOST(request: NextRequest) {
       // Add tag_ids if provided
       if (tag_ids && Array.isArray(tag_ids) && tag_ids.length > 0) {
         timeEntryData.tag_ids = tag_ids;
+      }
+
+      if (nativeAction) {
+        // A database transport failure can hide a committed action. Recovery
+        // must check its receipt rather than classify it as never applied.
+        creationAttempted = true;
+        const result = await applyTimerAction(request, workspaceId, "start", start, {
+          description: timeEntryData.description, project_id: project_id ?? null, tag_ids: tag_ids ?? [],
+          ...(hasStop ? {stop} : {}), ...protection,
+        });
+        return Response.json(result, {status:201});
       }
 
       // Create the new time entry using Toggl API
