@@ -39,3 +39,13 @@ it("does not import a previous account's late timeline into the current baseline
   vi.stubGlobal("fetch",vi.fn(async()=>{localStorage.setItem("toggl_session_token","invented-session-b");selectBaselineAccount("toggl:18:32");return Response.json({timeEntries:[value]});}));
   await apiFetch("/api/time-entries");expect(baseline(41)).toBeNull();
 });
+
+it("records a definite rejected creation at the actual fetch boundary",async()=>{
+  localStorage.setItem("toggl_session_token","invented-session-a");setProtectionAccount("17:31");selectBaselineAccount("toggl:17:31");
+  vi.stubGlobal("fetch",vi.fn(async(url,init:RequestInit)=>{
+    if(String(url).includes("/protections"))return Response.json({account:"17:31",ledger:"00000000-0000-4000-8000-000000000099",sequence:0,devices:[],versions:JSON.parse(String(init.body)).rows});
+    return Response.json({error:"Pending version on another device",code:"DEEPLOG_CREATE_NOT_APPLIED"},{status:409});
+  }));
+  const response=await apiFetch("/api/time-entries",{method:"POST",body:JSON.stringify({start:value.start})});
+  expect(response.status).toBe(409);expect(localProtections("toggl:17:31")[0].dispatched).toBe(false);
+});

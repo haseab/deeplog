@@ -31,8 +31,10 @@ export async function apiFetch(input: string | URL | Request, init?: RequestInit
   const prepared = isEntryWrite && typeof window !== "undefined" ? reserveProtectedWrite(url, init ?? {}) : null;
   const send = async () => {
     const protectedInit = prepared ? await prepared.prepare() : init;
-    const result = await fetch(input instanceof Request ? input.clone() : input, protectedInit);
-    if (result.ok && prepared) { try { await prepared.complete(result); } catch { /* Retain recovery data if local acknowledgement fails. */ } }
+    let result: Response;
+    try { result = await fetch(input instanceof Request ? input.clone() : input, protectedInit); }
+    catch(error) { prepared?.uncertain(); throw error; }
+    if (prepared) { try { await prepared.complete(result); } catch { /* Retain recovery data if local acknowledgement fails. */ } }
     return result;
   };
   const response = isEntryWrite && typeof navigator !== "undefined" && typeof window !== "undefined"

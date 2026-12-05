@@ -24,6 +24,10 @@ it("retains local contents when explicitly reviewed restoration conflicts",async
   await act(async()=>root.render(<PendingTimerVersions sync={sync} liveIds={new Map()} onRestored={()=>{}}/>));
   await click("Review pending timers");await click("Saved only on this device");await click("Save reviewed local changes");
   expect(document.body.textContent).toContain("Timer changed elsewhere");expect(sync.discardSaved).not.toHaveBeenCalled();expect(localProtections("toggl:17:31").some(d=>d.value?.description===value.description)).toBe(true);
+  const retry=[...document.querySelectorAll("button")].find(button=>button.textContent==="Save reviewed local changes");
+  expect(retry?.disabled).toBe(false);
+  await click("Save reviewed local changes");
+  expect(api.mock.calls.filter(call=>call[1]?.method==="PATCH")).toHaveLength(2);
 });
 it("prevents duplicating a creation that may already have reached the server",async()=>{
   const sync=state(),row=captureProtection("toggl:17:31",-41,{...value,id:-41},null);sync.versions=[{...row,dispatched:true}];sync.device=row.device;

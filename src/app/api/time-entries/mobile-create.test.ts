@@ -65,6 +65,7 @@ it("rejects reversed times before touching a running timer", async () => {
     request({ start: "2026-01-01T10:45:00Z", stop: "2026-01-01T10:00:00Z" }),
   );
   expect(response.status).toBe(400);
+  expect((await response.json()).code).toBe("DEEPLOG_CREATE_NOT_APPLIED");
   expect(upstream).not.toHaveBeenCalled();
 });
 it("still stops the current timer before starting another running timer", async () => {
@@ -111,6 +112,13 @@ it("rejects a boundary before the previous timer starts without modifying it",as
   upstream.mockResolvedValue(Response.json({id:41,start:"2026-01-01T10:20:00Z"}));
   const response=await POST(request({start:"2026-01-01T10:10:00Z",previous_entry_id:41}));
   expect(response.status).toBe(409);expect(upstream.mock.calls).toHaveLength(1);
+  expect((await response.json()).code).toBe("DEEPLOG_CREATE_NOT_APPLIED");
+});
+
+it("does not label a failed creation attempt as safe to duplicate",async()=>{
+  upstream.mockRejectedValue(new Error("Response lost"));
+  const response=await POST(request({start:"2026-01-01T10:00:00Z",stop:"2026-01-01T10:10:00Z"}));
+  expect(response.status).toBe(500);expect((await response.json()).code).not.toBe("DEEPLOG_CREATE_NOT_APPLIED");
 });
 
 it("closes the predecessor even when a second offline start has already stopped the new timer",async()=>{

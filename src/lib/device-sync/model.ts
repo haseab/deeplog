@@ -4,7 +4,7 @@ export type EntryVersion = {
   duration: number; project_id: number | null; tag_ids: number[];
 };
 export type ProtectedVersion = {
-  id: string; device: string; writer?: string; createRequestId?: string; dispatched?: boolean; entryId: number; version: number;
+  id: string; device: string; writer?: string; createRequestId?: string; dispatched?: boolean; creationUncertain?: boolean; entryId: number; version: number;
   state: "active" | "resolved"; value: EntryVersion | null;
   base: EntryVersion | null; runningBase?: EntryVersion | null; updatedAt: number;
   sharedAcknowledged?: boolean; protectionInvalid?: boolean; protectionScope?: "entry" | "timer";
@@ -32,6 +32,7 @@ export function validProtection(value: unknown): value is ProtectedVersion {
     (d.writer === undefined || (typeof d.writer === "string" && uuidPattern.test(d.writer))) &&
     (d.createRequestId === undefined || (typeof d.createRequestId === "string" && uuidPattern.test(d.createRequestId))) &&
     (d.dispatched === undefined || typeof d.dispatched === "boolean") &&
+    (d.creationUncertain === undefined || typeof d.creationUncertain === "boolean") &&
     (d.sharedAcknowledged === undefined || typeof d.sharedAcknowledged === "boolean") &&
     (d.protectionInvalid === undefined || typeof d.protectionInvalid === "boolean") &&
     ["active", "resolved"].includes(d.state) && Number.isSafeInteger(d.updatedAt) &&

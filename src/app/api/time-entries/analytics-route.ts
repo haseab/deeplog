@@ -449,6 +449,11 @@ async function handleGET(request: NextRequest) {
 }
 
 async function handlePOST(request: NextRequest) {
+  let creationAttempted = false;
+  const rejectCreation = (error: string, status: number) => Response.json(
+    { error, code: "DEEPLOG_CREATE_NOT_APPLIED" },
+    { status, headers: { "Cache-Control": "no-store" } },
+  );
   try {
     const session = await setupSessionApi(request);
     const { sessionToken, workspaceId, userId } = session;
@@ -457,23 +462,23 @@ async function handlePOST(request: NextRequest) {
     const hasStop = stop !== undefined && stop !== null;
     const protection = await protectEntryWrite(request,session,null,!hasStop || previous_entry_id !== undefined);
     if (typeof start !== "string" || !Number.isFinite(Date.parse(start)))
-      return createErrorResponse("A valid start time is required", 400);
+      return rejectCreation("A valid start time is required", 400);
     if (
       hasStop &&
       (typeof stop !== "string" ||
         !Number.isFinite(Date.parse(stop)) ||
         Date.parse(stop) < Date.parse(start))
     )
-      return createErrorResponse("End must be at or after start", 400);
+      return rejectCreation("End must be at or after start", 400);
     if (
       body.project_id !== undefined &&
       body.project_id !== null &&
       (!Number.isSafeInteger(body.project_id) || body.project_id <= 0)
     )
-      return createErrorResponse("Invalid project ID", 400);
+      return rejectCreation("Invalid project ID", 400);
 
     if (previous_entry_id !== undefined && (!Number.isSafeInteger(previous_entry_id) || previous_entry_id <= 0))
-      return createErrorResponse("Invalid previous entry ID", 400);
+      return rejectCreation("Invalid previous entry ID", 400);
 
     return await serializeTimerStart(userId, async () => {
       let stoppedEntry: Record<string, unknown> | null = null;
@@ -504,17 +509,17 @@ async function handlePOST(request: NextRequest) {
         const currentEntry = await currentEntryResponse.json();
         if ("_deeplog_current" in body) {
           const expected = body._deeplog_current;
-          if ((expected?.id ?? null) !== (currentEntry?.id ?? null) || (expected && Date.parse(expected.start) !== Date.parse(currentEntry?.start))) return createErrorResponse("The running timer changed while this device was away. Your pending timer is retained for review.",409);
+          if ((expected?.id ?? null) !== (currentEntry?.id ?? null) || (expected && Date.parse(expected.start) !== Date.parse(currentEntry?.start))) return rejectCreation("The running timer changed while this device was away. Your pending timer is retained for review.",409);
         }
         if (currentEntry?.id) await protectEntryWrite(request,session,currentEntry.id);
 
         // Persist the captured transition boundary, even after an offline wait.
         // The dedicated /stop endpoint uses processing time instead of tap time.
         if (previous_entry_id !== undefined && currentEntry?.id !== previous_entry_id)
-          return createErrorResponse("The previous timer could not be verified", 409);
+          return rejectCreation("The previous timer could not be verified", 409);
         if (currentEntry?.id) {
           if (!Number.isFinite(Date.parse(currentEntry.start)) || Date.parse(start) < Date.parse(currentEntry.start))
-            return createErrorResponse("The new timer cannot start before the previous timer", 409);
+            return rejectCreation("The new timer cannot start before the previous timer", 409);
           const stopResponse = await togglFetch(
             `https://track.toggl.com/api/v9/workspaces/${workspaceId}/time_entries/${currentEntry.id}`,
             {
@@ -592,6 +597,7 @@ async function handlePOST(request: NextRequest) {
       }
 
       // Create the new time entry using Toggl API
+      creationAttempted = true;
       const createResponse = await togglFetch(
         `https://track.toggl.com/api/v9/workspaces/${workspaceId}/time_entries`,
         {
@@ -622,7 +628,9 @@ async function handlePOST(request: NextRequest) {
       });
     });
   } catch (error) {
-    if (error instanceof TrackingError) return createErrorResponse(error.message,error.status);
+    if (error instanceof TrackingError) return creationAttempted
+      ? createErrorResponse(error.message,error.status)
+      : rejectCreation(error.message,error.status);
     if (error instanceof TogglRateLimitError) return error.response();
     console.error("Error creating time entry:", error);
 

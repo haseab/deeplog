@@ -112,7 +112,7 @@ export async function synchronizeProtections() {
 export function reserveProtectedWrite(url: string, init: RequestInit) {
   const match = url.match(/^\/api\/time-entries(?:\/(\d+))?$/);
   const method = (init.method ?? "GET").toUpperCase();
-  if (!match || !["POST","PATCH","DELETE"].includes(method)) return {prepare:async()=>init, complete:async(_response?:Response)=>{void _response;}};
+  if (!match || !["POST","PATCH","DELETE"].includes(method)) return {prepare:async()=>init, complete:async(_response?:Response)=>{void _response;},uncertain:()=>{}};
   const selected = context;
   if (!selected || localStorage.getItem("toggl_session_token") !== selected.token || browserTrackingBackend() !== selected.backend) throw new Error("Verify your timer account before saving. Your local version is retained.");
   const namespace = `${selected.backend}:${selected.account}`;
@@ -130,10 +130,17 @@ export function reserveProtectedWrite(url: string, init: RequestInit) {
     row = {...row,createRequestId:new Headers(init.headers).get("x-deeplog-request-id") ?? crypto.randomUUID(),version:row.version+1};
     putProtection(namespace,row);
   }
+  // Older journals only recorded that a request might have been dispatched.
+  // Preserve that uncertainty rather than inferring it was never saved.
+  if(!entryId&&row.dispatched&&row.creationUncertain===undefined) {
+    row={...row,creationUncertain:true,version:row.version+1};putProtection(namespace,row);
+  }
   const submitted = row;
   const headers = new Headers(init.headers);
   headers.set("x-deeplog-device-id",syncDevice());
   headers.set("x-deeplog-protection-id",row.id);
+  // Manual retries must use the same native idempotency key as the first send.
+  if (!entryId && row.createRequestId) headers.set("x-deeplog-request-id",row.createRequestId);
   if (!entryId && !body.stop) body._deeplog_current = row.runningBase ?? null;
   const timing = ["start","stop","duration"].some(field => field in body);
   if (entryId && timing) {
@@ -146,8 +153,7 @@ export function reserveProtectedWrite(url: string, init: RequestInit) {
     if (context !== selected || localStorage.getItem("toggl_session_token") !== selected.token || browserTrackingBackend() !== selected.backend) throw new Error("The timer account changed. Your pending version is retained.");
     const current = localProtections(namespace).find(d=>d.id===submitted.id);
     if (!current || current.state !== "active") throw new Error("This pending timer was discarded or saved. Recheck before making another edit.");
-    const outgoing = !entryId && !current.dispatched ? {...current,dispatched:true,version:current.version+1} : current;
-    if (outgoing !== current) putProtection(namespace,outgoing);
+    const outgoing = current;
     const versions = await exchangeProtections("publish",[outgoing]);
     if (!versions.some(d=>d.id===submitted.id&&d.state==="active")) throw new Error("This timer protection was released. Your unsaved timer stays on this device.");
     if(!dispatchedRequest) {
@@ -156,8 +162,26 @@ export function reserveProtectedWrite(url: string, init: RequestInit) {
       if(entryId&&timing&&outgoing.base)preparedBody._deeplog_expected={...preparedBody._deeplog_expected,start:outgoing.base.start,stop:outgoing.base.stop};
       dispatchedRequest={...request,...(method!=="DELETE"?{body:JSON.stringify(preparedBody)}:{})};
     }
+    // A failed metadata exchange never sent the timer. Only mark uncertainty
+    // after that exchange succeeds, immediately before returning to fetch.
+    if (!entryId) {
+      const latest=localProtections(namespace).find(d=>d.id===submitted.id);
+      if(!latest||latest.state!=="active")throw new Error("This pending timer was discarded or saved. Recheck before making another edit.");
+      if(!latest.dispatched)putProtection(namespace,{...latest,dispatched:true,creationUncertain:latest.creationUncertain??false,version:latest.version+1});
+    }
     return dispatchedRequest;
   },complete:async(response?:Response)=>{
+    if(response&&!response.ok) {
+      // Only the server can confirm it rejected before attempting creation.
+      // A status alone cannot distinguish a conflict from a lost earlier save.
+      const rejected=await response.clone().json().catch(()=>null);
+      if(!entryId&&rejected?.code==="DEEPLOG_CREATE_NOT_APPLIED") {
+        const latest=localProtections(namespace).find(d=>d.id===submitted.id);
+        if(latest?.state==="active"&&!latest.creationUncertain&&!latest.base)putProtection(namespace,{...latest,dispatched:false,version:latest.version+1});
+      }
+      window.dispatchEvent(new Event(PROTECTIONS_CHANGED));
+      return;
+    }
     if (response) {
       const data=await response.clone().json().catch(()=>null);
       const raw=data?.createdEntry??data;
@@ -177,5 +201,9 @@ export function reserveProtectedWrite(url: string, init: RequestInit) {
     // The UI transaction owns acknowledgement: several queued requests may
     // contribute to one protected version. A single request cannot release it.
     window.dispatchEvent(new Event(PROTECTIONS_CHANGED));
+  },uncertain:()=>{
+    if(entryId)return;
+    const latest=localProtections(namespace).find(d=>d.id===submitted.id);
+    if(latest?.state==="active")putProtection(namespace,{...latest,creationUncertain:true,version:latest.version+1});
   }};
 }
