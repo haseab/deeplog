@@ -90,15 +90,15 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],timeZo
   </Button>;
   return <>
     {reviewControls?createPortal(control,reviewControls):control&&<div className="fixed bottom-[calc(max(0.5rem,env(safe-area-inset-bottom))+7rem)] md:bottom-16 right-4 z-40 rounded-md border bg-background p-2 shadow-sm" data-pending-timer-fallback>{control}</div>}
-    <Dialog open={open} onOpenChange={setOpen}><DialogContent className="max-h-[90dvh] overflow-y-auto p-0 sm:max-w-2xl">
-      <DialogHeader className="px-5 pt-6"><DialogTitle>{localCount>0?"Local changes":"Device sync"}</DialogTitle><DialogDescription>{localCount>0?"Choose which version to keep. Swipe on mobile or use the row buttons on desktop. Applying a running local timer stops the current timer.":sync.remote.length>0?"This browser has no local changes to review. Unsaved timers are still stored in the browsers where they were edited.":"Your changes are saved. Check sync to refresh this browser."}</DialogDescription></DialogHeader>
+    <Dialog open={open} onOpenChange={setOpen}><DialogContent className="max-h-[90dvh] overflow-y-auto p-0 sm:max-w-3xl lg:max-w-5xl">
+      <DialogHeader className="px-5 pt-6"><DialogTitle>{localCount>0?"Local changes":"Device sync"}</DialogTitle><DialogDescription>{localCount>0?"Choose the changes to keep. Use local applies your version; Keep saved discards it. A running local timer replaces the current timer.":sync.remote.length>0?"This browser has no local changes to review. Unsaved timers are still stored in the browsers where they were edited.":"Your changes are saved. Check sync to refresh this browser."}</DialogDescription></DialogHeader>
       {sync.error&&<p role="status" className="px-5 text-sm text-amber-700">{sync.error}</p>}
-      {localCount>0&&<div className="divide-y border-y" data-pending-timer-rows>
-        {sync.versions.map(row=><div key={row.id} className="bg-card"><MobileEntrySwipe disabled={busy||saving(row)} fullSwipeLabel="Release to use local" onStart={()=>void restore(row)} actions={<>
+      {localCount>0&&<div className="divide-y border-y sm:space-y-3 sm:divide-y-0 sm:border-0 sm:px-5" data-pending-timer-rows>
+        {sync.versions.map(row=><div key={row.id} className="bg-card sm:grid sm:grid-cols-[minmax(0,1fr)_auto] sm:overflow-hidden sm:rounded-xl sm:border"><MobileEntrySwipe disabled={busy||saving(row)} fullSwipeLabel="Release to use local" onStart={()=>void restore(row)} actions={<>
           <button type="button" className="flex-1 bg-emerald-600 px-3 text-sm font-semibold text-white disabled:opacity-50" disabled={busy||saving(row)||!row.value} onClick={()=>void restore(row)}>Use local</button>
           <button type="button" className="flex-1 bg-muted px-3 text-sm font-semibold" disabled={busy||saving(row)} onClick={()=>{setDiscard(row);setSelected(row);setError("");}}>Keep saved</button>
         </>}><PendingTimerRow value={row.value??row.base} projects={projects} timeZone={timeZone} label={saving(row)?"Saving local changes…":row.value&&!row.value.stop?"Running locally · Not saved":"Local changes · Not saved"} onReview={()=>void review(row)}/></MobileEntrySwipe>
-          <div className="hidden justify-end gap-2 px-4 pb-3 sm:flex" data-desktop-recovery-actions><Button size="sm" disabled={busy||saving(row)||!row.value} onClick={()=>void restore(row)}>Use local</Button><Button size="sm" variant="outline" disabled={busy||saving(row)} onClick={()=>{setDiscard(row);setSelected(row);setError("");}}>Keep saved</Button></div>
+          <div className="hidden flex-col justify-center gap-2 border-l bg-muted/20 px-4 py-4 sm:flex" data-desktop-recovery-actions><Button size="sm" disabled={busy||saving(row)||!row.value} onClick={()=>void restore(row)}>Use local</Button><Button size="sm" variant="outline" disabled={busy||saving(row)} onClick={()=>{setDiscard(row);setSelected(row);setError("");}}>Keep saved</Button></div>
         </div>)}
       </div>}
       {remoteGroups.length>0&&<section className="mx-5 space-y-3 rounded-xl border p-4" aria-label="Changes on other browsers">
