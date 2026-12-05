@@ -1,6 +1,8 @@
 "use client";
 import {publishSaveFeedback,clearSaveFeedback,saveResponseError} from "@/lib/save-feedback";
 import {EntrySaveFeedbackRow} from "./entry-save-feedback";
+import {previewRecovery,recoveredEntry,type RecoveryPreview} from "@/lib/device-sync/recovery-preview";
+import type {ProtectedVersion,EntryVersion} from "@/lib/device-sync/model";
 import { browserTrackingBackend } from "@/lib/tracking-backend";
 import { useDeviceProtections } from "@/hooks/use-device-protections";
 import { timerHistoryRows } from "@/lib/device-sync/history";
@@ -2375,9 +2377,12 @@ export function TimeTrackerTable({
     Map<number, { entry: TimeEntry; hash: string }>
   >(new Map());
 
+  const [recoveryPreviews,setRecoveryPreviews]=React.useState<Map<string,RecoveryPreview>>(()=>new Map());
+  const recoveryAccount=React.useRef(bulkAccount);recoveryAccount.current=bulkAccount;
+  React.useEffect(()=>{setRecoveryPreviews(new Map());},[bulkAccount]);
   // Decrypt entries when E2EE is enabled and unlocked
   const getCurrentEntries = React.useCallback(() => {
-    const timeEntries = bulk.store.overlay(timeEntriesRef.current).map(entry => {
+    const timeEntries = previewRecovery(bulk.store.overlay(timeEntriesRef.current),Array.from(recoveryPreviews.values())).map(entry => {
       if (entry.bulkLocked) return entry;
       const description = descriptionDrafts?.getDescription(entry.id, entry.description) ?? entry.description;
       return description === entry.description ? entry : { ...entry, description };
@@ -2442,7 +2447,7 @@ export function TimeTrackerTable({
     }
 
     return newDecryptedEntries;
-  }, [encryption, descriptionDrafts, timeEntriesRef, bulk.store]);
+  }, [encryption, descriptionDrafts, timeEntriesRef, bulk.store,recoveryPreviews]);
   // The snapshot ref changes synchronously; the published state invalidates this render cache.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const decryptedEntries = React.useMemo(() => getCurrentEntries(), [timeEntries, getCurrentEntries, bulk.batches]);
@@ -2896,6 +2901,25 @@ export function TimeTrackerTable({
     if (!key || !encryption.isUnlocked) throw new Error("Unlock encryption to save this pending version.");
     return encryptDescription(entry.description,key,entry.id);
   },releaseDeviceProtection);
+
+  const previewTimerRecovery=(row:ProtectedVersion,at:string)=>{
+    const account=bulkAccount,value=row.value!;
+    const previous=timeEntriesRef.current.find(entry=>entry.id===row.entryId);
+    const project=projectsRef.current.find(project=>project.id===value.project_id);
+    const preview:RecoveryPreview={at,entry:{...recoveredEntry(value,previous),project_name:project?.name??"No Project",project_color:project?.color??"#6b7280",tags:value.tag_ids.map(id=>availableTagsRef.current.find(tag=>tag.id===id)?.name??"Unknown tag")}};
+    beginClientMutation();clearSaveFeedback(row.entryId);setRecoveryPreviews(before=>new Map(before).set(row.id,preview));
+    const clear=()=>setRecoveryPreviews(before=>{if(before.get(row.id)!==preview)return before;const next=new Map(before);next.delete(row.id);return next;});
+    return {rollback:clear,commit:(confirmed:EntryVersion,stopped:EntryVersion|null)=>{
+      if(recoveryAccount.current!==account){clear();return;}
+      releaseDeviceProtection(row.entryId);
+      setTimeEntries(before=>{
+        const updates=[confirmed,...(stopped?[stopped]:[])];
+        let result=before.filter(entry=>entry.id!==row.entryId||entry.id===confirmed.id);
+        for(const value of updates){const old=result.find(entry=>entry.id===value.id);const project=projectsRef.current.find(project=>project.id===value.project_id);const next={...recoveredEntry(value,old),project_name:project?.name??"No Project",project_color:project?.color??"#6b7280",tags:value.tag_ids.map(id=>availableTagsRef.current.find(tag=>tag.id===id)?.name??"Unknown tag")};result=[...result.filter(entry=>entry.id!==value.id),next];}
+        return result.sort((a,b)=>Date.parse(b.start)-Date.parse(a.start));
+      });clear();
+    }};
+  };
 
   // Toast duration - read from localStorage (default 4000ms)
   const toastDuration = React.useMemo(() => {
@@ -8859,11 +8883,11 @@ export function TimeTrackerTable({
   const statuses = [...entrySyncStatus.values()];
   const failedEntry = [...entrySyncStatus].find(([, status]) => status === "error")?.[0];
   const recoveredTimers = [...deviceProtections.versions,...deviceProtections.remoteVersions].some(row => !["pending","syncing"].includes(entrySyncStatus.get(row.entryId) ?? ""));
-  const syncActivity: SyncActivity = failedEntry !== undefined || recoveredTimers ? "failed"
+  const syncActivity: SyncActivity = recoveryPreviews.size ? "saving" : failedEntry !== undefined || recoveredTimers ? "failed"
     : statuses.includes("syncing") ? "saving"
     : statuses.includes("pending") ? "pending" : null;
   const syncActivityAction = recoveredTimers ? () => {
-    const row = tableRef.current?.querySelector<HTMLElement>("[data-local-timer-history]");
+    const row = tableRef.current?.querySelector<HTMLElement>(window.matchMedia("(min-width: 768px)").matches?"[data-desktop-pending-timer-row]":"[data-mobile-pending-timer-row]");
     row?.scrollIntoView({block:"center",behavior:"smooth"});
     row?.querySelector<HTMLButtonElement>("button")?.focus({preventScroll:true});
   } : failedEntry !== undefined ? () => retryEntry(failedEntry) : null;
@@ -9086,7 +9110,7 @@ export function TimeTrackerTable({
               isTransitioning && "opacity-30"
             )}
           >
-            <PendingTimerVersions sync={deviceProtections} liveIds={entrySyncStatus} loadedEntries={decryptedEntries} projects={projects} tags={availableTags} timeZone={timeZone} onRestored={(id) => { releaseDeviceProtection(id); void fetchData(false); }}>
+            <PendingTimerVersions onApply={previewTimerRecovery} sync={deviceProtections} liveIds={entrySyncStatus} loadedEntries={decryptedEntries} projects={projects} tags={availableTags} timeZone={timeZone} onRestored={(id) => { releaseDeviceProtection(id); void fetchData(false); }}>
             {renderLocal => <Table className="md:table-auto table-fixed w-full">
               <TableHeader>
                 <MemoizedTableHeaderRow
@@ -9100,8 +9124,7 @@ export function TimeTrackerTable({
               <TableBody>
                 {timerHistoryRows(decryptedEntries, [...deviceProtections.versions,...deviceProtections.remoteVersions], entrySyncStatus, deviceProtections.device).map(historyRow => {
                   if (historyRow.kind === "local") {
-                    const localRow=renderLocal(historyRow.version);
-                    return localRow ? <TableRow key={`local:${historyRow.version.id}`} data-local-timer-history={historyRow.version.id}><TableCell colSpan={8} className="p-0">{localRow}</TableCell></TableRow> : null;
+                    return <React.Fragment key={`local:${historyRow.version.id}`}>{renderLocal(historyRow.version,{fullscreen:isFullscreen})}</React.Fragment>;
                   }
                   const {entry,index:rowIndex} = historyRow;
                   // Calculate adjacent entries for snap functionality

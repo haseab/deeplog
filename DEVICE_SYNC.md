@@ -142,3 +142,13 @@ Apply `202612050003_tracking_timer_actions.sql` before deploying these controls.
 Action receipts are private saved application data, separate from the content-free
 cross-device protection ledger. Direct Toggl mode retains its existing guarded
 write path and does not provide this atomic native action contract.
+
+## Desktop history and optimistic recovery
+
+Pending timers use the same nine table columns as saved desktop entries, including
+the fullscreen Project/Description order. Comparison rows appear only on request.
+Use local installs a display-only preview immediately, including stopping the
+previous current timer at the captured click time. Confirmation replaces it with
+the returned saved entries; rejection removes the preview without overwriting
+newer authoritative data. Renewed and handed-off protections stay hidden while
+their corresponding preview is being saved, preventing duplicate recovery rows.

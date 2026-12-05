@@ -6,6 +6,8 @@ import { ReviewControlsContext } from "@/contexts/review-controls-context";
 import { Dialog,DialogContent,DialogHeader,DialogTitle,DialogDescription } from "./ui/dialog";
 import { Button } from "./ui/button";
 import { MobileEntrySwipe } from "./mobile-entry-swipe";
+import {TableRow,TableCell} from "./ui/table";
+import {PendingTimerTableRow} from "./pending-timer-table-row";
 import { PendingTimerRow } from "./pending-timer-row";
 import { apiFetch } from "@/lib/api-fetch";
 import { entryVersion,validVersion,type EntryVersion,type ProtectedVersion } from "@/lib/device-sync/model";
@@ -15,14 +17,15 @@ import { browserTrackingBackend } from "@/lib/tracking-backend";
 import type { useDeviceProtections } from "@/hooks/use-device-protections";
 import type { Project,Tag,TimeEntry } from "@/types";
 
-type Props={sync:ReturnType<typeof useDeviceProtections>;liveIds:Map<number,string>;onRestored:(entryId:number)=>void;projects?:Project[];tags?:Tag[];loadedEntries?:TimeEntry[];timeZone?:string;children?:(renderRow:(row:ProtectedVersion)=>React.ReactNode)=>React.ReactNode};
-export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[],loadedEntries=[],children,timeZone=Intl.DateTimeFormat().resolvedOptions().timeZone}:Props) {
+type Props={sync:ReturnType<typeof useDeviceProtections>;liveIds:Map<number,string>;onRestored:(entryId:number)=>void;onApply?:(row:ProtectedVersion,at:string)=>{rollback:()=>void;commit:(saved:EntryVersion,stopped:EntryVersion|null)=>void};projects?:Project[];tags?:Tag[];loadedEntries?:TimeEntry[];timeZone?:string;children?:(renderRow:(row:ProtectedVersion,layout?:{fullscreen:boolean})=>React.ReactNode)=>React.ReactNode};
+export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[],loadedEntries=[],children,onApply,timeZone=Intl.DateTimeFormat().resolvedOptions().timeZone}:Props) {
   const reviewControls=React.useContext(ReviewControlsContext);
   const [open,setOpen]=React.useState(false),[selected,setSelected]=React.useState<ProtectedVersion|null>(null);
   const [saved,setSaved]=React.useState<EntryVersion|null>(null),[current,setCurrent]=React.useState<EntryVersion|null>(null);
   const [busy,setBusy]=React.useState(false),[error,setError]=React.useState("");
   const [discard,setDiscard]=React.useState<ProtectedVersion|null>(null);
   const working=React.useRef(false);
+  const optimisticSource=React.useRef<ProtectedVersion|null>(null);
   const [inlineSource,setInlineSource]=React.useState<string|null>(null);
   const [hiddenRows,setHiddenRows]=React.useState<Set<string>>(()=>new Set());
   const [reviewing,setReviewing]=React.useState(false);
@@ -59,8 +62,11 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
     setSelected(row);setError("");setDiscard(null);
 
     working.current=true;setBusy(true);let attempted=row;
+    const actionTime=new Date().toISOString();
+    const optimistic=children?onApply?.(row,actionTime):undefined;
+    if(optimistic){optimisticSource.current=row;setHiddenRows(previous=>new Set(previous).add(row.id));}
     try{
-      if(isRemote(row)){attempted=await sync.claim(row);setSelected(attempted);}
+      if(isRemote(row)){attempted=await sync.claim(row);setSelected(attempted);if(optimistic)setHiddenRows(previous=>new Set(previous).add(attempted.id));}
       const activeRow=attempted;
       let verified:EntryVersion|null=activeRow.base&&activeRow.base.id>0?activeRow.base:null;
       if(activeRow.entryId<0&&activeRow.dispatched&&activeRow.createRequestId){
@@ -71,18 +77,20 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
         if(verified&&(!validVersion(verified)||verified.id<=0))throw Error("The earlier saved timer could not be verified. Your local copy is retained.");
       }
       const checked=await compare(verified?{...activeRow,entryId:verified.id}:activeRow);
-      const fresh=recheckLocalProtection(namespace,activeRow,checked.server,activeRow.entryId<0);attempted=fresh;setSelected(fresh);
+      const fresh=recheckLocalProtection(namespace,activeRow,checked.server,activeRow.entryId<0);attempted=fresh;setSelected(fresh);if(optimistic)setHiddenRows(previous=>new Set(previous).add(fresh.id));
       const value=fresh.value!,running=!value.stop;
       const expected=checked.server&&{start:checked.server.start,stop:checked.server.stop,description:checked.server.description,project_id:checked.server.project_id,tag_ids:checked.server.tag_ids};
-      const body={...value,...(fresh.entryId>0?{_deeplog_expected:expected}:{}),...(running?{entry_id:fresh.entryId>0?fresh.entryId:null,stop:null,stopped_at:new Date().toISOString(),_deeplog_current:checked.running&&{id:checked.running.id,start:checked.running.start,stop:checked.running.stop}}:{})};
+      const body={...value,...(fresh.entryId>0?{_deeplog_expected:expected}:{}),...(running?{entry_id:fresh.entryId>0?fresh.entryId:null,stop:null,stopped_at:actionTime,_deeplog_current:checked.running&&{id:checked.running.id,start:checked.running.start,stop:checked.running.stop}}:{})};
       const response=await apiFetch(running?"/api/time-entries/reconcile":fresh.entryId>0?`/api/time-entries/${fresh.entryId}`:"/api/time-entries",{method:running||fresh.entryId<0?"POST":"PATCH",headers:{"Content-Type":"application/json","x-toggl-session-token":localStorage.getItem("toggl_session_token")??"","x-deeplog-protection-id":fresh.id,...(fresh.createRequestId?{"x-deeplog-request-id":fresh.createRequestId}:{})},body:JSON.stringify(body)});
-      const result=await readTimerResponse(response,"Timer save") as {error?:string;createdEntry?:Partial<EntryVersion>} & Partial<EntryVersion>;
+      const result=await readTimerResponse(response,"Timer save") as {error?:string;createdEntry?:Partial<EntryVersion>;stoppedEntry?:EntryVersion|null} & Partial<EntryVersion>;
       if(!response.ok)throw Error(result.error??"The saved timer changed. Review it again before saving.");
       const raw=result.createdEntry??result,confirmed=entryVersion({...raw,id:raw.id??0});
       if(confirmed.id<=0||!validVersion(confirmed)||(running&&confirmed.stop!==null))throw Error("The server did not confirm the local timer. Your pending copy is retained.");
-      await sync.discardSaved(fresh.id);setSelected(null);setSaved(null);setCurrent(null);onRestored(activeRow.entryId);
-    }catch(e){const latest=localProtections(namespace).find(item=>item.id===attempted.id);if(latest)setSelected(latest);setError(e instanceof Error?e.message:"Could not save the local timer.");}
-    finally{working.current=false;setBusy(false);}
+      const stopped=result.stoppedEntry?entryVersion(result.stoppedEntry):null;
+      if(stopped&&!validVersion(stopped))throw Error("The previous timer could not be confirmed. Your pending copy is retained.");
+      await sync.discardSaved(fresh.id);setSelected(null);setSaved(null);setCurrent(null);if(optimistic)optimistic.commit(confirmed,stopped);else onRestored(activeRow.entryId);
+    }catch(e){optimistic?.rollback();if(optimistic)setHiddenRows(previous=>{const next=new Set(previous);next.delete(attempted.id);return next;});const latest=localProtections(namespace).find(item=>item.id===attempted.id);if(latest)setSelected(latest);setError(e instanceof Error?e.message:"Could not save the local timer.");}
+    finally{optimisticSource.current=null;working.current=false;setBusy(false);}
   };
   const keepSaved=async()=>{
     if(!discard||working.current)return;working.current=true;setBusy(true);setError("");
@@ -100,8 +108,10 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
     if(children){void discardInline(row);return;}
     setDiscard(row);setSelected(row);setError("");
   };
-  const renderRow=(row:ProtectedVersion)=>{
+  const renderRow=(row:ProtectedVersion,layout?:{fullscreen:boolean})=>{
     if(children&&hiddenRows.has(row.id))return null;
+    const applyingSource=optimisticSource.current;
+    if(children&&applyingSource&&row.value&&applyingSource.value&&JSON.stringify({...row.value,id:0})===JSON.stringify({...applyingSource.value,id:0})&&(row.entryId===applyingSource.entryId||(row.createRequestId&&row.createRequestId===applyingSource.createRequestId)))return null;
     const active=inlineSource===row.id||selected?.id===row.id;
     const applying=!!children&&active&&busy&&!reviewing;
     const remote=isRemote(row),useLabel=remote?"Use this version":"Use local";
@@ -117,7 +127,7 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
           <button type="button" className="flex-1 bg-emerald-600 px-3 text-sm font-semibold text-white disabled:opacity-50" disabled={busy||saving(row)||!row.value} onClick={()=>void restore(row)}>{useLabel}</button>
           <button type="button" className="flex-1 bg-muted px-3 text-sm font-semibold" disabled={busy||saving(row)} onClick={()=>chooseSaved(row)}>Keep saved</button>
         </>}><PendingTimerRow value={row.value??row.base} projects={projects} tags={tags} timeZone={timeZone} label={applying||saving(row)?"Saving local changes…":!row.value?"Deleted locally · Not saved":!row.value.stop?"Running locally · Not saved":remote?"Other device · Not saved":"Local version · Not saved"} onReview={()=>void review(row)}/></MobileEntrySwipe>;
-    return <div key={row.id} data-pending-entry-id={row.entryId} className="overflow-hidden rounded-xl border border-amber-500/30 bg-card" aria-busy={applying||undefined}>
+    const card=<div key={row.id} data-pending-entry-id={row.entryId} className="overflow-hidden rounded-xl border border-amber-500/30 bg-card" aria-busy={applying||undefined}>
       {children&&changes.length>0&&<div className="flex flex-wrap items-center gap-1.5 border-b bg-amber-500/5 px-4 py-2 text-xs text-muted-foreground" aria-label="Changed fields"><span className="mr-1">Changes</span>{changes.map(change=><span key={change} className="rounded-full border border-amber-500/20 px-2 py-0.5 text-amber-700 dark:text-amber-400">{change}</span>)}</div>}
       {children&&differs?<div className="md:grid md:grid-cols-2" data-inline-timer-comparison>
         <div className="hidden border-r bg-muted/15 md:block"><p className="px-5 pt-3 text-xs font-medium text-muted-foreground">Saved version</p><PendingTimerRow value={entryVersion(loaded)} projects={projects} tags={tags} timeZone={timeZone} label="Saved"/></div>
@@ -131,6 +141,15 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
           </section>}
           {children&&active&&error&&<p role="alert" className="border-t px-4 py-3 text-sm text-amber-700 sm:col-span-2">{error}</p>}
         </div>;
+    if(!layout)return card;
+    const tableProps={projects,tags,timeZone,fullscreen:layout.fullscreen,busy:busy||saving(row),onUse:()=>void restore(row),onKeep:()=>chooseSaved(row),onCompare:()=>{if(active&&reviewing)setReviewing(false);else void review(row);}};
+    return <React.Fragment key={row.id}>
+      <TableRow className="md:hidden" data-local-timer-history={row.id} data-mobile-pending-timer-row><TableCell colSpan={9} className="p-0">{card}</TableCell></TableRow>
+      <PendingTimerTableRow {...tableProps} protectionId={row.id} useLabel={useLabel} value={row.value??row.base} label={applying||saving(row)?"Saving…":!row.value?"Deleted locally · Not saved":remote?"Other device · Not saved":"Not saved"}/>
+      {active&&reviewing&&saved&&<PendingTimerTableRow {...tableProps} value={saved} label="Saved version" readOnly/>}
+      {active&&reviewing&&current&&current.id!==row.entryId&&<PendingTimerTableRow {...tableProps} value={current} label="Current timer will stop when you use local" readOnly/>}
+      {active&&error&&<TableRow className="hidden md:table-row"><TableCell colSpan={9} className="px-4 py-2 text-sm text-amber-600" role="alert">{error}</TableCell></TableRow>}
+    </React.Fragment>;
   };
   const localCount=sync.versions.length+remoteCopies.length;
   const remoteCounts=new Map<string,number>();
@@ -149,7 +168,7 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
       <DialogHeader className="px-5 pt-6"><DialogTitle>{localCount>0?"Local changes":"Device sync"}</DialogTitle><DialogDescription>{localCount>0?"Choose the changes to keep. Use local applies your version; Keep saved discards it. A running local timer replaces the current timer.":sync.remote.length>0?"This browser has no local changes to review. Unsaved timers are still stored in the browsers where they were edited.":"Your changes are saved. Check sync to refresh this browser."}</DialogDescription></DialogHeader>
       {sync.error&&<p role="status" className="px-5 text-sm text-amber-700">{sync.error}</p>}
       {localCount>0&&<div className="divide-y border-y sm:space-y-3 sm:divide-y-0 sm:border-0 sm:px-5" data-pending-timer-rows>
-        {[...sync.versions,...remoteCopies].map(renderRow)}
+        {[...sync.versions,...remoteCopies].map(row=>renderRow(row))}
       </div>}
       {remoteGroups.length>0&&<section className="mx-5 space-y-3 rounded-xl border p-4" aria-label="Changes on other browsers">
         <h3 className="text-sm font-medium">{sync.remote.length} unsaved {sync.remote.length===1?"timer":"timers"} on {remoteGroups.length} other {remoteGroups.length===1?"browser":"browsers"}</h3>
