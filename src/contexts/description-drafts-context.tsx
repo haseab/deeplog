@@ -6,6 +6,7 @@ import { apiFetch, togglRetryAt } from "@/lib/api-fetch";
 import { TogglRateLimitError } from "@/lib/toggl-rate-limit";
 
 import * as React from "react";
+import { ReviewControlsContext } from "./review-controls-context";
 import { entryMutations } from "@/lib/entry-mutations";
 import { AlertTriangle, HardDrive, Loader2, History, Check, X } from "lucide-react";
 import { toast } from "@/lib/toast";
@@ -35,6 +36,7 @@ export const useDescriptionDrafts = () => React.useContext(Context);
 
 export function DescriptionDraftsProvider({ children }: { children: React.ReactNode }) {
   const encryption = useEncryptionContext();
+  const [reviewControls, setReviewControls] = React.useState<HTMLDivElement | null>(null);
   const [account, setAccount] = React.useState("");
   const [drafts, setDrafts] = React.useState(new Map<number, DescriptionDraft>());
   // Reads must see keystrokes before IndexedDB finishes persisting them.
@@ -547,8 +549,10 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
     finally { await publish(); setBusy(false); }
   };
   return <Context.Provider value={{ account, drafts, syncing, save, decode, getDescription, hasPendingDescriptionToast, commit, open: id => { void openDraft(id); }, ready: !!account }}>
+    <ReviewControlsContext.Provider value={reviewControls}>
     {children}
-    <div role="group" aria-label="Pending description drafts" className="fixed bottom-16 right-4 z-40 flex max-w-[calc(100vw-2rem)] max-h-32 flex-wrap items-center gap-2 overflow-auto rounded-md border bg-background p-2 shadow-sm">
+    <div role="group" aria-label="Local changes and recovery" className="fixed bottom-16 right-4 z-40 flex max-w-[calc(100vw-2rem)] max-h-32 flex-wrap items-center gap-2 overflow-auto rounded-md border bg-background p-2 shadow-sm">
+      <div ref={setReviewControls} className="contents" />
       {storageError && <span role="alert" className="max-w-xs text-xs text-destructive">Not saved: {storageError}</span>}
       {pending.length > 0 && <Button variant="outline" size="sm" disabled={busy} onClick={() => void openDraft(pending[0].entryId, "queue")}>
         <AlertTriangle aria-hidden="true" className="mr-2 h-4 w-4 text-amber-500" />
@@ -556,6 +560,7 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
       </Button>}
       <button aria-label="Description recovery history" title="Description recovery history" className="p-1 text-muted-foreground" onClick={() => void listHistory(account).then(items => { setSelected(null); setHistoryIndex(0); setHistory(items); if (items[0]) void navigateToEntry(items[0].entryId); }).catch(() => toast.error("Could not read recovery history"))}><History className="h-4 w-4" /></button>
     </div>
+    </ReviewControlsContext.Provider>
     {selected !== null && <section ref={reviewRef} tabIndex={-1} role="dialog" aria-labelledby="description-review-title" aria-describedby="description-review-explanation" className="fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-xl max-h-[65vh] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-xl border bg-background p-5 shadow-xl" onKeyDown={event => {
       event.stopPropagation();
       if (event.key === "Escape" && !busy) { setSelected(null); navigationRevision.current++; }

@@ -229,12 +229,12 @@ it("resolving a current draft and reviewing an older missing entry preserves the
     await mount();
     await vi.waitFor(async () => {
       await React.act(async () => {});
-      expect(host.querySelector('[aria-label="Pending description drafts"]')?.textContent).toContain("Review 2 descriptions");
+      expect(host.querySelector('[aria-label="Local changes and recovery"]')?.textContent).toContain("Review 2 descriptions");
     });
     await React.act(async () => {
       (
         host.querySelector(
-          '[aria-label="Pending description drafts"] button',
+          '[aria-label="Local changes and recovery"] button',
         ) as HTMLButtonElement
       ).click();
     });
@@ -350,7 +350,7 @@ it.each(["mine", "toggl", "complete"])(
       await React.act(async () => {
         (
           host.querySelector(
-            '[aria-label="Pending description drafts"] button',
+            '[aria-label="Local changes and recovery"] button',
           ) as HTMLButtonElement
         ).click();
       });
