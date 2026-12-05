@@ -2,7 +2,8 @@
 import {publishSaveFeedback,clearSaveFeedback,saveResponseError} from "@/lib/save-feedback";
 import {EntrySaveFeedbackRow} from "./entry-save-feedback";
 import {previewRecovery,recoveredEntry,type RecoveryPreview} from "@/lib/device-sync/recovery-preview";
-import type {ProtectedVersion,EntryVersion} from "@/lib/device-sync/model";
+import {entryVersion,type ProtectedVersion,type EntryVersion} from "@/lib/device-sync/model";
+import {captureProtection,localProtections,resolveLocal} from "@/lib/device-sync/local";
 import { browserTrackingBackend } from "@/lib/tracking-backend";
 import { useDeviceProtections } from "@/hooks/use-device-protections";
 import { timerHistoryRows } from "@/lib/device-sync/history";
@@ -5406,7 +5407,8 @@ export function TimeTrackerTable({
       stopTime?: string,
       focusDescription: boolean = true,
       startOverride?: string,
-      onSaved?: () => void
+      onSaved?: () => void,
+      beforeQueue?: (entry:TimeEntry)=>(()=>void)|void
     ) => {
       console.log("========== START NEW TIME ENTRY ==========");
       // A response from a sync that started before this mutation must never
@@ -5424,15 +5426,10 @@ export function TimeTrackerTable({
       const timeBasedTempId = -Date.now();
       const tempId = Math.min(timeBasedTempId, lastStartTempIdRef.current - 1);
       lastStartTempIdRef.current = tempId;
-      pendingCreateEntryIdsRef.current.add(tempId);
-      recordSyncDiagnostic({ event: "timeline.create-preview", entryId: tempId,
-        fields: { running: stopTime === undefined, hasStartOverride: startOverride !== undefined } });
-      console.log(`[New Entry] Creating entry with temp ID: ${tempId}`);
 
       // Create timestamp once at the start
       const now = startOverride ?? stopTime ?? new Date().toISOString();
       const isRunning = stopTime === undefined;
-      const releaseTransition = protectEntryTransition([tempId, ...runningEntries.map(entry => entry.id)]);
 
       // Get project_id from projectName
       const project = projects.find((p) => p.name === projectName);
@@ -5446,24 +5443,19 @@ export function TimeTrackerTable({
         })
         .filter((id): id is number => id !== null);
 
-      setTimeEntries((currentEntries) => {
-        originalEntries = [...currentEntries];
-
-        // Use the temp ID generated above (NOT -Date.now() again!)
-
-        newEntry = {
-          id: tempId,
-          tempId: tempId, // Set tempId from the start so React key remains stable
-          description,
-          project_id,
-          project_name: projectName,
-          project_color: projectColor,
-          start: now,
-          stop: isRunning ? "" : stopTime || now,
-          duration: isRunning ? -1 : Math.max(0, Math.floor((Date.parse(stopTime ?? now) - Date.parse(now)) / 1000)),
-          tags,
-          tag_ids,
-        };
+      const queuedEntry:TimeEntry={
+        id:tempId,tempId,description,project_id,project_name:projectName,project_color:projectColor,
+        start:now,stop:isRunning?"":stopTime||now,
+        duration:isRunning?-1:Math.max(0,Math.floor((Date.parse(stopTime??now)-Date.parse(now))/1000)),tags,tag_ids,
+      };
+      // A caller can require a durable recovery copy before any optimistic
+      // state, transition lease or delayed request is installed.
+      const releaseRecovery=beforeQueue?.(queuedEntry);
+      pendingCreateEntryIdsRef.current.add(tempId);
+      recordSyncDiagnostic({event:"timeline.create-preview",entryId:tempId,fields:{running:isRunning,hasStartOverride:startOverride!==undefined}});
+      const releaseTransition=protectEntryTransition([tempId,...runningEntries.map(entry=>entry.id)]);
+      setTimeEntries((currentEntries)=>{
+        originalEntries=[...currentEntries];newEntry=queuedEntry;
 
         // Repair every locally-running row before introducing the new
         // canonical timer. Stopping only the first row lets stale duplicates
@@ -5733,6 +5725,7 @@ export function TimeTrackerTable({
         releaseTransition();
         pendingCreateEntryIdsRef.current.delete(tempId);
         pendingCreateCommitCallbacksRef.current.delete(tempId);
+        try{releaseRecovery?.();}catch{toast.error("Timer undo could not update local recovery. Review pending timers.");}
         setTimeEntries(originalEntries);
         setEntrySyncStatus((prev) => {
           const next = new Map(prev);
@@ -8942,7 +8935,7 @@ export function TimeTrackerTable({
           }}
           onSplitCurrent={() => { if (mobileCurrent) handleSplit(mobileCurrent); }}
           onCombineCurrent={() => { if (mobileCurrent) handleCombine(mobileCurrent); }}
-          onStart={(input,onSaved) => {
+          onStart={input => {
             if (bulk.store.hasUnsettled() || (searchOpen && (pendingEntryMutationsRef.current.size || pendingCreateEntryIdsRef.current.size || [...(descriptionDrafts?.drafts.values() ?? [])].some(draft => draft.status !== "synced")))) {
               toast.info("Finish or undo pending edits before starting a timer from search."); return false;
             }
@@ -8951,7 +8944,18 @@ export function TimeTrackerTable({
             const stop = input.minutes === null ? undefined : new Date().toISOString();
             const start = stop ? new Date(Date.parse(stop) - input.minutes! * 60000).toISOString() : undefined;
             mobileToday();
-            startNewTimeEntry(input.description, project?.name ?? "No Project", project?.color ?? "#6b7280", availableTags.filter(tag => input.tagIds.includes(tag.id)).map(tag => tag.name), stop, false, start, onSaved);
+            const preserve=(queued:TimeEntry)=>{
+              let protectedDescription=queued.description;
+              if(encryption.isE2EEEnabled&&!isEncryptedDescription(protectedDescription)){
+                const secret=encryption.getSessionKey();
+                if(!secret||!encryption.isUnlocked)throw Error("Unlock encryption before starting a timer.");
+                protectedDescription=encryptDescription(protectedDescription,secret,queued.id);
+              }
+              const namespace=`${browserTrackingBackend()}:${bulkAccount}`;
+              const protectedRow=captureProtection(namespace,queued.id,entryVersion({...queued,description:protectedDescription}),null);
+              return ()=>{const latest=localProtections(namespace).find(row=>row.id===protectedRow.id&&row.state==="active");if(latest)resolveLocal(namespace,latest);};
+            };
+            startNewTimeEntry(input.description, project?.name ?? "No Project", project?.color ?? "#6b7280", availableTags.filter(tag => input.tagIds.includes(tag.id)).map(tag => tag.name), stop, false, start,undefined,preserve);
             return true;
           }} onStop={async entry => { if(bulk.store.isLocked(entry.id)){setBulkHistoryOpen(true);return false;} mobileTimer.clear(); const stopped = await handleStopTimer(entry, () => mobileTimer.restore(entry)); if(!stopped) mobileTimer.restore(entry); return stopped; }} />}
         {(!!contextId || bulk.batches.length > 0) && <div className="flex flex-wrap items-center justify-end gap-3 pt-4 text-sm">

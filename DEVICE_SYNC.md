@@ -152,3 +152,16 @@ previous current timer at the captured click time. Confirmation replaces it with
 the returned saved entries; rejection removes the preview without overwriting
 newer authoritative data. Renewed and handed-off protections stay hidden while
 their corresponding preview is being saved, preventing duplicate recovery rows.
+
+## New timer composer ownership
+
+Mobile creation persists its protected timer before installing optimistic state or
+queueing a request. Once accepted locally, the submitted description, project and
+tags leave the composer immediately; server acknowledgments do not own a later
+composer draft. An explicit next New timer action resets the submission guard.
+Rejected or unconfirmed local acceptance retains the editable draft.
+
+Unsubmitted composer drafts use a backend/account-scoped v2 cache. Older unscoped
+v1 copies are offered for explicit resume, never silently inserted into a new
+composer or migrated across storage backends. Existing pending-timer recovery
+remains responsible for submitted timer contents.

@@ -1,6 +1,7 @@
 "use client";
 import * as React from "react";
 import { useSuggestionPages } from "@/hooks/use-suggestion-pages";
+import {browserTrackingBackend} from "@/lib/tracking-backend";
 import { deepLogFrontendHost } from "@/lib/frontend-runtime";
 import { MobileEntryDescription, MobileEntryToolbar, MobileEntryPanelButton } from "./mobile-entry-fields";
 import { MobileEntrySwipe } from "./mobile-entry-swipe";
@@ -39,7 +40,7 @@ type Props = {
   searchOpen?: boolean;
   checking?: boolean;
   onRetryCurrent?: () => void;
-  onStart: (input: MobileTimerInput, onSaved?: () => void) => boolean;
+  onStart: (input: MobileTimerInput) => boolean;
   onStop: (entry: TimeEntry) => Promise<boolean>;
   onToday: () => void;
   onEditCurrent?: () => void;
@@ -89,23 +90,9 @@ export function MobileTimeTracker({
     [tagIds, setTagIds] = React.useState<number[]>([]),
     [minutes, setMinutes] = React.useState("30m");
   const [error, setError] = React.useState("");
-  const key = account ? "deeplog.mobile-draft.v1:" + account : null;
-  const mounted = React.useRef(true);
-  const latestDraft = React.useRef({ key, description, projectId, tagIds, open });
-  latestDraft.current = { key, description, projectId, tagIds, open };
-  React.useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
-  const launchReset = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-  React.useEffect(
-    () => () => {
-      if (launchReset.current) clearTimeout(launchReset.current);
-    },
-    [],
-  );
+  const key = account ? `deeplog.mobile-draft.v2:${browserTrackingBackend()}:${account}` : null;
+  const legacyKey = account ? "deeplog.mobile-draft.v1:" + account : null;
+  const [legacyDraft,setLegacyDraft]=React.useState<{description:string;projectId:number|null;tagIds:number[];minutes?:string}|null>(null);
   const descriptionRef = React.useRef<HTMLTextAreaElement>(null);
   const [descriptionFocused, setDescriptionFocused] = React.useState(false);
   const [caret, setCaret] = React.useState(0);
@@ -140,12 +127,15 @@ export function MobileTimeTracker({
       if (!persistDraft && key) {
         try {
           localStorage.removeItem(key);
+          if(legacyKey)localStorage.removeItem(legacyKey);
+          setLegacyDraft(null);
         } catch {}
       }
       return;
     }
     loadedKey.current = null;
     skipSave.current = true;
+    setLegacyDraft(null);
     let draft;
     try {
       draft = key && persistDraft ? JSON.parse(localStorage.getItem(key) ?? "null") : null;
@@ -154,8 +144,13 @@ export function MobileTimeTracker({
     setProjectId(Number.isSafeInteger(draft?.projectId) ? draft.projectId : null);
     setTagIds(Array.isArray(draft?.tagIds) ? draft.tagIds.filter(Number.isSafeInteger) : []);
     if (typeof draft?.minutes === "string") setMinutes(draft.minutes);
+    if(persistDraft&&legacyKey){
+      try{const older=JSON.parse(localStorage.getItem(legacyKey)??"null");
+        if(typeof older?.description==="string"&&older.description)setLegacyDraft({description:older.description,projectId:Number.isSafeInteger(older.projectId)?older.projectId:null,tagIds:Array.isArray(older.tagIds)?older.tagIds.filter(Number.isSafeInteger):[],...(typeof older.minutes==="string"?{minutes:older.minutes}:{})});
+      }catch{}
+    }
     loadedKey.current = key;
-  }, [key, persistDraft]);
+  }, [key, legacyKey, persistDraft]);
   React.useEffect(() => {
     if (skipSave.current) {
       skipSave.current = false;
@@ -170,41 +165,21 @@ export function MobileTimeTracker({
     }
   }, [key, persistDraft, description, projectId, tagIds, minutes]);
   const viewport = useMobileDrawerViewport(open, true);
-  const start = (input: MobileTimerInput, clearDraft = false) => {
+  const start = (input: MobileTimerInput) => {
     if (launching.current || locked || !account) return;
     launching.current = true;
-    const completed = () => {
-      const latest = latestDraft.current;
-      const matches =
-        latest.key === key &&
-        latest.description === input.description &&
-        latest.projectId === input.projectId &&
-        JSON.stringify(latest.tagIds) === JSON.stringify(input.tagIds);
-      if (matches && !latest.open && mounted.current) {
-        setDescription("");
-        setProjectId(null);
-        setTagIds([]);
-      }
-      if (key) {
-        try {
-          const cached = JSON.parse(localStorage.getItem(key) ?? "null");
-          if (
-            cached?.description === input.description &&
-            cached?.projectId === input.projectId &&
-            JSON.stringify(cached?.tagIds) === JSON.stringify(input.tagIds)
-          )
-            localStorage.removeItem(key);
-        } catch {}
-      }
-    };
-    if ((clearDraft ? onStart(input, completed) : onStart(input)) === false) {
+    try {
+      if (onStart(input) === false) { launching.current = false; return; }
+    } catch {
       launching.current = false;
+      setError("The timer start could not be confirmed. Your draft is kept. Check the timer before trying again.");
       return;
     }
+    // The accepted action now belongs to the timer queue and its recovery state.
+    // Server acknowledgments must never own or clear a later composer draft.
+    setDescription(""); setProjectId(null); setTagIds([]); setCaret(0); setHighlighted(0);
+    if (key) { try { localStorage.removeItem(key); } catch {} }
     setOpen(false);
-    launchReset.current = setTimeout(() => {
-      launching.current = false;
-    }, 700);
   };
   const currentProject = projects.find(project => project.id === current?.project_id);
   const currentProjectName = current?.project_name || currentProject?.name || (current?.project_id != null ? "Project" : "No Project");
@@ -228,6 +203,7 @@ export function MobileTimeTracker({
                 className="size-11 shrink-0 rounded-full bg-foreground p-0 text-background hover:bg-foreground/90"
                 onClick={() => {
                   if (!current && checking && unavailable) { onRetryCurrent?.(); return; }
+                  launching.current = false;
                   setManual(false);
                   setOpen(true);
                 }}
@@ -274,11 +250,19 @@ export function MobileTimeTracker({
               setError("");
               start(
                 { description, projectId, tagIds, minutes: manual ? seconds! / 60 : null },
-                true,
               );
             }}
             className="flex min-h-0 flex-1 flex-col gap-2"
           >
+            {legacyDraft&&!description&&projectId===null&&!tagIds.length&&<div className="flex shrink-0 flex-wrap items-center gap-2 text-xs text-muted-foreground" aria-label="Older saved draft">
+              <span>Older saved draft available</span>
+              <button type="button" className="text-primary hover:underline" onClick={()=>{
+                setDescription(legacyDraft.description);setProjectId(legacyDraft.projectId);setTagIds(legacyDraft.tagIds);if(legacyDraft.minutes)setMinutes(legacyDraft.minutes);
+                try{if(key){localStorage.setItem(key,JSON.stringify(legacyDraft));if(legacyKey)localStorage.removeItem(legacyKey);}}catch{}
+                setLegacyDraft(null);descriptionRef.current?.focus({preventScroll:true});
+              }}>Resume saved draft</button>
+              <button type="button" className="hover:underline" onClick={()=>{try{if(legacyKey)localStorage.removeItem(legacyKey);}catch{}setLegacyDraft(null);}}>Discard old draft</button>
+            </div>}
             <MobileEntryDescription
               inputRef={descriptionRef}
               aria-controls={!picker && suggestions.length ? "mobile-timer-suggestions" : undefined}
