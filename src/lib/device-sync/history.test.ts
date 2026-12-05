@@ -23,3 +23,7 @@ it("preserves pending deletions and separate local versions of one entry",()=>{
  const first=draft(41,"2026-01-01T12:00:00Z"),second={...first,id:"other-draft",base:first.value,value:null};
  expect(timerHistoryRows([entry(41,"2026-01-01T11:00:00Z")],[first,second],new Map()).map(row=>row.kind)).toEqual(["local","local","saved"]);
 });
+it("renders one copy of a protection briefly present in both local and shared lists",()=>{
+ const row=draft(-41,"2026-01-01T12:00:00Z");
+ expect(timerHistoryRows([], [row,{...row}],new Map())).toHaveLength(1);
+});

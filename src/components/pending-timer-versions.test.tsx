@@ -102,7 +102,7 @@ it("shows direct desktop actions for ordinary local changes",async()=>{
 
 it("renders recovered local copies directly in time history after remount without a floating review button",async()=>{
  const sync=state(),row=captureProtection("toggl:17:31",-41,{...value,id:-41,stop:"2026-01-01T11:00:00Z",duration:3600},null);sync.versions=[row];sync.device=row.device;
- const render=()=>root.render(<PendingTimerVersions sync={sync} liveIds={new Map()} onRestored={()=>{}}>{renderRow=><section aria-label="Time history">{sync.versions.map(renderRow)}</section>}</PendingTimerVersions>);
+ const render=()=>root.render(<PendingTimerVersions sync={sync} liveIds={new Map()} onRestored={()=>{}}>{renderRow=><section aria-label="Time history">{sync.versions.map(row=>renderRow(row))}</section>}</PendingTimerVersions>);
  await act(async()=>render());
  const history=document.querySelector('[aria-label="Time history"]')!;
  expect(history.textContent).toContain(value.description);expect(history.textContent).toContain("Not saved");expect(history.textContent).toContain("Use local");
@@ -117,7 +117,7 @@ it("renders recovered local copies directly in time history after remount withou
 async function mountInline() {
  const sync=state(),row=captureProtection("toggl:17:31",-41,{...value,id:-41,stop:"2026-01-01T11:00:00Z",duration:3600},null);
  sync.versions=[row];sync.device=row.device;
- await act(async()=>root.render(<PendingTimerVersions sync={sync} liveIds={new Map()} onRestored={()=>{}}>{renderRow=><section aria-label="Time history">{sync.versions.map(renderRow)}</section>}</PendingTimerVersions>));
+ await act(async()=>root.render(<PendingTimerVersions sync={sync} liveIds={new Map()} onRestored={()=>{}}>{renderRow=><section aria-label="Time history">{sync.versions.map(row=>renderRow(row))}</section>}</PendingTimerVersions>));
  return {sync,row};
 }
 it("optimistically applies a local timer inline and rolls back failed saves without a modal",async()=>{
@@ -157,7 +157,7 @@ it("shows a desktop comparison for a shared change in the loaded history and set
  sync.claim.mockImplementation(async row=>{const owned={...row,id:crypto.randomUUID(),device:sync.device,version:1};putProtection("toggl:17:31",owned);return owned;});
  api.mockImplementation(async(_url,init)=>Response.json(init?{...foreign.value,id:41}:value));
  const loaded={...value,stop:"",project_name:"No Project",project_color:"#666666",tags:[]};
- await act(async()=>root.render(<PendingTimerVersions sync={sync} liveIds={new Map()} loadedEntries={[loaded]} onRestored={()=>{}}>{renderRow=><section>{sync.remoteVersions.map(renderRow)}</section>}</PendingTimerVersions>));
+ await act(async()=>root.render(<PendingTimerVersions sync={sync} liveIds={new Map()} loadedEntries={[loaded]} onRestored={()=>{}}>{renderRow=><section>{sync.remoteVersions.map(row=>renderRow(row))}</section>}</PendingTimerVersions>));
  expect(document.querySelector('[data-inline-timer-comparison]')?.textContent).toContain("Saved version");
  expect(document.querySelector('[data-inline-timer-comparison]')?.textContent).toContain("Proposed device activity");
  await act(async()=>document.querySelector<HTMLButtonElement>('[data-desktop-recovery-actions] button')!.click());
@@ -165,7 +165,47 @@ it("shows a desktop comparison for a shared change in the loaded history and set
 });
 it("lets this device keep the saved version of another device's pending change",async()=>{
  const sync=state(),foreign={...captureProtection("toggl:17:31",41,value,value),device:"00000000-0000-4000-8000-000000000091"};sync.remoteVersions=[foreign];
- await act(async()=>root.render(<PendingTimerVersions sync={sync} liveIds={new Map()} onRestored={()=>{}}>{renderRow=><section>{sync.remoteVersions.map(renderRow)}</section>}</PendingTimerVersions>));
+ await act(async()=>root.render(<PendingTimerVersions sync={sync} liveIds={new Map()} onRestored={()=>{}}>{renderRow=><section>{sync.remoteVersions.map(row=>renderRow(row))}</section>}</PendingTimerVersions>));
  await act(async()=>document.querySelectorAll<HTMLButtonElement>('[data-desktop-recovery-actions] button')[1].click());
  expect(sync.resolveRemote).toHaveBeenCalledWith(foreign);expect(sync.resolve).not.toHaveBeenCalled();expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it.each([false,true])("aligns pending desktop cells with the normal table header (fullscreen %s)",async fullscreen=>{
+ const sync=state(),row=captureProtection("toggl:17:31",-41,{...value,id:-41,stop:"2026-01-01T11:00:00Z",duration:3600},null);sync.versions=[row];sync.device=row.device;
+ await act(async()=>root.render(<PendingTimerVersions sync={sync} liveIds={new Map()} projects={[{id:7,name:"Example project",color:"#123456"}]} onRestored={()=>{}} timeZone="UTC">{render=><table><tbody>{render({...row,value:{...row.value!,project_id:7}},{fullscreen})}</tbody></table>}</PendingTimerVersions>));
+ const desktop=document.querySelector<HTMLTableRowElement>('[data-desktop-pending-timer-row]')!;
+ expect(desktop.cells).toHaveLength(9);expect(desktop.cells[2].textContent).toBe("2026-01-01");
+ expect(desktop.cells[fullscreen?4:3].textContent).toContain(value.description);expect(desktop.cells[fullscreen?3:4].textContent).toContain("Example project");
+ expect(desktop.cells[5].textContent).toContain("No tags");expect(desktop.cells[7].textContent).toBe("01:00:00");expect(desktop.querySelector('.rounded-xl')).toBeNull();
+});
+it("immediately applies a display overlay and restores pending actions after a rejected request",async()=>{
+ const sync=state(),row=captureProtection("toggl:17:31",-41,{...value,id:-41,stop:"2026-01-01T11:00:00Z",duration:3600},null);sync.versions=[row];sync.device=row.device;
+ const rollback=vi.fn(),commit=vi.fn(),apply=vi.fn(()=>({rollback,commit}));let finish!:(response:Response)=>void;
+ api.mockImplementation(()=>new Promise<Response>(resolve=>{finish=resolve;}));
+ await act(async()=>root.render(<PendingTimerVersions sync={sync} liveIds={new Map()} onApply={apply} onRestored={()=>{}}>{render=><table><tbody>{render(row,{fullscreen:false})}</tbody></table>}</PendingTimerVersions>));
+ await act(async()=>document.querySelector<HTMLButtonElement>('[data-desktop-pending-timer-row] [data-desktop-recovery-actions] button')!.click());
+ expect(apply).toHaveBeenCalledWith(row,expect.any(String));expect(document.querySelector('[data-desktop-pending-timer-row]')).toBeNull();expect(commit).not.toHaveBeenCalled();
+ await act(async()=>finish(Response.json({error:"Save rejected"},{status:503})));
+ expect(rollback).toHaveBeenCalledOnce();
+ sync.versions=localProtections("toggl:17:31").filter(row=>row.state==="active");
+ await act(async()=>root.render(<PendingTimerVersions sync={sync} liveIds={new Map()} onApply={apply} onRestored={()=>{}}>{render=><table><tbody>{sync.versions.map(row=>render(row,{fullscreen:false}))}</tbody></table>}</PendingTimerVersions>));
+ expect(document.querySelector('[data-desktop-pending-timer-row]')).not.toBeNull();expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+it("commits the acknowledged entry directly instead of waiting for a history refresh",async()=>{
+ const sync=state(),row=captureProtection("toggl:17:31",-41,{...value,id:-41,stop:"2026-01-01T11:00:00Z",duration:3600},null);sync.versions=[row];sync.device=row.device;
+ const rollback=vi.fn(),commit=vi.fn(),refresh=vi.fn();respond(()=>Response.json({...row.value,id:43}));
+ await act(async()=>root.render(<PendingTimerVersions sync={sync} liveIds={new Map()} onApply={()=>({rollback,commit})} onRestored={refresh}>{render=><table><tbody>{render(row,{fullscreen:false})}</tbody></table>}</PendingTimerVersions>));
+ await act(async()=>document.querySelector<HTMLButtonElement>('[data-desktop-pending-timer-row] [data-desktop-recovery-actions] button')!.click());
+ expect(commit).toHaveBeenCalledWith(expect.objectContaining({id:43,description:value.description}),null);expect(refresh).not.toHaveBeenCalled();expect(rollback).not.toHaveBeenCalled();
+});
+it("does not flash a duplicate recovery card while another device's version is handed off",async()=>{
+ const sync=state(),foreign={...captureProtection("toggl:17:31",41,{...value,stop:"2026-01-01T11:00:00Z",duration:3600},value),device:"00000000-0000-4000-8000-000000000091"};sync.remoteVersions=[foreign];
+ let handoff!:(row:typeof foreign)=>void;sync.claim.mockImplementation(()=>new Promise(resolve=>{handoff=resolve;}));
+ const apply=()=>({rollback:vi.fn(),commit:vi.fn()});
+ const render=()=>root.render(<PendingTimerVersions sync={sync} liveIds={new Map()} onApply={apply} onRestored={()=>{}}>{row=><table><tbody>{[...sync.versions,...sync.remoteVersions].map(version=>row(version,{fullscreen:false}))}</tbody></table>}</PendingTimerVersions>);
+ await act(async()=>render());await act(async()=>document.querySelector<HTMLButtonElement>('[data-desktop-pending-timer-row] [data-desktop-recovery-actions] button')!.click());
+ const owned={...foreign,id:crypto.randomUUID(),device:sync.device};sync.versions=[owned];sync.remoteVersions=[];
+ await act(async()=>render());expect(document.querySelector('[data-desktop-pending-timer-row]')).toBeNull();expect(document.querySelector('[data-mobile-pending-timer-row]')).toBeNull();
+ putProtection("toggl:17:31",owned);api.mockResolvedValue(Response.json({error:"Try again"},{status:503}));
+ await act(async()=>handoff(owned));
 });

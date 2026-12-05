@@ -65,11 +65,12 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
     const changed=()=>refresh();
     const settled=(event:Event)=>{const id=(event as CustomEvent<{entryId:number}>).detail.entryId;seen.current.delete(id);live.current.release?.(id);refresh();};
     const visible=()=>{if(document.visibilityState==="visible")void run();};
+    const localChanged=()=>{refresh();visible();};
     const timer=setInterval(()=>void run(),10000);
-    window.addEventListener("deeplog-protection-settled",settled);window.addEventListener(PROTECTIONS_CHANGED,changed);window.addEventListener(PROTECTIONS_DIRTY,visible);
+    window.addEventListener("deeplog-protection-settled",settled);window.addEventListener(PROTECTIONS_CHANGED,changed);window.addEventListener(PROTECTIONS_DIRTY,localChanged);
     window.addEventListener("online",visible);window.addEventListener("focus",visible);window.addEventListener("storage",changed);
     document.addEventListener("visibilitychange",visible);refresh();void run();
-    return()=>{disposed=true;clearInterval(timer);window.removeEventListener("deeplog-protection-settled",settled);window.removeEventListener(PROTECTIONS_CHANGED,changed);window.removeEventListener(PROTECTIONS_DIRTY,visible);window.removeEventListener("online",visible);window.removeEventListener("focus",visible);window.removeEventListener("storage",changed);document.removeEventListener("visibilitychange",visible);};
+    return()=>{disposed=true;clearInterval(timer);window.removeEventListener("deeplog-protection-settled",settled);window.removeEventListener(PROTECTIONS_CHANGED,changed);window.removeEventListener(PROTECTIONS_DIRTY,localChanged);window.removeEventListener("online",visible);window.removeEventListener("focus",visible);window.removeEventListener("storage",changed);document.removeEventListener("visibilitychange",visible);};
   },[account,refresh]);
   const resolve=async(row:ProtectedVersion)=>{
     setBusy(true);
