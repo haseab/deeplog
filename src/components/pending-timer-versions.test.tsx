@@ -5,6 +5,7 @@ import {afterEach,beforeEach,expect,it,vi} from "vitest";
 import {PendingTimerVersions} from "./pending-timer-versions";
 import {captureProtection,localProtections} from "@/lib/device-sync/local";
 import {entryVersion,sharedMetadata} from "@/lib/device-sync/model";
+vi.mock("@/contexts/encryption-context",()=>({useEncryptionContext:()=>({getSessionKey:()=>null,isUnlocked:false})}));
 const api=vi.hoisted(()=>vi.fn());vi.mock("@/lib/api-fetch",()=>({apiFetch:api}));
 const value=entryVersion({id:41,description:"Example local activity",start:"2026-01-01T10:00:00Z",stop:null,duration:-1});
 const current={...value,id:90,start:"2026-01-01T11:00:00Z",description:"Current activity"};
@@ -56,4 +57,14 @@ it("blocks creating a duplicate when an earlier request may already have saved",
  const sync=state(),row=captureProtection("toggl:17:31",-41,{...value,id:-41},null);sync.versions=[{...row,dispatched:true}];sync.device=row.device;
  respond(()=>Response.json(value));await act(async()=>root.render(<PendingTimerVersions sync={sync} liveIds={new Map()} onRestored={()=>{}}/>));await click("Review pending timers (1)");await click(`Review local timer: ${value.description}`);expect(document.body.textContent).toContain("may already have been saved");
  expect([...document.querySelectorAll<HTMLButtonElement>("button")].find(b=>b.textContent==="Use local timer")?.disabled).toBe(true);
+});
+
+it("shares the existing bottom-right recovery dock and keeps device details out of the timeline",async()=>{
+ const {DescriptionDraftsProvider}=await import("@/contexts/description-drafts-context");
+ const sync=state();sync.waitingFor=1;const row=captureProtection("toggl:17:31",-41,{...value,id:-41},null);sync.versions=[row];sync.device=row.device;
+ await act(async()=>root.render(<DescriptionDraftsProvider><main data-timeline><PendingTimerVersions sync={sync} liveIds={new Map()} onRestored={()=>{}}/><p>Timeline entries</p></main></DescriptionDraftsProvider>));
+ const dock=document.querySelector('[aria-label="Local changes and recovery"]')!;
+ expect(dock.className).toContain("fixed bottom-16 right-4");expect(dock.textContent).toContain("Review 1 timer");expect(dock.querySelector('[aria-label="Description recovery history"]')).not.toBeNull();
+ expect(document.querySelector('[data-pending-timer-fallback]')).toBeNull();expect(document.querySelector('[data-timeline]')!.textContent).toBe("Timeline entries");expect(document.body.textContent).not.toContain("waiting for confirmation");
+ await click("Review pending timers (1)");expect(document.body.textContent).toContain("waiting for confirmation from 1 other device");
 });

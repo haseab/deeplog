@@ -1,5 +1,8 @@
 "use client";
 import * as React from "react";
+import { createPortal } from "react-dom";
+import { AlertTriangle, Laptop } from "lucide-react";
+import { ReviewControlsContext } from "@/contexts/review-controls-context";
 import { Dialog,DialogContent,DialogHeader,DialogTitle,DialogDescription } from "./ui/dialog";
 import { Button } from "./ui/button";
 import { MobileEntrySwipe } from "./mobile-entry-swipe";
@@ -14,6 +17,7 @@ import type { Project } from "@/types";
 
 type Props={sync:ReturnType<typeof useDeviceProtections>;liveIds:Map<number,string>;onRestored:(entryId:number)=>void;projects?:Project[];timeZone?:string};
 export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],timeZone=Intl.DateTimeFormat().resolvedOptions().timeZone}:Props) {
+  const reviewControls=React.useContext(ReviewControlsContext);
   const [open,setOpen]=React.useState(false),[selected,setSelected]=React.useState<ProtectedVersion|null>(null);
   const [saved,setSaved]=React.useState<EntryVersion|null>(null),[current,setCurrent]=React.useState<EntryVersion|null>(null);
   const [busy,setBusy]=React.useState(false),[error,setError]=React.useState("");
@@ -67,12 +71,17 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],timeZo
     if(!discard||working.current)return;working.current=true;setBusy(true);setError("");
     try{await sync.resolve(discard);setDiscard(null);setSelected(null);}catch(e){setError(e instanceof Error?e.message:"Could not discard the local version.");}finally{working.current=false;setBusy(false);}
   };
-  return <div className="space-y-2 px-2 text-sm" data-pending-timers>
-    {(sync.versions.length>0||sync.remote.length>0)&&<Button variant="outline" size="sm" onClick={()=>setOpen(true)}>Review pending timers ({sync.versions.length+sync.remote.length})</Button>}
-    {sync.waitingFor>0&&<p role="status">Saved changes are waiting for confirmation from {sync.waitingFor} other {sync.waitingFor===1?"device":"devices"}.</p>}
-    {sync.error&&<p role="status" className="text-amber-700">{sync.error}</p>}
+  const count=sync.versions.length+sync.remote.length;
+  const control=(count>0||sync.waitingFor>0||sync.error)?<Button variant="outline" size="sm" onClick={()=>setOpen(true)} aria-label={count>0?`Review pending timers (${count})`:sync.error?"Review timer sync error":"Review device confirmation"}>
+    {count>0||sync.error?<AlertTriangle aria-hidden className="mr-2 h-4 w-4 text-amber-500"/>:<Laptop aria-hidden className="mr-2 h-4 w-4 text-muted-foreground"/>}
+    {count>0?`Review ${count} ${count===1?"timer":"timers"}`:sync.error?"Timer sync issue":`Devices (${sync.waitingFor})`}
+  </Button>:null;
+  return <>
+    {reviewControls?createPortal(control,reviewControls):control&&<div className="fixed bottom-16 right-4 z-40 rounded-md border bg-background p-2 shadow-sm" data-pending-timer-fallback>{control}</div>}
     <Dialog open={open} onOpenChange={setOpen}><DialogContent className="max-h-[90dvh] overflow-y-auto p-0 sm:max-w-2xl">
       <DialogHeader className="px-5 pt-6"><DialogTitle>Local changes</DialogTitle><DialogDescription>Swipe a row to use its local version or keep the saved version. Using a running local timer stops the current timer and makes the local one run.</DialogDescription></DialogHeader>
+      {sync.waitingFor>0&&<p role="status" className="px-5 text-sm text-muted-foreground">Saved changes are waiting for confirmation from {sync.waitingFor} other {sync.waitingFor===1?"device":"devices"}.</p>}
+      {sync.error&&<p role="status" className="px-5 text-sm text-amber-700">{sync.error}</p>}
       <div className="divide-y border-y" data-pending-timer-rows>
         {sync.versions.map(row=><MobileEntrySwipe key={row.id} disabled={busy||saving(row)} fullSwipeLabel="Release to use local" onStart={()=>void restore(row)} actions={<>
           <button type="button" className="flex-1 bg-emerald-600 px-3 text-sm font-semibold text-white disabled:opacity-50" disabled={busy||saving(row)||!row.value||(row.entryId<0&&row.dispatched)} onClick={()=>void restore(row)}>Use local</button>
@@ -90,5 +99,5 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],timeZo
       {error&&<p role="alert" className="px-5 text-sm text-amber-700">{error}</p>}
       <p className="px-5 pb-5 text-xs text-muted-foreground">Pending contents stay on this device until saved or discarded.</p>
     </DialogContent></Dialog>
-  </div>;
+  </>;
 }

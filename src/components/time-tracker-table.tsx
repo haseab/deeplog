@@ -8901,7 +8901,7 @@ export function TimeTrackerTable({
     handleDateChange({from: day, to: day});
   };
 
-  // Description drafts already have their own bottom-right review control.
+  // Pending timers and description drafts share the bottom-right recovery dock.
   // Keep the toolbar status focused on entry writes and server refreshes.
   const statuses = [...entrySyncStatus.values()];
   const failedEntry = [...entrySyncStatus].find(([, status]) => status === "error")?.[0];
