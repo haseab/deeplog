@@ -1573,6 +1573,10 @@ const MemoizedTableRow = React.memo(
       selectedRows.size > 0 || hoveredRowIndex === rowIndex;
 
     const reviewPending = (event: React.SyntheticEvent) => {
+      if(entry.recoverySaving){
+        if(event.type==="keydown"&&(event as React.KeyboardEvent).key==="Tab")return;
+        event.preventDefault();event.stopPropagation();return;
+      }
       if ((event.target as HTMLElement).closest("[data-mobile-entry-drawer]")) return;
       if (!entry.bulkLocked || (event.target as HTMLElement).closest('input[type="checkbox"], [data-bulk-status], [data-entry-selection], td:nth-child(2)')) return;
       event.preventDefault(); event.stopPropagation(); onRetrySync(entry.id);
@@ -1586,7 +1590,7 @@ const MemoizedTableRow = React.memo(
           onClickCapture={reviewPending}
           onDoubleClickCapture={reviewPending}
           onKeyDownCapture={reviewPending}
-          title={entry.bulkPendingDelete ? "Pending deletion. Review bulk edits to undo." : entry.bulkLocked ? "Pending bulk edit. Click to review." : undefined}
+          title={entry.recoverySaving?"Saving local changes. Waiting for server confirmation.":entry.bulkPendingDelete ? "Pending deletion. Review bulk edits to undo." : entry.bulkLocked ? "Pending bulk edit. Click to review." : undefined}
           className={cn(
             isRunningTimeEntry(entry) ? "hidden" : "md:hidden hover:bg-accent/20 border-border/40 group",
             entry.bulkPendingDelete && "opacity-50 [&_td]:line-through",
@@ -1635,7 +1639,7 @@ const MemoizedTableRow = React.memo(
           onClickCapture={reviewPending}
           onDoubleClickCapture={reviewPending}
           onKeyDownCapture={reviewPending}
-          title={entry.bulkPendingDelete ? "Pending deletion. Review bulk edits to undo." : entry.bulkLocked ? "Pending bulk edit. Click to review." : undefined}
+          title={entry.recoverySaving?"Saving local changes. Waiting for server confirmation.":entry.bulkPendingDelete ? "Pending deletion. Review bulk edits to undo." : entry.bulkLocked ? "Pending bulk edit. Click to review." : undefined}
           className={cn(
             "hidden md:table-row hover:bg-accent/20 border-border/40 group hover:shadow-sm",
             entry.bulkPendingDelete && "opacity-50 [&_td]:line-through",
@@ -1911,6 +1915,7 @@ const MemoizedTableRow = React.memo(
       prevEntry.duration === nextEntry.duration &&
       prevEntry.syncStatus === nextEntry.syncStatus &&
       prevEntry.bulkLocked === nextEntry.bulkLocked &&
+      prevEntry.recoverySaving === nextEntry.recoverySaving &&
       prevEntry.bulkPendingDelete === nextEntry.bulkPendingDelete &&
       (prevEntry.tags?.length || 0) === (nextEntry.tags?.length || 0) &&
       (prevEntry.tags || []).every((tag, i) => tag === (nextEntry.tags || [])[i]) &&
@@ -2383,7 +2388,7 @@ export function TimeTrackerTable({
   // Decrypt entries when E2EE is enabled and unlocked
   const getCurrentEntries = React.useCallback(() => {
     const timeEntries = previewRecovery(bulk.store.overlay(timeEntriesRef.current),Array.from(recoveryPreviews.values())).map(entry => {
-      if (entry.bulkLocked) return entry;
+      if (entry.bulkLocked||entry.recoverySaving) return entry;
       const description = descriptionDrafts?.getDescription(entry.id, entry.description) ?? entry.description;
       return description === entry.description ? entry : { ...entry, description };
     });
@@ -2398,7 +2403,7 @@ export function TimeTrackerTable({
 
     // Create a hash of relevant properties to detect changes
     const createHash = (entry: TimeEntry) =>
-      `${entry.id}:${entry.description}:${entry.start}:${entry.stop}:${entry.duration}:${entry.project_id}:${entry.syncStatus}:${entry.bulkLocked}:${entry.bulkPendingDelete}:${JSON.stringify(entry.tags)}:${JSON.stringify(entry.tag_ids)}`;
+      `${entry.id}:${entry.description}:${entry.start}:${entry.stop}:${entry.duration}:${entry.project_id}:${entry.syncStatus}:${entry.recoverySaving}:${entry.bulkLocked}:${entry.bulkPendingDelete}:${JSON.stringify(entry.tags)}:${JSON.stringify(entry.tag_ids)}`;
 
     // Map entries, reusing cached decrypted versions when possible
     const newDecryptedEntries = timeEntries.map((entry) => {
@@ -9198,7 +9203,7 @@ export function TimeTrackerTable({
                       navigateFromDescription={navigateFromDescription}
                       registerProjectSelector={registerProjectSelector}
                       isNewlyLoaded={newlyLoadedEntries.has(entry.id)}
-                      syncStatus={entry.bulkLocked ? entry.syncStatus : entrySyncStatus.get(entry.id)}
+                      syncStatus={entry.bulkLocked||entry.recoverySaving ? entry.syncStatus : entrySyncStatus.get(entry.id)}
                       aiSummaryStatus={entryAiSummaryStatus.get(entry.id)}
                       onRetrySync={retryEntry}
                       isFullscreen={isFullscreen}
