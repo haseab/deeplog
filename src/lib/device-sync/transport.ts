@@ -1,6 +1,7 @@
 import { browserTrackingBackend, TRACKING_BACKEND_HEADER } from "@/lib/tracking-backend";
 import { baseline, captureProtection, localProtections, putProtection, removeLocalProtection, syncDevice, syncWriter, observeEntries, observeCurrent } from "./local";
 import { entryVersion, sharedMetadata, validLedger, type ProtectionLedger, type SharedProtection, type ProtectedVersion, validVersion } from "./model";
+import { readTimerResponse } from "./response";
 export const PROTECTIONS_CHANGED = "deeplog-protections-changed";
 let context: {account:string;token:string|null;backend:string} | undefined;
 let shared: SharedProtection[] = [];
@@ -35,7 +36,7 @@ async function performExchange(operation: "list" | "publish" | "resolve" | "ack"
   const response=await fetch("/api/tracking/protections",{method:operation==="list"?"GET":"POST",headers,
     ...(operation!=="list"?{body:JSON.stringify({operation,rows:wire,sequence:nextSequence(namespace),...(acknowledgedLedger?{ledger:acknowledgedLedger}:{})})}:{}),cache:"no-store",signal:AbortSignal.timeout(20000)});
   if(selected!==context||selected.token!==localStorage.getItem("toggl_session_token")||selected.backend!==browserTrackingBackend())throw new Error("The timer account changed. Reopen this view.");
-  const data=await response.json();
+  const data=await readTimerResponse(response,"Pending timer sync") as ProtectionLedger & {account:string;error?:string};
   if(!response.ok) {
     if(response.status===409&&operation==="publish")for(const item of wire){const local=localProtections(namespace).find(d=>d.id===item.id);if(local?.state==="active")putProtection(namespace,{...local,protectionInvalid:true});}
     throw new Error(data.error??"Could not sync timer protection.");

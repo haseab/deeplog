@@ -3,7 +3,8 @@ import * as React from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "./ui/dialog";
 import { Button } from "./ui/button";
 import { apiFetch } from "@/lib/api-fetch";
-import { entryVersion, type EntryVersion, type ProtectedVersion } from "@/lib/device-sync/model";
+import { entryVersion, validVersion, type EntryVersion, type ProtectedVersion } from "@/lib/device-sync/model";
+import { readTimerResponse } from "@/lib/device-sync/response";
 import { recheckLocalProtection, localProtections } from "@/lib/device-sync/local";
 import { browserTrackingBackend } from "@/lib/tracking-backend";
 import { isEncryptedDescription } from "@/lib/ai-summary";
@@ -15,7 +16,7 @@ export function PendingTimerVersions({sync,liveIds,onRestored}:{sync:ReturnType<
   const [canRestore,setCanRestore]=React.useState(false);
   const review=async(row:ProtectedVersion)=>{
     setSelected(row);setSaved(null);setError("");setBusy(true);setCanRestore(false);
-    try{if(row.entryId>0){const response=await apiFetch(`/api/time-entries/${row.entryId}`);if(!response.ok)throw Error("Could not read the saved timer. Your local pending timer is retained.");setSaved(entryVersion(await response.json()));}setCanRestore(true);}
+    try{if(row.entryId>0){const response=await apiFetch(`/api/time-entries/${row.entryId}`);if(!response.ok)throw Error("Could not read the saved timer. Your local pending timer is retained.");const value=entryVersion(await readTimerResponse(response,"Saved timer") as EntryVersion);if(!validVersion(value)||value.id!==row.entryId)throw Error("The saved timer could not be verified. Your local pending timer is retained.");setSaved(value);}setCanRestore(true);}
     catch(e){setError(e instanceof Error?e.message:"Could not read the saved timer.");}
     finally{setBusy(false);}
   };
@@ -32,7 +33,10 @@ export function PendingTimerVersions({sync,liveIds,onRestored}:{sync:ReturnType<
       const value=fresh.value!;
       const body=fresh.entryId>0?{...value,_deeplog_expected:saved&&{start:saved.start,stop:saved.stop,description:saved.description,project_id:saved.project_id,tag_ids:saved.tag_ids}}:{...value,stop:value.stop??new Date().toISOString()};
       const response=await apiFetch(fresh.entryId>0?`/api/time-entries/${fresh.entryId}`:"/api/time-entries",{method:fresh.entryId>0?"PATCH":"POST",headers:{"Content-Type":"application/json","x-toggl-session-token":localStorage.getItem("toggl_session_token")??"",...(fresh.createRequestId?{"x-deeplog-request-id":fresh.createRequestId}:{})},body:JSON.stringify(body)});
-      if(!response.ok){const result=await response.json();throw Error(result.error??"The saved timer changed. Review it again before saving.");}
+      const result=await readTimerResponse(response,"Timer save") as {error?:string;createdEntry?:Partial<EntryVersion>} & Partial<EntryVersion>;
+      if(!response.ok)throw Error(result.error??"The saved timer changed. Review it again before saving.");
+      const confirmed=entryVersion({...result.createdEntry??result,id:(result.createdEntry??result).id??0});
+      if(confirmed.id<=0||!validVersion(confirmed))throw Error("The server did not confirm the saved timer. Your local pending timer is retained for review.");
       // Read the latest local journal revision; the acknowledgement advances it.
       await sync.discardSaved(fresh.id);setSelected(null);onRestored(fresh.entryId);
     }catch(e){
