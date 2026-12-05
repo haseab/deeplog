@@ -7,6 +7,7 @@ vi.mock("@/lib/toggl-fetch",()=>({togglFetch:mock.upstream}));
 vi.mock("@/app/api/time-entries/session-utils",()=>({setupSessionApi:async(request:NextRequest)=>{if(!request.headers.get("x-toggl-session-token"))throw Error("Session required");return {userId:17,workspaceId:31,sessionToken:request.headers.get("x-toggl-session-token"),organizationId:51,profileTimeZone:"UTC"};},createErrorResponse:(error:string,status=500)=>Response.json({error},{status})}));
 import {POST as publish,GET as list} from "@/app/api/tracking/protections/route";
 import {PATCH} from "@/app/api/time-entries/[id]/route";
+import {protectEntryWrite} from "./guard";
 import {entryVersion,sharedMetadata} from "./model";
 const phone="00000000-0000-4000-8000-000000000091",laptop="00000000-0000-4000-8000-000000000092";
 const id="00000000-0000-4000-8000-000000000093";
@@ -60,4 +61,17 @@ it("validates ledger acknowledgments and forwards the verified account",async()=
   mock.rpc.mockClear();
   expect((await publish(request("tracking/protections",phone,"invented-session-a",{operation:"ack",sequence:3,rows:[]}))).status).toBe(400);
   expect(mock.rpc).not.toHaveBeenCalled();
+});
+
+it("allows recovery of a completed timer while another device has a new pending timer",async()=>{
+  mock.rpc.mockResolvedValue({data:{ledger:id,sequence:0,devices:[],versions:[{...row,entryId:null,scope:"timer"}]},error:null});
+  const session={sessionToken:"invented-session-a",userId:17,workspaceId:31,organizationId:51,profileTimeZone:"UTC"};
+  await expect(protectEntryWrite(request("time-entries",laptop),session,null,false)).resolves.toEqual({_deeplog_device:laptop});
+  await expect(protectEntryWrite(request("time-entries",laptop),session,null,true)).rejects.toThrow("pending version on another device");
+});
+
+it("does not let a foreign completed draft block an unrelated new running timer",async()=>{
+  mock.rpc.mockResolvedValue({data:{ledger:id,sequence:0,devices:[],versions:[{...row,entryId:null,scope:"entry"}]},error:null});
+  const session={sessionToken:"invented-session-a",userId:17,workspaceId:31,organizationId:51,profileTimeZone:"UTC"};
+  await expect(protectEntryWrite(request("time-entries",laptop),session,null,true)).resolves.toEqual({_deeplog_device:laptop});
 });

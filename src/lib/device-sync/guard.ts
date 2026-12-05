@@ -13,7 +13,9 @@ export async function protectEntryWrite(request: NextRequest, session: SessionAp
   const versions = await (await protectionStore(session)).call("inspect",device);
   const selected = versions.versions.find(d=>d.id===id);
   if (id && (!selected || selected.state!=="active" || selected.device!==device)) throw new TrackingError("This timer protection was released. Recheck the saved timer before retrying.",409);
-  if (versions.versions.some(d=>d.state==="active" && d.id !== id && d.device !== device && (d.entryId===entryId || (runningCreate && d.scope==="timer")))) {
+  // New timers all have a null entry reference. They are independent entries,
+  // not a shared identity. Only running-timer transitions share timer scope.
+  if (versions.versions.some(d=>d.state==="active" && d.id !== id && d.device !== device && ((entryId!==null && d.entryId===entryId) || (runningCreate && d.scope==="timer")))) {
     throw new TrackingError("This timer has a pending version on another device. Review Pending timers before changing it.",409);
   }
   return {

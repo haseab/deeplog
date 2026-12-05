@@ -5608,7 +5608,9 @@ export function TimeTrackerTable({
               const errorText = await response.text();
               console.error("API Error:", response.status, errorText);
               recordSyncDiagnostic({ event: "timeline.create-failed", entryId: tempId, fields: { status: response.status } });
-              throw new Error("Failed to create entry");
+              let message="Failed to create entry";
+              try { const result=JSON.parse(errorText);if(typeof result.error==="string")message=result.error; } catch { /* Keep the fallback for a non-JSON gateway response. */ }
+              throw new Error(message);
             }
 
             const created = await response.json();

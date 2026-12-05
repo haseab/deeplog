@@ -55,7 +55,9 @@ export function recheckLocalProtection(account:string,row:ProtectedVersion,base:
   if(!current||current.version!==row.version)throw new Error("This local timer changed. Review the latest version before saving.");
   const fresh:ProtectedVersion={id:crypto.randomUUID(),device:syncDevice(),writer:syncWriter(),entryId:current.entryId,version:1,
     state:"active",value:current.value,base,runningBase:runningBaseline(),updatedAt:Date.now(),
-    ...(current.createRequestId?{createRequestId:current.createRequestId}:{}),...(current.dispatched?{dispatched:true}:{})};
+    // An explicitly reviewed completed timer is a new intent. Reusing a
+    // rejected running-timer request key would cause an idempotency conflict.
+    ...(current.dispatched?{dispatched:true,...(current.createRequestId?{createRequestId:current.createRequestId}:{})}:{})};
   // Persist the pending contents before removing the superseded local copy.
   putProtection(account,fresh);resolveLocal(account,current);return fresh;
 }

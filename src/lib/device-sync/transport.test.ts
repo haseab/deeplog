@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import {afterEach,beforeEach,expect,it,vi} from "vitest";
-import {captureProtection,localProtections,observeEntries,syncDevice,selectBaselineAccount,resolveLocal,recheckLocalProtection} from "./local";
+import {captureProtection,localProtections,observeEntries,syncDevice,selectBaselineAccount,resolveLocal,recheckLocalProtection,putProtection} from "./local";
 import {entryVersion,sharedMetadata} from "./model";
 import {exchangeProtections,reserveProtectedWrite,setProtectionAccount,sharedProtections,acknowledgeLedger} from "./transport";
 const account="17:31",namespace="toggl:"+account;
@@ -125,4 +125,49 @@ it("advances a reserved edit from this page's own response and keeps its dispatc
   const prepared=await next.prepare();expect(JSON.parse(String(prepared.body))._deeplog_expected.start).toBe("2026-01-01T09:00:00Z");
   await first.complete(Response.json({...value,start:"2026-01-01T07:00:00Z"}));
   expect((await next.prepare()).body).toBe(prepared.body);
+});
+
+it("keeps a new timer recoverable when publishing its metadata fails",async()=>{
+  vi.stubGlobal("fetch",vi.fn(async()=>Response.json({error:"Unavailable"},{status:503})));
+  const operation=reserveProtectedWrite("/api/time-entries",{method:"POST",body:JSON.stringify({start:value.start})});
+  await expect(operation.prepare()).rejects.toThrow("Unavailable");
+  expect(localProtections(namespace)[0].dispatched).not.toBe(true);
+  expect(localProtections(namespace)[0].value?.start).toBe(value.start);
+});
+
+it("allows explicit recovery only when the server confirms creation was not attempted",async()=>{
+  cloud();
+  const operation=reserveProtectedWrite("/api/time-entries",{method:"POST",body:JSON.stringify({start:value.start})});
+  await operation.prepare();expect(localProtections(namespace)[0].dispatched).toBe(true);
+  await operation.complete(Response.json({error:"Conflict"},{status:409}));
+  expect(localProtections(namespace)[0].dispatched).toBe(true);
+  await operation.complete(Response.json({error:"Predecessor changed",code:"DEEPLOG_CREATE_NOT_APPLIED"},{status:409}));
+  const row=localProtections(namespace)[0];expect(row.dispatched).toBe(false);
+  const fresh=recheckLocalProtection(namespace,row,null);
+  expect(fresh.createRequestId).toBeUndefined();expect(fresh.dispatched).not.toBe(true);
+  expect(fresh.value).toEqual(row.value);
+});
+
+it("retains the original creation key across manual retry invocations",async()=>{
+  cloud();
+  const init={method:"POST",headers:{"x-deeplog-request-id":crypto.randomUUID()},body:JSON.stringify({start:value.start})};
+  const first=await reserveProtectedWrite("/api/time-entries",init).prepare();
+  const retry=await reserveProtectedWrite("/api/time-entries",{...init,headers:{"x-deeplog-request-id":crypto.randomUUID()}}).prepare();
+  expect(new Headers(retry.headers).get("x-deeplog-request-id")).toBe(new Headers(first.headers).get("x-deeplog-request-id"));
+});
+
+it("does not turn a previously lost creation response into permission to duplicate",async()=>{
+  cloud();
+  const operation=reserveProtectedWrite("/api/time-entries",{method:"POST",body:JSON.stringify({start:value.start})});
+  await operation.prepare();operation.uncertain();
+  await operation.complete(Response.json({code:"DEEPLOG_CREATE_NOT_APPLIED"},{status:409}));
+  expect(localProtections(namespace)[0]).toMatchObject({dispatched:true,creationUncertain:true});
+});
+
+it("preserves uncertainty in an older dispatched journal",async()=>{
+  cloud();const row=captureProtection(namespace,-41,{...value,id:-41},null);
+  putProtection(namespace,{...row,dispatched:true});
+  const operation=reserveProtectedWrite("/api/time-entries",{method:"POST",body:JSON.stringify({start:value.start})});
+  await operation.prepare();await operation.complete(Response.json({code:"DEEPLOG_CREATE_NOT_APPLIED"},{status:409}));
+  expect(localProtections(namespace)[0]).toMatchObject({dispatched:true,creationUncertain:true});
 });
