@@ -1,3 +1,4 @@
+import {publishSaveFeedback,responseFailure,rememberResponseFailure,setSaveFeedbackScope} from "./save-feedback";
 import { reserveProtectedWrite } from "./device-sync/transport";
 import { observeEntries, observeCurrent, syncDevice } from "./device-sync/local";
 import { connectedWrite } from "./offline-writes";
@@ -10,7 +11,7 @@ let notifiedUntil = 0;
 export function togglRetryAt(sessionToken: string) { return cooldowns.get(sessionToken) ?? 0; }
 
 /** Keep rate-limit feedback consistent even when a caller uses a generic error message. */
-export async function apiFetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
+async function performApiFetch(input: string | URL | Request, init?: RequestInit, progress?: (phase:"sending"|"waiting")=>void): Promise<Response> {
   const url = input instanceof Request ? input.url : String(input);
   if (/^(?:https?:\/\/[^/]+)?\/api\/(?:time-entries|projects|tags|tracking|validate-session-token|validate-api-key)(?:[/?]|$)/.test(url)) {
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
@@ -32,8 +33,9 @@ export async function apiFetch(input: string | URL | Request, init?: RequestInit
   const send = async () => {
     const protectedInit = prepared ? await prepared.prepare() : init;
     let result: Response;
+    progress?.("sending");
     try { result = await fetch(input instanceof Request ? input.clone() : input, protectedInit); }
-    catch(error) { prepared?.uncertain(); throw error; }
+    catch(error) { prepared?.uncertain();progress?.("waiting"); throw error; }
     if (prepared) { try { await prepared.complete(result); } catch { /* Retain recovery data if local acknowledgement fails. */ } }
     return result;
   };
@@ -74,4 +76,45 @@ export async function apiFetch(input: string | URL | Request, init?: RequestInit
     notifiedUntil = error.retryAt;
   }
   throw error;
+}
+
+/** Save feedback observes requests without changing response or retry semantics. */
+export async function apiFetch(input:string|URL|Request,init?:RequestInit):Promise<Response> {
+ const url=input instanceof Request?input.url:String(input),method=(init?.method??(input instanceof Request?input.method:"GET")).toUpperCase();
+ if(typeof window!=="undefined")setSaveFeedbackScope(`${browserTrackingBackend()}:${localStorage.getItem("toggl_session_token")??""}`);
+ const match=url.match(/\/api\/time-entries\/(\d+)(?:\/description)?(?:\?|$)/);
+ let reviewOnly=false;
+ try{reviewOnly=typeof init?.body==="string"&&JSON.parse(init.body).reviewOnly===true;}catch{/* Malformed input remains the server's responsibility. */}
+ if(!match||["GET","HEAD","OPTIONS"].includes(method)||reviewOnly){
+  const response=await performApiFetch(input,init);
+  if(!response.ok&&!["GET","HEAD","OPTIONS"].includes(method)&&url.includes("/api/time-entries"))rememberResponseFailure(response,responseFailure(response.status,await response.clone().json().catch(()=>null)).message);
+  return response;
+ }
+ const entryId=Number(match[1]),headers=new Headers(init?.headers??(input instanceof Request?input.headers:undefined));
+ const requestId=headers.get("x-deeplog-request-id")??headers.get("x-deeplog-sync-request-id")??crypto.randomUUID();headers.set("x-deeplog-request-id",requestId);init={...init,headers};
+ const selectedBackend=browserTrackingBackend(),selectedToken=typeof localStorage!=="undefined"?localStorage.getItem("toggl_session_token"):null;
+ let beginning=true;
+ const update=(phase:Parameters<typeof publishSaveFeedback>[0]["phase"],message:string,extra:Record<string,unknown>={})=>{
+  if(browserTrackingBackend()!==selectedBackend||(typeof localStorage!=="undefined"&&localStorage.getItem("toggl_session_token")!==selectedToken))return;
+  publishSaveFeedback({entryId,requestId,phase,message,...extra},beginning);beginning=false;
+ };
+ update(typeof navigator!=="undefined"&&!navigator.onLine?"waiting":"preparing",typeof navigator!=="undefined"&&!navigator.onLine?"Offline. Your local edit is kept; waiting for a connection.":"Checking pending versions before saving…");
+ try{
+  const response=await performApiFetch(input,init,phase=>update(phase,phase==="sending"?"Saving your changes…":"Connection interrupted. Waiting to confirm the save; your local edit is kept."));
+  if(response.ok)update("saved",browserTrackingBackend()==="deeplog"?"Saved to DeepLog.":"Saved to Toggl.",{status:response.status});
+  else{
+   const data=await response.clone().json().catch(()=>null);
+   const conflict=response.status===409&&url.includes("/description")&&(typeof data?.description==="string"||data?.deleted===true);
+   const failure=conflict?{code:"DEEPLOG_DESCRIPTION_CONFLICT",message:"The saved description differs from your draft. Your draft is kept; compare the versions before applying it."}:responseFailure(response.status,data);
+   rememberResponseFailure(response,failure.message);update(conflict?"conflict":"failed",failure.message,{status:response.status,code:failure.code});
+  }
+  return response;
+ }catch(error){
+  if(error instanceof TogglRateLimitError)update("failed",error.reason==="quota"?"Toggl's quota is exhausted. Your local edit is kept until the quota resets.":"Toggl is limiting requests. Your local edit is kept; wait before retrying.",{status:error.status,code:error.code,retryAt:error.retryAt});
+  else{const network=error instanceof TypeError||error instanceof DOMException;
+   const failure=responseFailure(409,{error:error instanceof Error?error.message:""});
+   update("failed",network?"The server did not confirm this save. Your local edit is kept. Check the saved entry before retrying.":failure.code!=="HTTP_409"?failure.message:"The save could not be started. Your local edit is kept; check the pending versions and connection.",{code:network?"SAVE_UNCONFIRMED":failure.code});
+  }
+  throw error;
+ }
 }

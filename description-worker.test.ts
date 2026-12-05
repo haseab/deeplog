@@ -576,3 +576,12 @@ it("shows a matching entry separately and opens its actual ID without moving the
     expect(writes).toBe(0);
   } finally { window.removeEventListener("deeplog-description-navigate", navigate); }
 });
+
+it("retains a rejected description as retryable rather than inventing a text conflict",async()=>{
+ memory.drafts.set(key,{...draft(),status:"local",remote:undefined});
+ const original=globalThis.fetch;
+ vi.stubGlobal("fetch",vi.fn(async(url:string,init:RequestInit)=>String(url).endsWith("validate-session-token")?original(url,init):Response.json({error:"A pending version blocks this update.",code:"DEEPLOG_PENDING_VERSION"},{status:409})));
+ await mount();
+ await waitForUI(()=>expect(memory.drafts.get(key)?.status).toBe("error"),{timeout:4000});
+ expect(memory.drafts.get(key)?.remote).toBeUndefined();expect(memory.drafts.get(key)?.local).toBe("my saved edit");
+});

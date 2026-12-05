@@ -1,3 +1,4 @@
+import { applyTimerAction } from "@/lib/device-sync/timer-action";
 import { protectEntryWrite, expectedTiming } from "@/lib/device-sync/guard";
 import { trackingStore, TrackingError } from "@/lib/tracking/runtime";
 import { trackingRoute } from "@/lib/tracking/runtime";
@@ -22,6 +23,13 @@ async function handlePATCH(
     const { sessionToken, workspaceId } = session;
     const body = await request.json();
     const { description, project_name, start, stop, tag_ids, duration } = body;
+    const nativeStop = body._deeplog_action === "stop" && !!(await trackingStore());
+    if (nativeStop) {
+      if (typeof stop !== "string" || !Number.isFinite(Date.parse(stop)) || Object.keys(body).some(key => !["stop","_deeplog_action"].includes(key))) return createErrorResponse("Invalid stop action",400);
+      const protection = await protectEntryWrite(request,session,Number(id),false,true);
+      const result = await applyTimerAction(request,workspaceId,"stop",stop,protection);
+      return Response.json(result.stoppedEntry ?? {id:Number(id),stop});
+    }
     const protection = await protectEntryWrite(request, session, Number(id));
     const expected = expectedTiming(body);
     if (expected && !(await trackingStore())) {
@@ -114,7 +122,7 @@ async function handlePATCH(
       headers: { "Content-Type": "application/json" },
     });
   } catch (error) {
-    if (error instanceof TrackingError) return createErrorResponse(error.message,error.status);
+    if (error instanceof TrackingError) return createErrorResponse(error.message,error.status,error.code);
     if (error instanceof TogglRateLimitError) return error.response();
     console.error("Toggl API Error:", error);
 
@@ -173,7 +181,7 @@ async function handleDELETE(
 
     return new Response(null, { status: 204 });
   } catch (error) {
-    if (error instanceof TrackingError) return createErrorResponse(error.message,error.status);
+    if (error instanceof TrackingError) return createErrorResponse(error.message,error.status,error.code);
     if (error instanceof TogglRateLimitError) return error.response();
     console.error("Toggl API Error:", error);
 

@@ -2,6 +2,7 @@
 
 import { prepareDescriptionUpload } from "@/lib/description-sync";
 
+import {entrySaveFeedback} from "@/lib/save-feedback";
 import { apiFetch, togglRetryAt } from "@/lib/api-fetch";
 import { TogglRateLimitError } from "@/lib/toggl-rate-limit";
 
@@ -31,6 +32,7 @@ type DraftContext = {
   hasPendingDescriptionToast: (id: number) => boolean;
   commit: (id: number) => void;
   open: (id: number) => void;
+  resolveInline?: (id:number,choice:"mine"|"toggl")=>Promise<void>;
   ready: boolean;
 };
 const Context = React.createContext<DraftContext | null>(null);
@@ -220,7 +222,7 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
           fields: { status: response.status, reviewOnly, durationMs: Date.now() - started, deleted: !!data.deleted,
             remoteMatchesBase: data.description === draft.base, remoteMatchesLocal: data.description === draft.local, remoteMatchesSent: typeof data.description === "string" && data.description === draft.sent },
           texts: { base: draft.base, local: draft.local, remote: typeof data.description === "string" ? data.description : undefined, sent: draft.sent } });
-        if (response.status !== 409 && !response.ok) throw new Error(data.error ?? `Sync failed (${response.status})`);
+        if (!response.ok && !(response.status===409&&(typeof data.description==="string"||data.deleted===true))) throw new Error(entrySaveFeedback(draft.entryId)?.message ?? data.error ?? `Sync failed (${response.status})`);
         return { requestId, conflict: response.status === 409, remote: data.description as string | undefined, deleted: !!data.deleted, deletionConfirmed: !!data.deletionConfirmed, matchingEntry: data.matchingEntry as DescriptionDraft["matchingEntry"], start: data.start as string | undefined };
       } catch (error) {
         recordSyncDiagnostic({ event: "request.failed", account: draft.account, entryId: draft.entryId, requestId,
@@ -504,14 +506,14 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
     return () => cancelAnimationFrame(frame);
   }, [selected, selectedDraft?.status, selectedDraft?.deleted, selectedDraft?.remote, busy]);
   const safeDecode = (text: string | undefined, id: number) => { try { return decode(text ?? "", id); } catch { return "Unlock encryption to view this description."; } };
-  const resolve = async (choice: "mine" | "toggl" | "complete") => {
-    if (!selectedDraft || busy || !navigator.locks) return;
+  const resolve = async (choice: "mine" | "toggl" | "complete",shownDraft=selectedDraft,inline=false) => {
+    if (!shownDraft || busy || !navigator.locks) {if(inline)throw new Error(!navigator.locks?"This browser cannot coordinate the review. Keep your draft open and try again in a supported browser.":"Another description review is in progress. Try again when it finishes.");return;}
     setBusy(true);
-    recordSyncDiagnostic({ event: "review.choice", account: selectedDraft.account, entryId: selectedDraft.entryId,
-      fields: { choice, mode: reviewMode, revision: selectedDraft.revision } });
+    recordSyncDiagnostic({ event: "review.choice", account: shownDraft.account, entryId: shownDraft.entryId,
+      fields: { choice, mode: reviewMode, revision: shownDraft.revision } });
     try {
-      await navigator.locks.request(`deeplog-description-sync:${selectedDraft.account}`, async () => {
-        const shown = selectedDraft;
+      await navigator.locks.request(`deeplog-description-sync:${shownDraft.account}`, async () => {
+        const shown = shownDraft;
         if (shown.account !== accountRef.current || localStorage.getItem("toggl_session_token") !== tokenRef.current) throw new Error("Account changed; reopen the app before resolving drafts.");
         const latest = (await listDrafts(shown.account)).find(d => d.key === shown.key);
         if (!latest || latest.revision !== shown.revision) throw new Error("Your local draft changed. Review the updated comparison.");
@@ -545,14 +547,14 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
         }
         if (choice === "complete") toast("Mismatch dismissed. Saved description kept in recovery history in this browser.");
         const remaining = pending.filter(d => d.entryId !== shown.entryId);
-        if (reviewMode === "queue" && remaining.length) void openDraft(remaining[0].entryId, "queue");
+        if (!inline && reviewMode === "queue" && remaining.length) void openDraft(remaining[0].entryId, "queue");
         else { setSelected(null); setMerge(null); }
         schedule();
       });
-    } catch (error) { toast.error(error instanceof Error ? error.message : "Could not resolve conflict"); }
+    } catch (error) { if(inline)throw error;toast.error(error instanceof Error ? error.message : "Could not resolve conflict"); }
     finally { await publish(); setBusy(false); }
   };
-  return <Context.Provider value={{ account, drafts, syncing, save, decode, getDescription, hasPendingDescriptionToast, commit, open: id => { void openDraft(id); }, ready: !!account }}>
+  return <Context.Provider value={{ resolveInline:async(id,choice)=>{const draft=drafts.get(id);if(!draft)throw new Error("This draft changed. Check the latest entry.");await resolve(choice,draft,true);}, account, drafts, syncing, save, decode, getDescription, hasPendingDescriptionToast, commit, open: id => { void openDraft(id); }, ready: !!account }}>
     <ReviewControlsContext.Provider value={reviewControls}>
     {children}
     {overlayRoot && createPortal(<div role="group" aria-label="Local changes and recovery" className="fixed bottom-[calc(max(0.5rem,env(safe-area-inset-bottom))+7rem)] md:bottom-16 right-4 z-40 flex max-w-[calc(100vw-2rem)] max-h-32 flex-wrap items-center gap-2 overflow-auto rounded-md border bg-background p-2 shadow-sm">

@@ -1,3 +1,4 @@
+import {storageFailure} from "./failures";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { createHash, randomUUID } from "node:crypto";
@@ -12,7 +13,7 @@ export const trackingConfiguration = new AsyncLocalStorage<TrackingConfiguration
 type RequestScope = { request: NextRequest; key: string; mutation: number; store?: Promise<TrackingStore | null>; finish?: (response: Response) => Response };
 export const trackingRequest = new AsyncLocalStorage<RequestScope>();
 export class TrackingError extends Error {
-  constructor(message: string, readonly status = 503) { super(message); }
+  constructor(message: string, readonly status = 503, readonly code="DEEPLOG_STORAGE_ERROR") { super(message); }
 }
 type Builder = ReturnType<ReturnType<SupabaseClient["from"]>["select"]>;
 export type MetadataRow = { source_id:number; workspace_source_id:number; organization_id?:number; name:string; color?:string; active?:boolean; payload:Record<string,unknown> };
@@ -22,7 +23,15 @@ export class TrackingStore {
   constructor(readonly config: TrackingConfiguration, readonly client: SupabaseClient, readonly account: Account) {}
   async rpc(name: string, args: Record<string, unknown> = {}) {
     const { data, error } = await this.client.rpc(name, { ...args, p_owner: this.config.ownerId });
-    if (error) throw new TrackingError(error.code === "P0001" ? "This change could not be applied. Refresh before retrying." : "DeepLog storage is temporarily unavailable.", error.code === "P0001" ? 409 : 503);
+    if (error) {
+      const failure=storageFailure(error);
+      const scope=trackingRequest.getStore();
+      console.warn("[deeplog-storage-failure]",JSON.stringify({
+        requestId:scope?.key,operation:name,status:failure.status,code:failure.code,
+        ...(typeof error.code==="string"&&/^[A-Z0-9]{5}$/.test(error.code)?{databaseCode:error.code}:{}),
+      }));
+      throw new TrackingError(failure.message,failure.status,failure.code);
+    }
     return data;
   }
   async rows(table: string, query: (builder: Builder) => Builder = value => value) {
@@ -97,7 +106,7 @@ export function trackingRoute<A extends unknown[]>(handler:(...args:A)=>Promise<
       try{await trackingStore();const response=await handler(...args);return scope.finish?scope.finish(response):response;}
       catch(error){
         const status=error instanceof TrackingError?error.status:503;
-        const response=Response.json({error:error instanceof TrackingError?error.message:"DeepLog storage is temporarily unavailable.",code:status===401?"DEEPLOG_SIGN_IN_REQUIRED":"DEEPLOG_STORAGE_ERROR",isSessionExpired:false},{status,headers:{"Cache-Control":"no-store"}});
+        const response=Response.json({error:error instanceof TrackingError?error.message:"DeepLog storage is temporarily unavailable.",code:status===401?"DEEPLOG_SIGN_IN_REQUIRED":error instanceof TrackingError?error.code:"DEEPLOG_STORAGE_ERROR",isSessionExpired:false},{status,headers:{"Cache-Control":"no-store"}});
         return scope.finish?scope.finish(response):response;
       }
     });

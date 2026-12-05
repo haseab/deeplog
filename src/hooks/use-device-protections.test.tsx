@@ -18,7 +18,7 @@ function Host({entries,statuses,encode=(entry:TimeEntry)=>entry.description,onRe
 beforeEach(()=>{
   Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});
   localStorage.setItem("toggl_session_token","invented-session-a");
-  vi.stubGlobal("fetch",vi.fn(async(_url,init:RequestInit)=>Response.json({account:"17:31",ledger:"00000000-0000-4000-8000-000000000099",sequence:0,devices:[],versions:init.body?JSON.parse(String(init.body)).rows:[]})));
+  vi.stubGlobal("fetch",vi.fn(async(_url,init:RequestInit)=>Response.json({account:"17:31",ledger:"00000000-0000-4000-8000-000000000099",sequence:0,devices:[],versions:init.body?(JSON.parse(String(init.body)).rows??[]):[],claimed:null})));
   container=document.createElement("div");document.body.append(container);root=createRoot(container);
 });
 afterEach(async()=>{await act(async()=>root.unmount());container.remove();localStorage.clear();selectBaselineAccount("");vi.unstubAllGlobals();vi.restoreAllMocks();});
@@ -77,6 +77,6 @@ it("discards local contents immediately even if releasing shared protection fail
 it("manually refreshes remote sync state without resolving remote versions",async()=>{
  await act(async()=>root.render(<Host entries={[]} statuses={new Map()}/>));
  const remote={id:"00000000-0000-4000-8000-000000000083",device:"00000000-0000-4000-8000-000000000081",entryId:null,version:1,scope:"timer",state:"active"};
- const fetcher=vi.fn(async()=>Response.json({account:"17:31",ledger:"00000000-0000-4000-8000-000000000099",sequence:0,devices:[{id:syncDevice(),acknowledged:true}],versions:[remote]}));vi.stubGlobal("fetch",fetcher);
- await act(async()=>{await output.checkSync();});expect(output.remote).toEqual([remote]);expect(output.checking).toBe(false);expect(fetcher.mock.calls).toHaveLength(1);expect(localProtections(namespace)).toHaveLength(0);
+ const fetcher=vi.fn(async(url: string)=>Response.json(url.endsWith("pending-versions")?{account:"17:31",versions:[],claimed:null}:{account:"17:31",ledger:"00000000-0000-4000-8000-000000000099",sequence:0,devices:[{id:syncDevice(),acknowledged:true}],versions:[remote]}));vi.stubGlobal("fetch",fetcher);
+ await act(async()=>{await output.checkSync();});expect(output.remote).toEqual([remote]);expect(output.checking).toBe(false);expect(fetcher.mock.calls.map(call=>call[0])).toEqual(["/api/tracking/protections","/api/tracking/pending-versions"]);expect(localProtections(namespace)).toHaveLength(0);
 });

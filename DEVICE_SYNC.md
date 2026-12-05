@@ -1,7 +1,8 @@
 # Private timer ledger reconciliation
 
-Pending timer contents stay on their originating device. They are stored locally
-before a request is sent and survive a page reload. The shared protection API
+Pending timer contents persist locally before a request is sent and survive a
+page reload. Account-private copies also support settlement from another device,
+as described below. The separate content-free protection API
 accepts only six per-record fields: random protection ID, opaque device ID,
 existing entry ID (or null for a new timer), version, scope and active/resolved
 state. It rejects descriptions, times, tags and snapshots. Session credentials
@@ -21,7 +22,8 @@ registered device retains its acknowledgment of the revision it reconciled.
 1. Each device connects at least once to register with its verified account.
 2. Pending changes are captured locally, then their metadata is published before
    the actual timer write. Other devices block conflicting edits while a record
-   is active. A phone without internet cannot communicate new changes yet.
+   is active. Fresh native Start/Stop actions remain independent as described
+   below. A phone without internet cannot communicate new changes yet.
 3. After saving or explicitly discarding a change, the device deletes its local
    content copy immediately. A content-free release message remains locally
    until the server accepts it. The shared record becomes resolved.
@@ -84,3 +86,59 @@ Clients must reload; changing source does not migrate production or reload BB.
 - `npm run test:device-sync:db` applies real migrations in a disposable database
   and checks conflict rejection, retention while another device is away, deletion
   only on ledger consensus and rejection of delayed messages after deletion.
+
+## Account-private shared pending versions
+
+The protection ledger remains content-free for compatibility. Pending timer
+contents also sync through `/api/tracking/pending-versions` into a separate private
+store, scoped by the server-verified account. Its allowlist contains timer values,
+original baselines and stable save request identities. It excludes credentials,
+local writer bookkeeping and diagnostics. Existing description encryption is
+preserved. Browser roles cannot query this store directly.
+
+Either connected device can compare a shared version with loaded saved history,
+use that version, or keep the saved version, directly inline. Desktop comparisons
+show saved and proposed values side by side, with changed-field badges and visible
+actions. The handoff checks the exact published version under the account lock,
+creates a new protection owned by the receiving device and retires the source
+protection. Two devices cannot claim the same version. Native creation receipts
+are checked for ambiguous saves before applying a handed-off creation.
+
+The originating device consumes the resolved marker after reconnecting. Newer
+unpublished contents are retained under a fresh protection rather than discarded.
+Dispatch bookkeeping alone does not revive an already-settled copy. Resolved
+snapshot contents are deleted immediately; the existing metadata acknowledgment
+protocol still handles cleanup of the content-free records.
+
+Older metadata-only records cannot reconstruct unpublished browser contents.
+Their originating browser must load the updated client and reconnect once to
+publish them. Until then the UI identifies them as awaiting that browser, without
+pretending the other device can access missing contents. Direct Toggl mode retains
+its read-before-write race limitations and does not automatically replay an
+ambiguous write.
+
+Apply `202612050004_tracking_pending_versions.sql` and update the API handlers
+before installing the matching shared frontend. Website deployment and the BB
+backend/frontend reload remain separate operations.
+
+## Independent native timer actions
+
+Explicit Start and Stop controls send a stable request ID and the captured action
+time. `tracking_timer_action` locks the account and commits the saved-current stop,
+new timer and action receipt in one transaction. Foreign pending drafts do not
+block this action or get released by it. Historical edits and reviewed recovery
+continue to use their expected baselines and protection checks.
+
+The action is separate from an assertion about the identity or start time of an
+old browser's timer. The server stops the saved running rows at the captured time,
+keeping the actual predecessors in the existing revisions/outbox. Later history
+repair can be reviewed against that boundary. A replay returns the same receipt
+without stopping newer timers. A delayed action cannot stop a timer that starts
+after its timestamp; a delayed start is completed at a newer running timer's start.
+A failed creation rolls back its predecessor stop. Creation receipt lookup also
+recognizes these actions when the response was lost.
+
+Apply `202612050003_tracking_timer_actions.sql` before deploying these controls.
+Action receipts are private saved application data, separate from the content-free
+cross-device protection ledger. Direct Toggl mode retains its existing guarded
+write path and does not provide this atomic native action contract.

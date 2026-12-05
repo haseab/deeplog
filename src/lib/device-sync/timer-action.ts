@@ -1,0 +1,11 @@
+import type { NextRequest } from "next/server";
+import { trackingStore, TrackingError } from "@/lib/tracking/runtime";
+import { uuidPattern } from "./model";
+/** The stable action ID and tap time survive retries and history reconciliation. */
+export async function applyTimerAction(request: NextRequest, workspace: number, action: "start" | "stop", at: string, body: Record<string,unknown>) {
+  const key = request.headers.get("x-deeplog-request-id");
+  if (!key || !uuidPattern.test(key)) throw new TrackingError("A stable timer action ID is required.",400);
+  const store = await trackingStore();
+  if (!store) throw new TrackingError("DeepLog storage is required for timer actions.",400);
+  return await store.rpc("tracking_timer_action", {p_workspace:workspace,p_action:action,p_at:at,p_body:body,p_key:key}) as {createdEntry:Record<string,unknown>|null;stoppedEntry:Record<string,unknown>|null};
+}
