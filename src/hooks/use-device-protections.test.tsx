@@ -3,7 +3,7 @@ import React,{act} from "react";
 import {createRoot,type Root} from "react-dom/client";
 import {afterEach,beforeEach,expect,it,vi} from "vitest";
 import {useDeviceProtections} from "./use-device-protections";
-import {captureProtection,localProtections,observeEntries,selectBaselineAccount} from "@/lib/device-sync/local";
+import {captureProtection,localProtections,observeEntries,selectBaselineAccount,syncDevice} from "@/lib/device-sync/local";
 import {entryVersion} from "@/lib/device-sync/model";
 import {exchangeProtections} from "@/lib/device-sync/transport";
 import type {TimeEntry} from "@/types";
@@ -73,4 +73,10 @@ it("discards local contents immediately even if releasing shared protection fail
   expect(output.versions).toEqual([]);expect(release).toHaveBeenCalledExactlyOnceWith(41);
   expect(localProtections(namespace).every(d=>d.value===null&&d.base===null)).toBe(true);
   expect(JSON.stringify(localProtections(namespace))).not.toContain(value.description);
+});
+it("manually refreshes remote sync state without resolving remote versions",async()=>{
+ await act(async()=>root.render(<Host entries={[]} statuses={new Map()}/>));
+ const remote={id:"00000000-0000-4000-8000-000000000083",device:"00000000-0000-4000-8000-000000000081",entryId:null,version:1,scope:"timer",state:"active"};
+ const fetcher=vi.fn(async()=>Response.json({account:"17:31",ledger:"00000000-0000-4000-8000-000000000099",sequence:0,devices:[{id:syncDevice(),acknowledged:true}],versions:[remote]}));vi.stubGlobal("fetch",fetcher);
+ await act(async()=>{await output.checkSync();});expect(output.remote).toEqual([remote]);expect(output.checking).toBe(false);expect(fetcher.mock.calls).toHaveLength(1);expect(localProtections(namespace)).toHaveLength(0);
 });

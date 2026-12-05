@@ -13,7 +13,7 @@ let root:Root,node:HTMLDivElement;
 beforeEach(()=>{Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});node=document.createElement("div");document.body.append(node);root=createRoot(node);api.mockReset();});
 afterEach(async()=>{await act(async()=>root.unmount());node.remove();localStorage.clear();});
 async function click(text:string){const button=[...document.querySelectorAll("button")].find(b=>b.textContent===text||b.getAttribute("aria-label")===text);expect(button).toBeTruthy();await act(async()=>button!.click());}
-function state(){return {account:"17:31",versions:[] as ReturnType<typeof localProtections>,remote:[] as ReturnType<typeof sharedMetadata>[],waitingFor:0,error:"",busy:false,device:"00000000-0000-4000-8000-000000000092",resolve:vi.fn(async()=>{}),discardSaved:vi.fn(async()=>{})};}
+function state(){return {account:"17:31",versions:[] as ReturnType<typeof localProtections>,remote:[] as ReturnType<typeof sharedMetadata>[],waitingFor:0,error:"",busy:false,device:"00000000-0000-4000-8000-000000000092",checking:false,checkSync:vi.fn(async()=>{}),resolve:vi.fn(async()=>{}),discardSaved:vi.fn(async()=>{})};}
 async function mount(local={...value,id:-41},existing=false){
  const sync=state(),row=captureProtection("toggl:17:31",local.id,local,existing?value:null);sync.versions=[row];sync.device=row.device;const restored=vi.fn();
  await act(async()=>root.render(<PendingTimerVersions sync={sync} liveIds={new Map()} onRestored={restored} timeZone="UTC"/>));
@@ -23,7 +23,7 @@ function respond(result:()=>Response){api.mockImplementation(async(url,init)=>in
 it("shows remote metadata without exposing another device's contents",async()=>{
  const sync=state();sync.remote=[{id:"00000000-0000-4000-8000-000000000093",device:"00000000-0000-4000-8000-000000000091",entryId:41,version:1,scope:"timer",state:"active"}];
  await act(async()=>root.render(<PendingTimerVersions sync={sync} liveIds={new Map()} onRestored={()=>{}}/>));
- await click("Review pending timers (1)");expect(document.body.textContent).toContain("unsaved changes on another device");expect(document.body.textContent).not.toContain(value.description);expect(api).not.toHaveBeenCalled();
+ await click("View changes on other browsers");expect(document.body.textContent).toContain("unsaved timer");expect(document.body.textContent).not.toContain(value.description);expect(api).not.toHaveBeenCalled();
 });
 it("uses entry rows and atomically activates a running local timer with the observed current baseline",async()=>{
  respond(()=>Response.json({createdEntry:{...value,id:43},stoppedEntry:{...current,stop:"2026-01-01T12:00:00Z"}}));
@@ -66,5 +66,22 @@ it("shares the existing bottom-right recovery dock and keeps device details out 
  const dock=document.querySelector('[aria-label="Local changes and recovery"]')!;
  expect(dock.className).toContain("fixed bottom-16 right-4");expect(dock.textContent).toContain("Review 1 timer");expect(dock.querySelector('[aria-label="Description recovery history"]')).not.toBeNull();
  expect(document.querySelector('[data-pending-timer-fallback]')).toBeNull();expect(document.querySelector('[data-timeline]')!.textContent).toBe("Timeline entries");expect(document.body.textContent).not.toContain("waiting for confirmation");
- await click("Review pending timers (1)");expect(document.body.textContent).toContain("waiting for confirmation from 1 other device");
+ await click("Review pending timers (1)");expect(document.body.textContent).not.toContain("waiting for confirmation");
+ expect(document.querySelector("details")?.open).toBe(false);
+});
+
+it("groups remote timers by browser without local-only instructions or repeated notices",async()=>{
+ const sync=state();sync.waitingFor=4;
+ sync.remote=[1,2,3].map((n)=>({id:`00000000-0000-4000-8000-00000000009${n}`,device:"00000000-0000-4000-8000-000000000081",entryId:null,version:1,scope:"timer" as const,state:"active" as const}));
+ await act(async()=>root.render(<PendingTimerVersions sync={sync} liveIds={new Map()} onRestored={()=>{}}/>));
+ expect(document.body.textContent).toContain("Changes on other browsers");await click("View changes on other browsers");
+ expect(document.querySelector('[role="dialog"]')?.textContent).toContain("3 unsaved timers on 1 other browser");
+ expect(document.querySelector('[aria-label="Changes on other browsers"] ul')?.children).toHaveLength(1);
+ expect(document.body.textContent).not.toContain("Swipe a row");expect(document.body.textContent).not.toContain("Pending contents stay on this device");expect(document.querySelector('[data-pending-timer-rows]')).toBeNull();
+ expect(document.querySelector("details")?.open).toBe(false);await click("Check sync");expect(sync.checkSync).toHaveBeenCalledOnce();expect(sync.resolve).not.toHaveBeenCalled();expect(sync.discardSaved).not.toHaveBeenCalled();
+});
+it("keeps acknowledgments for already-saved changes out of the recovery dock",async()=>{
+ const sync=state();sync.waitingFor=4;
+ await act(async()=>root.render(<PendingTimerVersions sync={sync} liveIds={new Map()} onRestored={()=>{}}/>));
+ expect(document.body.textContent).toBe("");expect(document.querySelector('[data-pending-timer-fallback]')).toBeNull();
 });

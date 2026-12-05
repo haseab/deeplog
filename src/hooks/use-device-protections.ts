@@ -12,6 +12,8 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
   const [waitingFor,setWaitingFor]=React.useState(0);
   const [error,setError]=React.useState("");
   const [busy,setBusy]=React.useState(false);
+  const [checking,setChecking]=React.useState(false);
+  const checkingRef=React.useRef(false);
   const seen=React.useRef(new Map<number,string>());
   const live=React.useRef({account,encode,release});live.current={account,encode,release};
   const namespace=account?`${browserTrackingBackend()}:${account}`:"";
@@ -84,5 +86,12 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
     refresh();
     try{await synchronizeProtections();}catch{ /* Content is already deleted locally; the release will retry when connected. */ }
   };
-  return {account,versions,remote,waitingFor,error,busy,resolve,discardSaved,device:account?syncDevice():""};
+  const checkSync=async()=>{
+    if(checkingRef.current||!account)return;
+    checkingRef.current=true;setChecking(true);
+    try{await synchronizeProtections();setError("");refresh();}
+    catch(e){setError(e instanceof Error?e.message:"Could not check device sync.");}
+    finally{checkingRef.current=false;setChecking(false);}
+  };
+  return {account,versions,remote,waitingFor,error,busy,resolve,discardSaved,checkSync,checking,device:account?syncDevice():""};
 }
