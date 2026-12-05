@@ -229,11 +229,11 @@ it("resolving a current draft and reviewing an older missing entry preserves the
     await mount();
     await vi.waitFor(async () => {
       await React.act(async () => {});
-      expect(host.querySelector('[aria-label="Local changes and recovery"]')?.textContent).toContain("Review 2 descriptions");
+      expect(document.querySelector('[aria-label="Local changes and recovery"]')?.textContent).toContain("Review 2 descriptions");
     });
     await React.act(async () => {
       (
-        host.querySelector(
+        document.querySelector(
           '[aria-label="Local changes and recovery"] button',
         ) as HTMLButtonElement
       ).click();
@@ -349,7 +349,7 @@ it.each(["mine", "toggl", "complete"])(
       // Queue review is available only after explicitly opening the drawer.
       await React.act(async () => {
         (
-          host.querySelector(
+          document.querySelector(
             '[aria-label="Local changes and recovery"] button',
           ) as HTMLButtonElement
         ).click();
