@@ -5,7 +5,7 @@ import { MobileContinueActions } from "./mobile-continue-actions";
 const WIDTH = 256;
 type Gesture = { id: number; x: number; y: number; base: number; axis: "x" | "y" | null; width: number; full: number };
 /** Short swipes reveal actions; a full right swipe plays on release. */
-export function MobileEntrySwipe({ children, disabled, onStart, onSplit, onCombine, surfaceClassName = "bg-card" }: { children: React.ReactNode; disabled: boolean; onStart: (minutesAgo: number) => void; onSplit?: () => void; onCombine?: () => void; surfaceClassName?: string }) {
+export function MobileEntrySwipe({ children, disabled, onStart, onSplit, onCombine, surfaceClassName = "bg-card", actions, fullSwipeLabel="Release to start" }: { children: React.ReactNode; disabled: boolean; onStart: (minutesAgo: number) => void; onSplit?: () => void; onCombine?: () => void; surfaceClassName?: string; actions?:React.ReactNode;fullSwipeLabel?:string }) {
   const host = React.useRef<HTMLDivElement>(null);
   const id = React.useId();
   const gesture = React.useRef<Gesture | null>(null);
@@ -95,9 +95,9 @@ export function MobileEntrySwipe({ children, disabled, onStart, onSplit, onCombi
         track();
       }}
     onKeyDown={event => { if (event.key === "Escape") close(); }}>
-    {armed && <div aria-hidden className="pointer-events-none absolute inset-0 flex items-center gap-3 bg-emerald-600/15 px-5 text-sm font-medium text-emerald-700 dark:text-emerald-400"><span className="grid size-9 place-items-center rounded-full bg-emerald-600 text-white"><Play className="size-4 fill-current" /></span>Release to start</div>}
-    <div className={`absolute inset-y-0 left-0 flex w-[256px] items-stretch ${armed ? "invisible" : ""}`} aria-hidden={!open || armed} inert={!open || armed}>
-      <MobileContinueActions swipe disabled={disabled} onSplit={() => { close(); onSplit?.(); }} onCombine={() => { close(); onCombine?.(); }} onStart={minutes => { close(); onStart(minutes); }}/>
+    {armed && <div aria-hidden className="pointer-events-none absolute inset-0 flex items-center gap-3 bg-emerald-600/15 px-5 text-sm font-medium text-emerald-700 dark:text-emerald-400"><span className="grid size-9 place-items-center rounded-full bg-emerald-600 text-white"><Play className="size-4 fill-current" /></span>{fullSwipeLabel}</div>}
+    <div className={`absolute inset-y-0 left-0 flex w-[256px] items-stretch ${armed ? "invisible" : ""}`} aria-hidden={!open || armed} inert={!open || armed} onClick={actions?close:undefined}>
+      {actions??<MobileContinueActions swipe disabled={disabled} onSplit={() => { close(); onSplit?.(); }} onCombine={() => { close(); onCombine?.(); }} onStart={minutes => { close(); onStart(minutes); }}/>}
     </div>
     <div className={`relative transition-transform duration-200 ease-out motion-reduce:transition-none ${surfaceClassName}`} style={{ transform: `translate3d(${offset}px,0,0)`, transition: dragging ? "none" : undefined, touchAction: "pan-y" }}
 

@@ -8943,7 +8943,7 @@ export function TimeTrackerTable({
         onTouchMove={() => { if (contextId) setContextScrollEnabled(true); }}
         onKeyDown={event => { if (contextId && ["PageUp", "PageDown", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) setContextScrollEnabled(true); }}
       >
-        {!specialMode && <PendingTimerVersions sync={deviceProtections} liveIds={entrySyncStatus} onRestored={(id) => { releaseDeviceProtection(id); void fetchData(false); }} />}
+        {!specialMode && <PendingTimerVersions sync={deviceProtections} liveIds={entrySyncStatus} projects={projects} timeZone={timeZone} onRestored={(id) => { releaseDeviceProtection(id); void fetchData(false); }} />}
         {mobileTimer.isMobile && <MobileTimeTracker current={mobileCurrent} checking={mobileTimer.checking} onRetryCurrent={mobileTimer.retry} searchOpen={searchOpen} entries={decryptedEntries} projects={projects} tags={availableTags} account={bulkAccount} persistDraft={!encryption.isE2EEEnabled} locked={encryption.isE2EEEnabled && !encryption.isUnlocked} unavailable={mobileTimer.unavailable} onToday={mobileToday} onEditCurrent={() => {
             const row = tableRef.current?.querySelector<HTMLButtonElement>(`tr[data-entry-id="${mobileCurrent?.id}"] [aria-label="Edit entry"]`);
             if (row) row.click();
