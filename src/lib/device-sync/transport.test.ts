@@ -139,8 +139,6 @@ it("allows explicit recovery only when the server confirms creation was not atte
   cloud();
   const operation=reserveProtectedWrite("/api/time-entries",{method:"POST",body:JSON.stringify({start:value.start})});
   await operation.prepare();expect(localProtections(namespace)[0].dispatched).toBe(true);
-  await operation.complete(Response.json({error:"Conflict"},{status:409}));
-  expect(localProtections(namespace)[0].dispatched).toBe(true);
   await operation.complete(Response.json({error:"Predecessor changed",code:"DEEPLOG_CREATE_NOT_APPLIED"},{status:409}));
   const row=localProtections(namespace)[0];expect(row.dispatched).toBe(false);
   const fresh=recheckLocalProtection(namespace,row,null);
@@ -170,4 +168,17 @@ it("preserves uncertainty in an older dispatched journal",async()=>{
   const operation=reserveProtectedWrite("/api/time-entries",{method:"POST",body:JSON.stringify({start:value.start})});
   await operation.prepare();await operation.complete(Response.json({code:"DEEPLOG_CREATE_NOT_APPLIED"},{status:409}));
   expect(localProtections(namespace)[0]).toMatchObject({dispatched:true,creationUncertain:true});
+});
+
+it("keeps unsent recovery data and identifies an unreadable metadata response",async()=>{
+  vi.stubGlobal("fetch",vi.fn(async()=>new Response("<html>Unavailable</html>",{status:503})));
+  const operation=reserveProtectedWrite("/api/time-entries",{method:"POST",body:JSON.stringify({start:value.start})});
+  await expect(operation.prepare()).rejects.toThrow("Pending timer sync returned an unreadable response (HTTP 503)");
+  expect(localProtections(namespace)[0].value?.start).toBe(value.start);
+  expect(localProtections(namespace)[0].dispatched).not.toBe(true);
+});
+
+it.each([Response.json({error:"Conflict"},{status:409}),new Response(null,{status:204})])("preserves uncertainty after an unconfirmed creation response",async response=>{
+ cloud();const operation=reserveProtectedWrite("/api/time-entries",{method:"POST",body:JSON.stringify({start:value.start})});await operation.prepare();await operation.complete(response);
+ await operation.complete(Response.json({code:"DEEPLOG_CREATE_NOT_APPLIED"},{status:409}));expect(localProtections(namespace)[0]).toMatchObject({dispatched:true,creationUncertain:true});
 });

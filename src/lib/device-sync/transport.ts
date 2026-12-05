@@ -1,6 +1,7 @@
 import { browserTrackingBackend, TRACKING_BACKEND_HEADER } from "@/lib/tracking-backend";
 import { baseline, captureProtection, localProtections, putProtection, removeLocalProtection, syncDevice, syncWriter, observeEntries, observeCurrent } from "./local";
 import { entryVersion, sharedMetadata, validLedger, type ProtectionLedger, type SharedProtection, type ProtectedVersion, validVersion } from "./model";
+import { readTimerResponse } from "./response";
 export const PROTECTIONS_CHANGED = "deeplog-protections-changed";
 let context: {account:string;token:string|null;backend:string} | undefined;
 let shared: SharedProtection[] = [];
@@ -35,7 +36,7 @@ async function performExchange(operation: "list" | "publish" | "resolve" | "ack"
   const response=await fetch("/api/tracking/protections",{method:operation==="list"?"GET":"POST",headers,
     ...(operation!=="list"?{body:JSON.stringify({operation,rows:wire,sequence:nextSequence(namespace),...(acknowledgedLedger?{ledger:acknowledgedLedger}:{})})}:{}),cache:"no-store",signal:AbortSignal.timeout(20000)});
   if(selected!==context||selected.token!==localStorage.getItem("toggl_session_token")||selected.backend!==browserTrackingBackend())throw new Error("The timer account changed. Reopen this view.");
-  const data=await response.json();
+  const data=await readTimerResponse(response,"Pending timer sync") as ProtectionLedger & {account:string;error?:string};
   if(!response.ok) {
     if(response.status===409&&operation==="publish")for(const item of wire){const local=localProtections(namespace).find(d=>d.id===item.id);if(local?.state==="active")putProtection(namespace,{...local,protectionInvalid:true});}
     throw new Error(data.error??"Could not sync timer protection.");
@@ -110,14 +111,14 @@ export async function synchronizeProtections() {
 }
 /** Called at the network boundary, including immediate actions without an Undo delay. */
 export function reserveProtectedWrite(url: string, init: RequestInit) {
-  const match = url.match(/^\/api\/time-entries(?:\/(\d+))?$/);
+  const match = url.match(/^\/api\/time-entries(?:\/(\d+)|\/(reconcile))?$/);
   const method = (init.method ?? "GET").toUpperCase();
   if (!match || !["POST","PATCH","DELETE"].includes(method)) return {prepare:async()=>init, complete:async(_response?:Response)=>{void _response;},uncertain:()=>{}};
   const selected = context;
   if (!selected || localStorage.getItem("toggl_session_token") !== selected.token || browserTrackingBackend() !== selected.backend) throw new Error("Verify your timer account before saving. Your local version is retained.");
   const namespace = `${selected.backend}:${selected.account}`;
   const body = typeof init.body === "string" ? JSON.parse(init.body) : {};
-  const entryId = match[1] ? Number(match[1]) : null;
+  const entryId = match[1] ? Number(match[1]) : match[2] ? body.entry_id??null : null;
   const base = entryId ? baseline(entryId) : null;
   let row = localProtections(namespace).find(d => d.state === "active" && d.device === syncDevice() && d.writer === syncWriter() && (entryId ? d.entryId === entryId : d.entryId < 0 && d.value?.start === body.start));
   if (!row) {
@@ -141,7 +142,7 @@ export function reserveProtectedWrite(url: string, init: RequestInit) {
   headers.set("x-deeplog-protection-id",row.id);
   // Manual retries must use the same native idempotency key as the first send.
   if (!entryId && row.createRequestId) headers.set("x-deeplog-request-id",row.createRequestId);
-  if (!entryId && !body.stop) body._deeplog_current = row.runningBase ?? null;
+  if (!entryId && !body.stop && !match[2]) body._deeplog_current = row.runningBase ?? null;
   const timing = ["start","stop","duration"].some(field => field in body);
   if (entryId && timing) {
     if (!row.base) throw new Error("Refresh the saved timer before syncing. Your pending version is retained.");
@@ -158,7 +159,7 @@ export function reserveProtectedWrite(url: string, init: RequestInit) {
     if (!versions.some(d=>d.id===submitted.id&&d.state==="active")) throw new Error("This timer protection was released. Your unsaved timer stays on this device.");
     if(!dispatchedRequest) {
       const preparedBody={...body};
-      if(!entryId&&(!body.stop||body.previous_entry_id!==undefined))preparedBody._deeplog_current=outgoing.runningBase??null;
+      if(!match[2]&&!entryId&&(!body.stop||body.previous_entry_id!==undefined))preparedBody._deeplog_current=outgoing.runningBase??null;
       if(entryId&&timing&&outgoing.base)preparedBody._deeplog_expected={...preparedBody._deeplog_expected,start:outgoing.base.start,stop:outgoing.base.stop};
       dispatchedRequest={...request,...(method!=="DELETE"?{body:JSON.stringify(preparedBody)}:{})};
     }
@@ -179,12 +180,20 @@ export function reserveProtectedWrite(url: string, init: RequestInit) {
         const latest=localProtections(namespace).find(d=>d.id===submitted.id);
         if(latest?.state==="active"&&!latest.creationUncertain&&!latest.base)putProtection(namespace,{...latest,dispatched:false,version:latest.version+1});
       }
+      if(!entryId&&rejected?.code!=="DEEPLOG_CREATE_NOT_APPLIED") {
+        const latest=localProtections(namespace).find(d=>d.id===submitted.id);
+        if(latest?.state==="active")putProtection(namespace,{...latest,creationUncertain:true,version:latest.version+1});
+      }
       window.dispatchEvent(new Event(PROTECTIONS_CHANGED));
       return;
     }
     if (response) {
       const data=await response.clone().json().catch(()=>null);
       const raw=data?.createdEntry??data;
+      if(!entryId&&(!raw||!Number.isSafeInteger(raw.id)||raw.id<=0||!validVersion(entryVersion(raw)))) {
+        const latest=localProtections(namespace).find(d=>d.id===submitted.id);
+        if(latest?.state==="active")putProtection(namespace,{...latest,creationUncertain:true,version:latest.version+1});
+      }
       if (raw && Number.isSafeInteger(raw.id) && typeof raw.start==="string") {
         const acknowledged=entryVersion(raw);
         if (validVersion(acknowledged)) {

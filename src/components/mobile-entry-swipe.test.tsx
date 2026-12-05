@@ -172,3 +172,10 @@ it("keeps earlier-start controls compact and side by side at keyboard height", a
  expect(button.getAttribute("aria-label")).toBe("Start 12 min ago");
  await React.act(async()=>button.click());expect(start).toHaveBeenCalledExactlyOnceWith(12);
 });
+it("reveals local reconciliation choices and applies a full swipe exactly once",async()=>{
+ const use=vi.fn(),keep=vi.fn();await React.act(async()=>root.render(<MobileEntrySwipe disabled={false} onStart={use} fullSwipeLabel="Release to use local" actions={<><button onClick={use}>Use local</button><button onClick={keep}>Keep saved</button></>}><button>Local activity</button></MobileEntrySwipe>));
+ const surface=host.querySelector('[data-mobile-entry-swipe] > div:last-child')!;
+ await pointer(surface,"pointerdown",20);await pointer(surface,"pointermove",160);await pointer(surface,"pointerup",160);
+ expect(host.querySelector('[data-open="true"]')).not.toBeNull();await React.act(async()=>[...host.querySelectorAll('button')].find(b=>b.textContent==="Keep saved")!.click());expect(keep).toHaveBeenCalledOnce();expect(use).not.toHaveBeenCalled();
+ await pointer(surface,"pointerdown",20);await pointer(surface,"pointermove",330);expect(host.textContent).toContain("Release to use local");await pointer(surface,"pointerup",330);expect(use).toHaveBeenCalledExactlyOnceWith(0);
+});
