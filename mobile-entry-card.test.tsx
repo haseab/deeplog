@@ -714,3 +714,17 @@ it("opens the project picker with a physical-key shortcut", async () => {
   await React.act(async () => row.dispatchEvent(new KeyboardEvent("keydown", { key: "™", code: "Digit2", altKey: true, bubbles: true, cancelable: true })));
   expect(document.querySelector('[aria-label="Find projects"]')).not.toBeNull();
 });
+
+it("undoes description edits locally and leaves the saved entry untouched until Save", async () => {
+  const p = props();
+  await React.act(async () => root.render(<MobileEntryCard {...p} />));
+  await click("Edit entry");
+  await change("Activity description", "Edited example notes");
+  await click("Clear description");
+  expect(document.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("");
+  await click("Undo description edit");
+  expect(document.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("Edited example notes");
+  expect(p.onDescription).not.toHaveBeenCalled(); expect(p.onStart).not.toHaveBeenCalled(); expect(p.onTime).not.toHaveBeenCalled();
+  await save();
+  expect(p.onDescription).toHaveBeenCalledWith("Edited example notes", true, entry.description);
+});

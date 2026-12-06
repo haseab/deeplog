@@ -411,3 +411,9 @@ description, project, tags, times, and duration respectively.
 Command/Ctrl+Enter submits the open editor; Escape cancels it and restores
 focus. Text inputs, native controls, dialogs, and hidden trackers retain their
 own keyboard behavior. Desktop grid navigation remains available at wider widths.
+
+Description editors keep per-session text history, including Clear and suggestion
+replacements. Undo/Redo buttons work with touch; Command/Ctrl+Z undoes text,
+Command/Ctrl+Shift+Z (or Ctrl+Y) redoes it. Restoring text also restores the caret
+or selection and stays local until Save. Opening another editor starts its own
+history. Application Undo preferences do not disable a focused input's text undo.

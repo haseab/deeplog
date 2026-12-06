@@ -284,6 +284,7 @@ export function MobileTimeTracker({
               inputRef={descriptionRef}
               aria-controls={!picker && suggestions.length ? "mobile-timer-suggestions" : undefined}
               value={description}
+              onValueChange={next => { setDescription(next); setCaret(next.length); setHighlighted(0); }}
               onClear={() => { setDescription(""); setCaret(0); setHighlighted(0); }}
               onChange={(event) => { setDescription(event.target.value); setCaret(event.target.selectionStart); setHighlighted(0); }}
               onFocus={() => setDescriptionFocused(true)}

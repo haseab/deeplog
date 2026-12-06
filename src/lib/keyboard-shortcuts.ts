@@ -72,6 +72,9 @@ export function installShortcutBindings() {
     const typing = !!target?.closest?.('input, textarea, [contenteditable="true"], [role="textbox"]');
     const match = shortcuts.find(([id, , fallback]) => (overrides[id] ?? fallback) === pressed);
     const original = shortcuts.find(([, , fallback]) => fallback === pressed);
+    // Text undo belongs to the focused editor, independently of application undo settings.
+    if (typing && ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "z" ||
+        event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "y" || match?.[0] === "undo")) return;
     // Plain letters in text fields always retain their normal text behavior.
     if (typing && !event.metaKey && !event.ctrlKey && !event.altKey && pressed.length === 1) return;
     if (match) {
