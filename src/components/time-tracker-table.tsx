@@ -1,4 +1,5 @@
 "use client";
+import { useTimelineToolbar } from "@/hooks/use-timeline-toolbar";
 import { useCompactTrackerKeyboard } from "@/hooks/use-compact-tracker-keyboard";
 import {publishSaveFeedback,clearSaveFeedback,saveResponseError} from "@/lib/save-feedback";
 import {EntrySaveFeedbackRow} from "./entry-save-feedback";
@@ -8826,6 +8827,8 @@ export function TimeTrackerTable({
   const handleToolbarDateChange = (range: DateRange | undefined) => {
     if (searchOpen) setSearchDate(range); else handleDateChange(range);
   };
+  const toolbarRef = React.useRef<HTMLDivElement>(null);
+  useTimelineToolbar(tableRef, toolbarRef);
   useCompactTrackerKeyboard({
     root: tableRef,
     onAction: (id, action) => {
@@ -9033,7 +9036,7 @@ export function TimeTrackerTable({
           onNewTimer={handlePinnedNewTimer}
           onNewEntry={handlePinnedNewEntry}
         />}
-        <div className="mb-4">
+        <div ref={toolbarRef} data-deeplog-toolbar className="sticky top-0 z-20 mb-4 bg-background py-2 md:static md:z-auto md:py-0">
           {selectedRows.size > 0 && !searchMode && !searchOpen ? (
             <>
               {/* Desktop selected bar */}

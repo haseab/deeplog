@@ -135,7 +135,7 @@ function HomeContent() {
   return (
     <EncryptionProvider>
       <main
-        className={`flex h-dvh flex-col bg-background md:block md:h-auto md:min-h-screen transition-all duration-500 ${
+        className={`flex min-h-0 ${deepLogFrontendHost().viewport === "container" ? "h-full overflow-hidden md:overflow-visible" : "h-dvh"} flex-col bg-background md:block md:h-auto md:min-h-screen transition-all duration-500 ${
           isTransitioning ? "opacity-0 scale-95" : "opacity-100 scale-100"
         }`}
       >

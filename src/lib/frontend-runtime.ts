@@ -14,6 +14,7 @@ export type FrontendConnection = {
 };
 export type DeepLogFrontendHost = {
   hideAppTitle?: boolean;
+  viewport?: "window" | "container";
   isActive?: () => boolean;
   getPortalContainer?: () => HTMLElement | undefined;
   enterMobileEditor?: () => (() => void);
