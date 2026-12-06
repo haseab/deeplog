@@ -20,8 +20,12 @@ export function useMobileCurrentEntry(
   tags: Tag[],
   generation: React.RefObject<number>,
   account: string,
+  native = false,
+  pending: boolean | ReadonlySet<number> = false,
 ) {
   const [isMobile, setIsMobile] = React.useState(false);
+  const remoteRevision = React.useRef<string | null>(null);
+  const [remoteGeneration, setRemoteGeneration] = React.useState(-1);
   const [remote, setRemote] = React.useState<Current | null>(null);
   const [unavailable, setUnavailable] = React.useState(false);
   const [checkedAccount, setCheckedAccount] = React.useState<string | null>(null);
@@ -29,6 +33,8 @@ export function useMobileCurrentEntry(
   React.useEffect(() => {
     if (typeof window.matchMedia !== "function") return;
     setRemote(null);
+    setRemoteGeneration(-1);
+    remoteRevision.current = null;
     setUnavailable(false);
     const media = window.matchMedia("(max-width: 767px)");
     let disposed = false,
@@ -73,9 +79,14 @@ export function useMobileCurrentEntry(
         )
           throw Error("Invalid current timer");
         if (!disposed && started === generation.current) {
+          if (native && typeof data.revision === "string" && /^\d+$/.test(data.revision)) {
+            if (remoteRevision.current !== null && BigInt(data.revision) < BigInt(remoteRevision.current)) return;
+            remoteRevision.current = data.revision;
+          }
           writeTrackerCache(cacheScope, "current", { entry: data.entry });
           setCheckedAccount(account);
           setRemote(data.entry);
+          setRemoteGeneration(started);
           setUnavailable(false);
         }
       } catch {
@@ -88,26 +99,47 @@ export function useMobileCurrentEntry(
       setIsMobile(media.matches);
       void read();
     };
+    const changed = (event: Event) => {
+      const detail = (event as CustomEvent<{ entry: Current | null; revision?: string; generation: number }>).detail;
+      if (!native || !detail || detail.generation !== generation.current) return;
+      if (detail.revision && /^\d+$/.test(detail.revision)) {
+        if (remoteRevision.current !== null && BigInt(detail.revision) < BigInt(remoteRevision.current)) return;
+        remoteRevision.current = detail.revision;
+      }
+      setRemote(detail.entry); setRemoteGeneration(detail.generation);
+      setCheckedAccount(account); setUnavailable(false);
+    };
+    window.addEventListener("deeplog-tracking-current", changed);
     media.addEventListener("change", refresh);
     window.addEventListener("focus", refresh);
     window.addEventListener("online", refresh);
     document.addEventListener("visibilitychange", refresh);
-    const timer = setInterval(refresh, 30000);
+    const timer = native ? undefined : setInterval(refresh, 30000);
     refresh();
     return () => {
       disposed = true;
       controller?.abort();
       clearInterval(timer);
+      window.removeEventListener("deeplog-tracking-current", changed);
       media.removeEventListener("change", refresh);
       window.removeEventListener("focus", refresh);
       window.removeEventListener("online", refresh);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [generation, account, attempt]);
+  }, [generation, account, attempt, native]);
   const localRunning = entries.find(isRunningTimeEntry);
   const localRemote =
     remote && entries.find((entry) => entry.id === remote.id || entry.tempId === remote.id);
-  const current: TimeEntry | null =
+  const protectsCurrent = typeof pending === "boolean" ? pending :
+    !!(localRunning && pending.has(localRunning.id)) || !!(remote && pending.has(remote.id));
+  const preferRemote = native && !protectsCurrent && remoteGeneration === generation.current;
+  const projected: TimeEntry | null = remote ? {
+    ...remote, stop: remote.stop ?? "", description: remote.description ?? "",
+    project_name: projects.find(p => p.id === remote.project_id)?.name ?? "No Project",
+    project_color: projects.find(p => p.id === remote.project_id)?.color ?? "#6b7280",
+    tags: (remote.tag_ids ?? []).flatMap(id => tags.filter(t => t.id === id).map(t => t.name)),
+  } : null;
+  const current: TimeEntry | null = preferRemote ? projected :
     localRunning ??
     (localRemote
       ? isRunningTimeEntry(localRemote)

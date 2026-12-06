@@ -395,3 +395,51 @@ migrations when deploying this removal. It retires the encrypted relay, its
 mailboxes and expiry job. Historical migration files remain unchanged. Earlier
 account-sync cloud copies remain removable through the authenticated
 `DELETE /api/tracking/recent-timers` endpoint.
+
+
+
+## Native cross-device updates
+
+Push delivery is enabled by `TRACKING_PUSH_ENABLED`. The existing timer save paths remain unchanged.
+
+Visible native clients subscribe to revision notifications. The website uses
+`/api/tracking/events`, an authenticated SSE response backed by one shared
+Supabase Realtime subscription per owner and server process. Heartbeats every
+20 seconds touch no database. Streams close within five minutes to require fresh
+session authorization and have bounded queues for slow clients.
+
+BB relays the same revision-only signals over its existing client connection.
+Successful visible revision checks renew a 90-second upstream subscription lease;
+settings changes, disposal and lease expiry release the old subscription. Hidden
+views disconnect and catch up on return. Keyboard focus in another visible pane
+does not pause tracking updates.
+
+`/api/tracking/revision` authenticates the caller and makes one small database RPC
+returning only the revision string, without loading the account profile or current
+timer. Healthy clients run this recovery check once per minute. A notification
+with a newer revision triggers `/api/tracking/changes` directly; bursts coalesce
+for 100 milliseconds. Missed notifications recover on focus, visibility return,
+reconnection or the periodic revision check. Upstream outages use revision checks
+every 5 seconds, then 10 seconds after a minute and 30 seconds after five minutes;
+failed reads back off to 60 seconds. Direct Toggl clients keep their existing path.
+
+The owner revision clock is serialized transactionally. Initial list responses
+include a revision captured before the list query, so writes during loading are
+not skipped. Delta responses contain bounded changed-entry batches and removal
+markers for deletions or moves out of range. Protected rows reconcile locally
+when editing ends, without requiring another network read. Search membership
+stays stable and is marked for explicit refresh. Native current timers use the
+same feed instead of a separate periodic current-timer request. Notifications
+contain no entry text or database credentials.
+
+Apply the versioned tracking migrations and update both API and browser packages
+before rollout. The BB API updater copies only the additive push modules and
+preserves existing timer/save routes. A deployment without the revision migration
+continues normal list reads and does not advertise push capability. No production
+migration, package install or plugin reload is performed by the tests.
+
+Validation: `npm run test:tracking`, `npm run test:optimistic`, and
+`npm run test:device-sync:db`. The database check creates and removes
+a disposable database on the standard local PostgreSQL socket, requiring existing
+`anon`, `authenticated` and `service_role` roles. It verifies the push revision and incremental read protocols.
+It does not read deployment environment files or change other databases.

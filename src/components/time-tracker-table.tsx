@@ -1,4 +1,7 @@
 "use client";
+import { TRACKING_PUSH_ENABLED } from "@/lib/cross-device-sync";
+import { useTrackingChanges } from "@/hooks/use-tracking-changes";
+import { mergeTrackingChanges, type TrackingChanges } from "@/lib/tracking-changes";
 import {publishSaveFeedback,clearSaveFeedback,saveResponseError} from "@/lib/save-feedback";
 import {EntrySaveFeedbackRow} from "./entry-save-feedback";
 import {previewRecovery,recoveredEntry,type RecoveryPreview} from "@/lib/device-sync/recovery-preview";
@@ -83,7 +86,7 @@ import {
 import { DateRange } from "react-day-picker";
 import { PinnedTimeEntries } from "./pinned-time-entries";
 import { commitEntryDeletion } from "@/lib/entry-deletion";
-import { SyncActivityContext, SyncActivityActionContext, type SyncActivity } from "@/contexts/sync-activity-context";
+import { TrackingFreshnessContext, SyncActivityContext, SyncActivityActionContext, type SyncActivity } from "@/contexts/sync-activity-context";
 import { MobileUndo } from "./mobile-undo";
 import { SyncStatusBadge } from "./sync-status-badge";
 
@@ -2105,6 +2108,7 @@ export function TimeTrackerTable({
     return { ...entry, description: decryptDescription(entry.description, key, entry.id) };
   });
   const descriptionDrafts = useDescriptionDrafts();
+  const descriptionDraftsRef = React.useRef(descriptionDrafts); descriptionDraftsRef.current = descriptionDrafts;
   const saveDraftRef = React.useRef(descriptionDrafts?.save);
   saveDraftRef.current = descriptionDrafts?.save;
   const descriptionBasesRef = React.useRef(new Map<number, string>());
@@ -2839,6 +2843,18 @@ export function TimeTrackerTable({
     null
   );
   const clientMutationGenerationRef = React.useRef(0);
+  const trackingReconcileBarrier = React.useRef(false);
+  const [nativeTracking, setNativeTracking] = React.useState(false);
+  React.useEffect(() => {
+    const saved = () => { if (browserTrackingBackend() === "deeplog" || nativeTracking) { clientMutationGenerationRef.current++; trackingReconcileBarrier.current = true; } };
+    window.addEventListener("deeplog-tracking-saved", saved);
+    return () => window.removeEventListener("deeplog-tracking-saved", saved);
+  }, [nativeTracking]);
+  const trackingRevisionRef = React.useRef<string | null>(null);
+  const nativePaginationCursorRef = React.useRef<{ start: string; id: number } | null>(null);
+  const deferredTrackingChanges = React.useRef(new Map<number, TimeEntry | null>());
+  const hasMoreRef = React.useRef(hasMore); hasMoreRef.current = hasMore;
+
   const protectedEntryIdsRef = React.useRef(new Map<number, number>());
   const startRequestChainRef = React.useRef<Promise<void>>(Promise.resolve());
   const lastStartTempIdRef = React.useRef(0);
@@ -5879,6 +5895,13 @@ export function TimeTrackerTable({
   // Add a ref to track last fetch time for global debouncing
   const lastFetchTimeRef = React.useRef(0);
   const timelineSnapshotRef = React.useRef<{ scope: string; id: string } | null>(null);
+  const protectedTrackingEntryIds = React.useCallback(() => new Set<number>([
+    ...entrySyncStatusRef.current.keys(), ...pendingEntryMutationsRef.current.keys(),
+    ...pendingCreateEntryIdsRef.current.keys(), ...protectedEntryIdsRef.current.keys(),
+    ...Object.values(activeEditorEntryIdsRef.current).flatMap(ids => [...ids.keys()]),
+    ...[...(descriptionDraftsRef.current?.drafts.values() ?? [])].filter(draft => draft.status !== "synced").map(draft => draft.entryId),
+    ...timeEntriesRef.current.filter(entry => bulkStoreRef.current?.isLocked(entry.id)).map(entry => entry.id),
+  ]), [timeEntriesRef]);
   const FETCH_DEBOUNCE_DELAY = 1000; // 1 second minimum between fetches
 
   const handleCancelSync = React.useCallback(() => {
@@ -5926,6 +5949,8 @@ export function TimeTrackerTable({
       }
       const data = await response.json();
       if (controller.signal.aborted || generation !== clientMutationGenerationRef.current) return;
+      const baseline = response.headers.get("x-deeplog-tracking-revision");
+      if (reset && TRACKING_PUSH_ENABLED && baseline && /^\d{1,18}$/.test(baseline)) { trackingRevisionRef.current = baseline; setNativeTracking(true); }
       const anchorElement = !reset && direction === "newer" && edge ? visibleRow(edge.id) : null;
       const anchorTop = anchorElement?.getBoundingClientRect().top;
       const previousEntries = timeEntriesRef.current;
@@ -6084,6 +6109,8 @@ export function TimeTrackerTable({
         resetData && preservePagination ? (retainedPage + 1) * 100 : 100;
       const pageToFetch = resetData ? 0 : currentPageRef.current + 1;
       const snapshotScope = JSON.stringify([fromDate, toDate, timeZone]);
+      const nativeCursor = !resetData && nativeTracking && nativePaginationCursorRef.current
+        ? `&before_start=${encodeURIComponent(nativePaginationCursorRef.current.start)}&before_id=${nativePaginationCursorRef.current.id}` : "";
       const snapshot = !resetData && timelineSnapshotRef.current?.scope === snapshotScope ? timelineSnapshotRef.current.id : undefined;
 
       // Get credentials from localStorage
@@ -6110,7 +6137,7 @@ export function TimeTrackerTable({
         }
         setSyncStatus("syncing");
         const response = await apiFetch(
-          `/api/time-entries?from_date=${encodeURIComponent(fromDate)}&to_date=${encodeURIComponent(toDate)}&timezone=${encodeURIComponent(timeZone)}&page=${pageToFetch}&limit=${limit}&sync_nonce=${now}${snapshot ? `&snapshot=${encodeURIComponent(snapshot)}` : ""}`,
+          `/api/time-entries?from_date=${encodeURIComponent(fromDate)}&to_date=${encodeURIComponent(toDate)}&timezone=${encodeURIComponent(timeZone)}&page=${pageToFetch}&limit=${limit}&sync_nonce=${now}${nativeCursor}${snapshot ? `&snapshot=${encodeURIComponent(snapshot)}` : ""}`,
           {
             cache: "no-store",
             headers: {
@@ -6143,7 +6170,9 @@ export function TimeTrackerTable({
         if (typeof data.profileTimeZone === "string") {
           setProfileTimeZone(data.profileTimeZone);
         }
+        const receivedRevision = typeof data.revision === "string" ? data.revision : response.headers.get("x-deeplog-tracking-revision");
 
+        if (typeof data.revision === "string" && trackingRevisionRef.current !== null && BigInt(data.revision) < BigInt(trackingRevisionRef.current)) return;
         if (
           syncAbortController.signal.aborted ||
           activeSyncAbortControllerRef.current !== syncAbortController ||
@@ -6157,6 +6186,19 @@ export function TimeTrackerTable({
           return;
         }
 
+        if (TRACKING_PUSH_ENABLED && receivedRevision && /^\d{1,18}$/.test(receivedRevision)) {
+          const last = data.timeEntries.at(-1);
+          if (last) nativePaginationCursorRef.current = { start: last.start, id: last.id };
+        }
+        if (TRACKING_PUSH_ENABLED && resetData && receivedRevision && /^\d{1,18}$/.test(receivedRevision)) {
+          trackingRevisionRef.current = receivedRevision;
+          deferredTrackingChanges.current.clear();
+          const protectedIds = protectedTrackingEntryIds();
+          for (const entry of timeEntriesRef.current) if (protectedIds.has(entry.id)) {
+            deferredTrackingChanges.current.set(entry.id, data.timeEntries.find((row: TimeEntry) => row.id === entry.id) ?? null);
+          }
+          setNativeTracking(true);
+        }
         timelineSnapshotRef.current = typeof data.snapshot === "string" ? { scope: snapshotScope, id: data.snapshot } : null;
 
         // State transitions below are synchronous; attach their originating request.
@@ -6190,7 +6232,7 @@ export function TimeTrackerTable({
             // version the user expects to see.
             setTimeEntries((prevEntries) => {
               const protectedEntryIds = new Set(
-                [...entrySyncStatusRef.current.keys(), ...transitionEntryIds]
+                [...entrySyncStatusRef.current.keys(), ...transitionEntryIds, ...protectedTrackingEntryIds()]
               );
 
               if (protectedEntryIds.size === 0) {
@@ -6370,7 +6412,7 @@ export function TimeTrackerTable({
         }
       }
     },
-    [date, timeZone, setProfileTimeZone, setTimeEntries, timeEntriesRef, specialMode, loadSpecialData, isRollingDateRange]
+    [date, timeZone, setProfileTimeZone, setTimeEntries, timeEntriesRef, specialMode, loadSpecialData, isRollingDateRange, protectedTrackingEntryIds, nativeTracking]
   );
 
   // Load more function for infinite scrolling
@@ -6670,6 +6712,8 @@ export function TimeTrackerTable({
 
   React.useEffect(() => {
     if (specialMode) return;
+    trackingRevisionRef.current = null;
+    deferredTrackingChanges.current.clear();
     currentPageRef.current = 0;
     setHasMore(true);
     if (date?.from && date?.to) void fetchData(true, true);
@@ -6717,7 +6761,7 @@ export function TimeTrackerTable({
     }, 2000);
 
     const debouncedFetch = () => {
-      if (!isMounted || specialMode) return; // Search membership and centered context stay stable while editing
+      if (!isMounted || specialMode || nativeTracking) return; // Search membership and centered context stay stable while editing
 
       // Check live registrations before rolling the date range as well as
       // fetching. Either can replace rows and discard an open editor's draft.
@@ -6804,6 +6848,7 @@ export function TimeTrackerTable({
     isTagSelectorOpen,
     isActionsMenuOpen,
     isTimeEditorOpen,
+    nativeTracking,
   ]);
 
   // Memoize expensive calculations
@@ -8811,7 +8856,59 @@ export function TimeTrackerTable({
     from: date?.from ? formatDateInTimeZone(date.from, timeZone) : formatDateInTimeZone(subDays(new Date(), 29), timeZone), to: date?.to ? formatDateInTimeZone(date.to, timeZone) : formatDateInTimeZone(new Date(), timeZone),
   };
 
-  const mobileTimer = useMobileCurrentEntry(decryptedEntries, projects, availableTags, clientMutationGenerationRef, bulkAccount);
+  const applyTrackingChanges = (data: TrackingChanges) => {
+    if (!TRACKING_PUSH_ENABLED) return;
+    setNativeTracking(true);
+    const protectedIds = protectedTrackingEntryIds();
+    const existing = timeEntriesRef.current;
+    const changes = specialMode ? { ...data, timeEntries: data.timeEntries.filter(entry => existing.some(row => row.id === entry.id)) } : data;
+    if (specialMode && (data.timeEntries.length || data.removed.length)) setSearchNeedsRefresh(true);
+    const oldest = hasMoreRef.current && existing.length ? Math.min(...existing.map(entry => Date.parse(entry.start))) : undefined;
+    let next = mergeTrackingChanges(existing, changes, deferredTrackingChanges.current, protectedIds, oldest);
+    if (data.projects || data.tags) next = next.map(entry => {
+      if (protectedIds.has(entry.id)) return entry;
+      const project = data.projects?.find(project => project.id === entry.project_id);
+      return { ...entry, ...(project ? { project_name: project.name, project_color: project.color } : {}),
+        ...(data.tags ? { tags: entry.tag_ids.flatMap(id => data.tags!.filter(tag => tag.id === id).map(tag => tag.name)) } : {}) };
+    });
+    if (JSON.stringify(next) !== JSON.stringify(existing)) {
+      // Preserve cell/row selection by identity when a foreign entry is inserted.
+      const ids = new Set([...selectedRows].map(index => existing[index]?.id));
+      setSelectedRows(new Set(next.flatMap((entry,index) => ids.has(entry.id) ? [index] : [])));
+      setSelectedCell(cell => { if (!cell) return null; const index = next.findIndex(entry => entry.id === existing[cell.rowIndex]?.id); return index < 0 ? null : { ...cell, rowIndex: index }; });
+      timelineTransitionContext.current = { source: "refresh" };
+      setTimeEntries(next);
+    }
+    if (data.projects) { setProjects(data.projects); projectsRef.current = data.projects; }
+    if (data.tags) { setAvailableTags(data.tags); availableTagsRef.current = data.tags; }
+    window.dispatchEvent(new CustomEvent("deeplog-tracking-current", { detail: { entry: data.current, revision: data.currentRevision ?? data.revision, generation: clientMutationGenerationRef.current } }));
+    setLastSyncTime(new Date());
+  };
+  const trackingFreshness = useTrackingChanges({
+    enabled: TRACKING_PUSH_ENABLED && trackingRevisionRef.current !== null && (nativeTracking || browserTrackingBackend() === "deeplog"), account: bulkAccount,
+    from: date?.fromValue ?? (date?.from ? format(date.from, "yyyy-MM-dd") : undefined),
+    to: date?.toValue ?? (date?.to ? format(date.to, "yyyy-MM-dd") : undefined), timeZone,
+    generation: clientMutationGenerationRef, revision: trackingRevisionRef,
+    apply: applyTrackingChanges, reset: () => { void fetchData(false, true, true); }, checked: () => { trackingReconcileBarrier.current = false; setLastSyncTime(new Date()); },
+  });
+  // Reconcile deferred rows when local protection ends, without another read.
+  React.useEffect(() => {
+    if (!nativeTracking || trackingReconcileBarrier.current || !deferredTrackingChanges.current.size) return;
+    const current = timeEntriesRef.current;
+    const next = mergeTrackingChanges(current, { timeEntries: [], removed: [] }, deferredTrackingChanges.current, protectedTrackingEntryIds());
+    if (JSON.stringify(current) !== JSON.stringify(next)) setTimeEntries(next);
+  });
+  React.useEffect(() => {
+    if (!nativeTracking) return;
+    if (trackingFreshness === "error" || trackingFreshness === "offline") setSyncStatus(trackingFreshness);
+    else if (trackingFreshness === "current") setSyncStatus("synced");
+  }, [nativeTracking, trackingFreshness]);
+  const hasPendingTimer = new Set([
+    ...[...entrySyncStatus].filter(([,status]) => status !== "synced").map(([id]) => id),
+    ...pendingCreateEntryIdsRef.current.keys(),
+    ...[...(descriptionDrafts?.drafts.values() ?? [])].filter(draft => draft.status !== "synced").map(draft => draft.entryId),
+  ]);
+  const mobileTimer = useMobileCurrentEntry(decryptedEntries, projects, availableTags, clientMutationGenerationRef, bulkAccount, nativeTracking, hasPendingTimer);
   const toolbarDate = searchOpen ? searchDate ?? date : date;
   const searchRange = toolbarDate?.from && toolbarDate.to ? {
     from: format(toolbarDate.from, "yyyy-MM-dd"), to: format(toolbarDate.to, "yyyy-MM-dd"),
@@ -8865,7 +8962,7 @@ export function TimeTrackerTable({
   );
 
   let mobileCurrent = mobileTimer.current;
-  if (mobileCurrent && encryption.isE2EEEnabled && !decryptedEntries.some(entry => entry.id === mobileCurrent?.id) && mobileCurrent.description.split(":").length === 3) {
+  if (mobileCurrent && encryption.isE2EEEnabled && mobileCurrent.description.split(":").length === 3) {
     const key = encryption.getSessionKey();
     try { mobileCurrent = {...mobileCurrent, description: key ? decryptDescription(mobileCurrent.description, key, mobileCurrent.id) : "Encrypted entry"}; }
     catch { if(encryption.isEntryEncrypted(mobileCurrent.id)) mobileCurrent = {...mobileCurrent, description:"Encrypted entry"}; }
@@ -8906,6 +9003,7 @@ export function TimeTrackerTable({
   // No need to show unlock dialog - it auto-unlocks from localStorage
 
   return (
+    <TrackingFreshnessContext.Provider value={nativeTracking ? { state: trackingFreshness, checkedAt: lastSyncTime } : null}>
     <SyncActivityContext.Provider value={syncActivity}>
     <SyncActivityActionContext.Provider value={syncActivityAction}>
     <EntryViewContext.Provider value={entryView}>
@@ -9450,5 +9548,6 @@ export function TimeTrackerTable({
     </EntryViewContext.Provider>
     </SyncActivityActionContext.Provider>
     </SyncActivityContext.Provider>
+    </TrackingFreshnessContext.Provider>
   );
 }

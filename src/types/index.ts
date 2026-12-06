@@ -1,6 +1,7 @@
 export type SyncStatus = 'pending' | 'syncing' | 'synced' | 'error';
 
 export type TimeEntry = {
+  revision?: string;
   id: number;
   description: string;
   project_id: number | null;

@@ -27,13 +27,13 @@ const local: TimeEntry = {
   project_color: "#123456",
   tags: ["Example tag"],
 };
-function Harness({ entries = [] }: { entries?: TimeEntry[] }) {
+function Harness({ entries = [], native = false, pending = false }: { entries?: TimeEntry[]; native?: boolean; pending?: boolean }) {
   const state = useMobileCurrentEntry(
     entries,
     [{ id: 31, name: "Example project", color: "#123456" }],
     [{ id: 51, name: "Example tag" }],
     generation,
-    "example-account",
+    "example-account", native, pending,
   );
   return <div data-checking={String(state.checking)} data-current={state.current?.id ?? "none"}>{state.current?.description}</div>;
 }
@@ -111,4 +111,37 @@ it("restores the saved current timer while the network read remains pending", as
     expect(host.querySelector("[data-current]")?.getAttribute("data-current")).toBe("41");
   });
   expect(host.textContent).toContain("Example running entry");
+});
+
+it("replaces stale running history with the native database timer", async () => {
+  request.mockResolvedValue(Response.json({ entry: { ...remote, id: 42 } }));
+  await React.act(async () => root.render(<Harness entries={[local]} native />));
+  expect(host.querySelector("[data-current]")?.getAttribute("data-current")).toBe("42");
+});
+it("honors a confirmed idle native database over stale running history", async () => {
+  request.mockResolvedValue(Response.json({ entry: null }));
+  await React.act(async () => root.render(<Harness entries={[local]} native />));
+  expect(host.querySelector("[data-current]")?.getAttribute("data-current")).toBe("none");
+});
+it("protects an unsaved native timer switch until the originating write settles", async () => {
+  request.mockResolvedValue(Response.json({ entry: remote }));
+  await React.act(async () => root.render(<Harness entries={[{...local,id:-91}]} native pending />));
+  expect(host.querySelector("[data-current]")?.getAttribute("data-current")).toBe("-91");
+});
+it("applies a change-feed notification and ignores one from an earlier mutation", async () => {
+  request.mockResolvedValue(Response.json({ entry: remote }));
+  await React.act(async () => root.render(<Harness entries={[local]} native />));
+  await React.act(async () => window.dispatchEvent(new CustomEvent("deeplog-tracking-current", { detail: { generation: 0, entry: { ...remote, id: 42 } } })));
+  expect(host.querySelector("[data-current]")?.getAttribute("data-current")).toBe("42");
+  await React.act(async () => window.dispatchEvent(new CustomEvent("deeplog-tracking-current", { detail: { generation: -1, entry: remote } })));
+  expect(host.querySelector("[data-current]")?.getAttribute("data-current")).toBe("42");
+});
+
+it("does not let a delayed timer poll regress a newer change-feed revision", async () => {
+  let resolve!: (response: Response) => void;
+  request.mockReturnValueOnce(new Promise<Response>(done => resolve = done));
+  await React.act(async () => root.render(<Harness entries={[local]} native />));
+  await React.act(async () => window.dispatchEvent(new CustomEvent("deeplog-tracking-current", { detail: { generation: 0, revision: "3", entry: { ...remote, id: 42 } } })));
+  await React.act(async () => resolve(Response.json({ entry: remote, revision: "2" })));
+  expect(host.querySelector("[data-current]")?.getAttribute("data-current")).toBe("42");
 });

@@ -1,3 +1,4 @@
+import { TRACKING_PUSH_ENABLED } from "./cross-device-sync";
 import {publishSaveFeedback,responseFailure,rememberResponseFailure,setSaveFeedbackScope} from "./save-feedback";
 import { reserveProtectedWrite } from "./device-sync/transport";
 import { observeEntries, observeCurrent, syncDevice } from "./device-sync/local";
@@ -44,6 +45,7 @@ async function performApiFetch(input: string | URL | Request, init?: RequestInit
       if (browserTrackingBackend() !== backend || localStorage.getItem("toggl_session_token") !== queuedToken) throw new Error("Your tracking account changed. Review the pending entry before retrying.");
     } })
     : await send();
+  if (TRACKING_PUSH_ENABLED && isEntryWrite && response.ok && (backend === "deeplog" || response.headers.get("x-deeplog-storage") === "supabase") && typeof window !== "undefined" && browserTrackingBackend() === backend && localStorage.getItem("toggl_session_token") === queuedToken) window.dispatchEvent(new Event("deeplog-tracking-saved"));
   if(response.status===401){
     const data=await response.clone().json().catch(()=>null);
     if(data?.code==="DEEPLOG_SIGN_IN_REQUIRED")toast.error("Sign in to DeepLog to access your saved history.",{id:"deeplog-sign-in"});
