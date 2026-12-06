@@ -353,7 +353,7 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
               input?.focus({ preventScroll: true });
               input?.setSelectionRange(input.value.length, input.value.length);
             }, event.detail === 0);
-          }} className="mobile-entry-trigger flex min-h-[88px] min-w-0 flex-1 items-center gap-3 rounded-lg py-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          }} className="mobile-entry-trigger flex min-h-[88px] min-w-0 flex-1 items-center gap-3 rounded-lg py-3 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-foreground/80 focus-visible:bg-foreground/5">
             {!selectionMode && <span aria-hidden className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: entry.project_color || "#6b7280" }} />}
             <span className="min-w-0 flex-1">
               <span className="block truncate text-base font-semibold leading-6" style={{ color: entry.project_color || undefined }}>{entry.project_name || "No Project"}</span>

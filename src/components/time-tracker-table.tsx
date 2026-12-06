@@ -290,7 +290,7 @@ const MemoizedProjectCell = React.memo(
         className={cn(
           "px-4 pr-0 pl-0 cursor-pointer sm:w-48 w-32",
           isSelected &&
-            "ring-1 ring-gray-300 dark:ring-gray-500 bg-gray-50 dark:bg-gray-700/50 rounded-md"
+            "ring-1 ring-inset ring-foreground/80 bg-foreground/5 rounded-md"
         )}
         onClick={() => onSelectCell(rowIndex, cellIndex)}
       >
@@ -361,7 +361,7 @@ const MemoizedTagCell = React.memo(
         className={cn(
           "px-4 pr-0 pl-0 cursor-pointer sm:w-48 w-32",
           isSelected &&
-            "ring-1 ring-gray-300 dark:ring-gray-500 bg-gray-50 dark:bg-gray-700/50 rounded-md"
+            "ring-1 ring-inset ring-foreground/80 bg-foreground/5 rounded-md"
         )}
         onClick={() => onSelectCell(rowIndex, cellIndex)}
       >
@@ -429,7 +429,7 @@ const MemoizedDescriptionCell = React.memo(
         className={cn(
           "px-4 pr-2 pl-2 cursor-pointer description-cell",
           isSelected &&
-            "ring-1 ring-gray-300 dark:ring-gray-500 bg-gray-50 dark:bg-gray-700/50 rounded-md"
+            "ring-1 ring-inset ring-foreground/80 bg-foreground/5 rounded-md"
         )}
         onClick={() => onSelectCell(rowIndex, cellIndex)}
       >
@@ -514,7 +514,7 @@ const MemoizedCheckboxCell = React.memo(
         className={cn(
           "px-2 w-10 cursor-pointer",
           isSelected &&
-            "ring-1 ring-gray-300 dark:ring-gray-500 bg-gray-50 dark:bg-gray-700/50 rounded-md"
+            "ring-1 ring-inset ring-foreground/80 bg-foreground/5 rounded-md"
         )}
         onClick={() => onSelectCell(rowIndex, cellIndex)}
       >
@@ -582,7 +582,7 @@ const MemoizedDateCell = React.memo(
         className={cn(
           "px-4 font-mono text-sm text-muted-foreground sm:w-28 w-24 cursor-pointer md:table-cell hidden",
           isSelected &&
-            "ring-1 ring-gray-300 dark:ring-gray-500 bg-gray-50 dark:bg-gray-700/50 rounded-md"
+            "ring-1 ring-inset ring-foreground/80 bg-foreground/5 rounded-md"
         )}
         onClick={() => onSelectCell(rowIndex, cellIndex)}
       >
@@ -634,7 +634,7 @@ const MemoizedTimeCell = React.memo(
         className={cn(
           "px-4 pr-0 pl-0 cursor-pointer sm:w-32 w-24",
           isSelected &&
-            "ring-1 ring-gray-300 dark:ring-gray-500 bg-gray-50 dark:bg-gray-700/50 rounded-md"
+            "ring-1 ring-inset ring-foreground/80 bg-foreground/5 rounded-md"
         )}
         onClick={() => onSelectCell(rowIndex, cellIndex)}
       >
@@ -705,7 +705,7 @@ const MemoizedDurationCell = React.memo(
         className={cn(
           "px-4 pl-2 pr-0 cursor-pointer sm:w-32 w-24",
           isSelected &&
-            "ring-1 ring-gray-300 dark:ring-gray-500 bg-gray-50 dark:bg-gray-700/50 rounded-md"
+            "ring-1 ring-inset ring-foreground/80 bg-foreground/5 rounded-md"
         )}
         onClick={() => onSelectCell(rowIndex, cellIndex)}
       >
@@ -784,7 +784,7 @@ const MemoizedActionsCell = React.memo(
         className={cn(
           "px-4 py-2 cursor-pointer sm:w-16 w-12",
           isSelected &&
-            "ring-1 ring-gray-300 dark:ring-gray-500 bg-gray-50 dark:bg-gray-700/50 rounded-md"
+            "ring-1 ring-inset ring-foreground/80 bg-foreground/5 rounded-md"
         )}
         onClick={() => onSelectCell(rowIndex, cellIndex)}
       >
@@ -1598,7 +1598,7 @@ const MemoizedTableRow = React.memo(
             entry.bulkPendingDelete && "opacity-50 [&_td]:line-through",
             isNewlyLoaded && "bg-blue-100 dark:bg-blue-900/50",
             isInSelectedRange &&
-              "bg-blue-200/50 dark:bg-blue-800/30 ring-2 ring-blue-500/50"
+              "bg-foreground/5 ring-1 ring-inset ring-foreground/60"
           )}
           onMouseEnter={() => onRowMouseEnter(rowIndex)}
           onMouseLeave={onRowMouseLeave}
@@ -1647,7 +1647,7 @@ const MemoizedTableRow = React.memo(
             entry.bulkPendingDelete && "opacity-50 [&_td]:line-through",
             isNewlyLoaded && "bg-blue-100 dark:bg-blue-900/50",
             isInSelectedRange &&
-              "bg-blue-200/50 dark:bg-blue-800/30 ring-2 ring-blue-500/50"
+              "bg-foreground/5 ring-1 ring-inset ring-foreground/60"
           )}
           onMouseEnter={() => onRowMouseEnter(rowIndex)}
           onMouseLeave={onRowMouseLeave}

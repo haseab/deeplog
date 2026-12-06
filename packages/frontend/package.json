@@ -1,6 +1,6 @@
 {
   "name": "@deeplog/frontend",
-  "version": "0.1.53-keyboard.2",
+  "version": "0.1.53-keyboard.3",
   "type": "module",
   "description": "Canonical DeepLog browser components with optional embedding adapters.",
   "files": [
