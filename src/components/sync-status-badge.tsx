@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import React from "react";
 import { offlineWriteCount, subscribeOfflineWrites } from "@/lib/offline-writes";
-import { SyncActivityContext, SyncActivityActionContext } from "@/contexts/sync-activity-context";
+import { TrackingFreshnessContext, SyncActivityContext, SyncActivityActionContext } from "@/contexts/sync-activity-context";
 
 type SyncStatus =
   | "synced"
@@ -44,6 +44,7 @@ export function SyncStatusBadge({
   className,
   compact = false,
 }: SyncStatusBadgeProps) {
+  const freshness = React.useContext(TrackingFreshnessContext);
   const activity = React.useContext(SyncActivityContext);
   const activityAction = React.useContext(SyncActivityActionContext);
   const waitingWrites = React.useSyncExternalStore(subscribeOfflineWrites, offlineWriteCount, () => 0);
@@ -68,6 +69,16 @@ export function SyncStatusBadge({
       actionable: Boolean(activityAction),
       animate: activity === "saving",
     };
+    if (freshness) {
+      const unavailable = freshness.state === "error" || freshness.state === "offline";
+      return {
+        icon: unavailable ? AlertCircle : freshness.state === "checking" ? RefreshCw : CheckCircle2,
+        text: freshness.state === "offline" ? "Offline" : freshness.state === "error" ? "Refresh unavailable" : freshness.state === "checking" ? "Checking changes" : "Changes checked",
+        color: unavailable ? "text-amber-700 dark:text-amber-400" : "text-green-600 dark:text-green-400",
+        bgColor: "bg-muted/30", borderColor: "border-border", actionable: true, animate: freshness.state === "checking",
+        description: unavailable ? "Saved data may have changed on another device. Click to refresh." : freshness.checkedAt ? `Last checked for changes: ${freshness.checkedAt.toLocaleTimeString()}` : "Checking for changes from other devices.",
+      };
+    }
     switch (status) {
       case "synced":
         return {
@@ -136,6 +147,7 @@ export function SyncStatusBadge({
 
   const handleClick = () => {
     if (activity) { activityAction?.(); return; }
+    if (freshness) { onRetry?.(); return; }
     if (status === "syncing" && onCancelSync) {
       onCancelSync();
     } else if (status === "session_expired" && onReauthenticate) {

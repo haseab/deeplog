@@ -34,3 +34,17 @@ it('unsupported active operations never fall through to Toggl',async()=>{
  const response=await trackingConfiguration.run(config,()=>trackingRoute(async(request:NextRequest)=> {void request;return (await trackingFetch('https://track.toggl.com/api/v9/unsupported'))!;})(new NextRequest('https://example.com/api/time-entries')));
  expect(response.status).toBe(400);
 });
+it('captures the initial revision before a list query starts',async()=>{
+ let handled=false;
+ mock.rpc.mockImplementation(async()=>{expect(handled).toBe(false);return {data:'7',error:null};});
+ const handler=trackingRoute(async(request:NextRequest)=>{void request;handled=true;return Response.json({timeEntries:[]});});
+ const response=await trackingConfiguration.run(config,()=>handler(new NextRequest('https://example.com/api/time-entries')));
+ expect(response.headers.get('x-deeplog-tracking-revision')).toBe('7');
+ expect(mock.rpc).toHaveBeenCalledExactlyOnceWith('tracking_revision',{p_owner:config.ownerId});
+});
+it('keeps list reads working without advertising push before the migration exists',async()=>{
+ mock.rpc.mockResolvedValue({data:null,error:{code:'PGRST202'}});
+ const handler=trackingRoute(async(request:NextRequest)=>{void request;return Response.json({timeEntries:[]});});
+ const response=await trackingConfiguration.run(config,()=>handler(new NextRequest('https://example.com/api/time-entries')));
+ expect(response.status).toBe(200);expect(response.headers.has('x-deeplog-tracking-revision')).toBe(false);
+});

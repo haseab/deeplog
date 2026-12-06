@@ -49,6 +49,14 @@ try:
     sql((root / "supabase/migrations/202612050005_tracking_retire_toggl_mirror.sql").read_text())
     sql((root / "supabase/tests/tracking-retire-toggl-mirror.sql").read_text())
     print("tracking-retire-toggl-mirror.sql: passed", flush=True)
+    original_mutation = sql("SELECT md5(pg_get_functiondef('public.tracking_mutate(uuid,text,text,bigint,bigint,jsonb,text)'::regprocedure))")
+    for name in ["202612060001_tracking_changes.sql", "202612060002_tracking_revision.sql"]:
+        sql("BEGIN;\n" + (root / "supabase/migrations" / name).read_text() + "\nCOMMIT;")
+        print(name + ": applied", flush=True)
+    if original_mutation != sql("SELECT md5(pg_get_functiondef('public.tracking_mutate(uuid,text,text,bigint,bigint,jsonb,text)'::regprocedure))"):
+        raise RuntimeError("Push migrations changed the existing mutation contract")
+    sql((root / "supabase/tests/tracking-push.sql").read_text())
+    print("tracking-push.sql: passed; mutation contract preserved", flush=True)
 finally:
     # Only the random database created by this invocation is removed.
     sql('DROP DATABASE "' + database + '"', "postgres")

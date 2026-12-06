@@ -1,3 +1,4 @@
+import { TRACKING_PUSH_ENABLED } from "@/lib/cross-device-sync";
 import { applyTimerAction } from "@/lib/device-sync/timer-action";
 import { protectEntryWrite } from "@/lib/device-sync/guard";
 import { trackingStore, TrackingError } from "@/lib/tracking/runtime";
@@ -65,6 +66,21 @@ async function serializeTimerStart<T>(
 
 async function handleGET(request: NextRequest) {
   try {
+    // Push pagination keeps its boundary stable when other devices change rows.
+    const native = await trackingStore();
+    if (native && TRACKING_PUSH_ENABLED && request.nextUrl.searchParams.has("before_start")) {
+      const params = request.nextUrl.searchParams;
+      const zone = params.get("timezone") ?? native.account.timezone;
+      const range = isValidTimeZone(zone) ? parseTimeEntryRange(params.get("from_date"), params.get("to_date"), zone) : null;
+      const page = Number(params.get("page") ?? 0), limit = Number(params.get("limit") ?? 100);
+      if (!range || !Number.isSafeInteger(page) || page < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 5000 || !Number.isSafeInteger(page * limit)) return createErrorResponse("Invalid time range or pagination", 400);
+      const beforeStart = params.get("before_start"), beforeId = params.get("before_id");
+      if ((beforeStart !== null || beforeId !== null) && (!beforeStart || !Number.isFinite(Date.parse(beforeStart)) || !beforeId || !/^[1-9]\d*$/.test(beforeId) || !Number.isSafeInteger(Number(beforeId)))) return createErrorResponse("Invalid pagination cursor", 400);
+      const data = await native.rpc("tracking_read", { p_from: range.start.toISOString(), p_to: range.endExclusive.toISOString(), p_limit: limit,
+        p_offset: beforeStart ? 0 : page * limit, ...(beforeStart ? { p_before_start: beforeStart, p_before_id: beforeId } : {}) });
+      return Response.json({ ...data, profileTimeZone: native.account.timezone, displayTimeZone: zone, syncStatus: "synced" }, { headers: { "Cache-Control": "private, no-store" } });
+    }
+    // End push pagination adapter.
     const { sessionToken, workspaceId, organizationId, userId, profileTimeZone } =
       await setupSessionApi(request);
 

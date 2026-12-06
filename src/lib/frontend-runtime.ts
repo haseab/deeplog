@@ -1,3 +1,4 @@
+import type { TrackingNotification } from "./tracking-notification";
 import type { ReactNode } from "react";
 import type { AnalyticsEntry } from "./bb-analytics-range";
 import type { SyncDiagnostic } from "./sync-diagnostics";
@@ -15,6 +16,9 @@ export type FrontendConnection = {
 export type DeepLogFrontendHost = {
   hideAppTitle?: boolean;
   isActive?: () => boolean;
+  isTrackingVisible?: () => boolean;
+  subscribeTrackingVisibility?: (listener: () => void) => (() => void);
+  subscribeTrackingNotifications?: (listener: (event: TrackingNotification) => void) => (() => void);
   getPortalContainer?: () => HTMLElement | undefined;
   enterMobileEditor?: () => (() => void);
   saveTogglSession?: (token: string) => Promise<string>;
