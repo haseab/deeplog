@@ -696,3 +696,21 @@ it("shows all cached descriptions for an empty entry's project and follows proje
   await save();
   expect(p.onDescription).toHaveBeenCalledExactlyOnceWith("Unassigned activity", true, "");
 });
+
+it("opens compact fields from the row and saves with Command+Enter without choosing a suggestion", async () => {
+  const p = props();
+  await React.act(async () => root.render(<MobileEntryCard {...p} />));
+  const row = host.querySelector<HTMLButtonElement>("[data-mobile-entry-id]")!;
+  row.focus();
+  await React.act(async () => row.dispatchEvent(new KeyboardEvent("keydown", { key: "1", code: "Digit1", altKey: true, bubbles: true, cancelable: true })));
+  await change("Activity description", "Changed via keyboard");
+  await React.act(async () => document.querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true })));
+  expect(p.onDescription).toHaveBeenCalledWith("Changed via keyboard", true, entry.description);
+  expect(p.onStart).not.toHaveBeenCalled();
+});
+it("opens the project picker with a physical-key shortcut", async () => {
+  await React.act(async () => root.render(<MobileEntryCard {...props()} />));
+  const row = host.querySelector<HTMLButtonElement>("[data-mobile-entry-id]")!;
+  await React.act(async () => row.dispatchEvent(new KeyboardEvent("keydown", { key: "™", code: "Digit2", altKey: true, bubbles: true, cancelable: true })));
+  expect(document.querySelector('[aria-label="Find projects"]')).not.toBeNull();
+});
