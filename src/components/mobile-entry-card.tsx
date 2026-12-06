@@ -335,7 +335,12 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
         <MobileEntrySwipe disabled={selectionMode || descriptionLocked || !!entry.bulkLocked || running} onStart={onStart} onSplit={onSplit} onCombine={onCombine}>
         <div className="flex items-center gap-2" data-testid="mobile-entry-card">
           {selectionMode && <button type="button" className="grid h-12 w-11 shrink-0 place-items-center rounded-lg" data-entry-selection aria-label={selected ? "Deselect entry" : "Select entry"} aria-pressed={selected} onClick={onSelect}><span className={`grid h-5 w-5 place-items-center rounded border ${selected ? "bg-primary text-primary-foreground" : "border-muted-foreground"}`}>{selected ? "✓" : ""}</span></button>}
-          <button type="button" aria-label="Edit entry" aria-disabled={!!entry.bulkLocked} onPointerDownCapture={event => {
+          <button type="button" data-mobile-entry-id={running ? undefined : entry.id} aria-keyshortcuts="Alt+1 Alt+2 Alt+3 Alt+4 Alt+5" onKeyDown={event => {
+            if (event.defaultPrevented || event.nativeEvent.isComposing || event.metaKey || event.ctrlKey || event.shiftKey || !event.altKey) return;
+            const fields: Record<string, Field> = { Digit1: "description", Digit2: "project", Digit3: "tags", Digit4: "time", Digit5: "duration" };
+            const field = fields[event.code];
+            if (field) { event.preventDefault(); show(field); }
+          }} aria-label="Edit entry" aria-disabled={!!entry.bulkLocked} onPointerDownCapture={event => {
             if (entry.bulkLocked || event.currentTarget.closest('[data-mobile-entry-swipe][data-open="true"]')) return;
             press.begin(event); timing.pointerDown(event);
           }} onPointerLeave={event => { if (event.pointerType === "mouse") { press.cancel(); timing.pointerCancel(); } }} onPointerUpCapture={timing.pointerUp} onPointerMoveCapture={event => { press.move(event); timing.pointerMove(event); }} onPointerCancelCapture={() => { press.cancel(); timing.pointerCancel(); }} onClick={event => {
@@ -395,7 +400,7 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
 
             <form
               onSubmit={event => save(event, (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "snap")}
-              onKeyDown={event => { if(event.key === "Enter" && (event.metaKey || event.ctrlKey)){event.preventDefault();save(event,true);} }}
+              onKeyDown={event => { if(event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && !event.nativeEvent.isComposing){event.preventDefault();event.stopPropagation();save(event,true);} }}
               className="flex min-h-0 flex-1 flex-col overflow-hidden"
               data-mobile-entry-form
               onFocusCapture={event => setInputFocused(event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement)}

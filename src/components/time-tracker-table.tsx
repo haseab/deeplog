@@ -1,4 +1,5 @@
 "use client";
+import { useCompactTrackerKeyboard } from "@/hooks/use-compact-tracker-keyboard";
 import {publishSaveFeedback,clearSaveFeedback,saveResponseError} from "@/lib/save-feedback";
 import {EntrySaveFeedbackRow} from "./entry-save-feedback";
 import {previewRecovery,recoveredEntry,type RecoveryPreview} from "@/lib/device-sync/recovery-preview";
@@ -7364,6 +7365,7 @@ export function TimeTrackerTable({
   React.useEffect(() => {
     const handleToastActionKeyDown = (e: KeyboardEvent) => {
       if (deepLogFrontendHost().isActive?.() === false) return;
+      if ((e.target as HTMLElement | null)?.closest?.('[data-mobile-entry-form], [data-mobile-timer-drawer]')) return;
       if (
         e.key === "Enter" &&
         (e.metaKey || e.ctrlKey) &&
@@ -7428,6 +7430,11 @@ export function TimeTrackerTable({
   React.useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (deepLogFrontendHost().isActive?.() === false) return;
+      if (e.defaultPrevented || e.isComposing || window.matchMedia("(max-width: 767px)").matches) return;
+      // Toolbar controls and dialogs retain native focus; entry cells keep grid navigation.
+      const nativeTarget = e.target instanceof HTMLElement ? e.target : null;
+      if (nativeTarget?.closest('[role="dialog"], [role="menu"]') ||
+          (nativeTarget?.closest('button, a, summary, [role="button"]') && !nativeTarget.closest('tr[data-entry-id]'))) return;
       if (document.documentElement.hasAttribute("data-settings-open") || searchBulkOpen || bulkHistoryOpen) return;
       if ((e.target as HTMLElement | null)?.closest?.("[data-entry-search-controls]")) return;
       // Log ALL 'c' key presses to debug Option+C with comprehensive event properties
@@ -8819,6 +8826,32 @@ export function TimeTrackerTable({
   const handleToolbarDateChange = (range: DateRange | undefined) => {
     if (searchOpen) setSearchDate(range); else handleDateChange(range);
   };
+  useCompactTrackerKeyboard({
+    root: tableRef,
+    onAction: (id, action) => {
+      const rowIndex = decryptedEntries.findIndex(entry => entry.id === id);
+      const entry = decryptedEntries[rowIndex];
+      if (!entry) return;
+      setSelectedCell({ rowIndex, cellIndex: isFullscreen ? 2 : 1 });
+      if (entry.bulkLocked) { handleRetrySync(id); return; }
+      if (action === "start") handleCopyAndStartEntry(entry);
+      else if (action === "delete") handleDeleteWithConfirmation(entry);
+      else if (action === "split") handleSplit(entry);
+      else if (action === "combine" && !searchMode) handleCombine(entry);
+      else if (action === "combine-reverse" && !searchMode) handleCombineReverse(entry);
+      else if (action === "pin") { if (isPinned(String(id))) handleUnpinEntry(String(id)); else handlePinEntry(entry); }
+      else if (action === "select") handleCheckboxToggle(rowIndex, false);
+    },
+    onStop: () => {
+      const current = mobileCurrent;
+      if (!current) return;
+      if (bulk.store.isLocked(current.id)) { setBulkHistoryOpen(true); return; }
+      mobileTimer.clear();
+      void handleStopTimer(current, () => mobileTimer.restore(current)).then(stopped => {
+        if (!stopped) mobileTimer.restore(current);
+      });
+    },
+  });
   const searchControls = !searchOpen ? null : !searchReady ? <div role="status" className="flex min-h-11 w-full items-center gap-2 rounded-xl border border-border/60 bg-muted/20 px-3 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />Loading search filters…</div> : <EntrySearchControls compact={!mobileTimer.isMobile} hideDate={!contextId} dateRange={searchRange} initial={appliedSearch ?? recalledSearch ?? initialSearch} projects={projects} tags={availableTags} busy={loading || contextBusy} encrypted={encryption.isE2EEEnabled} onSearch={search => {
           if (bulk.store.hasUnsettled()) { toast.info("Finish or undo pending bulk edits before searching again. Your results are retained."); return; }
           const unsettledDescriptions = [...(descriptionDrafts?.drafts.values() ?? [])].some(draft => draft.status !== "synced");
@@ -8919,6 +8952,9 @@ export function TimeTrackerTable({
             : "h-full min-h-0 flex-1 rounded-xl border-0 px-0 pb-[calc(7rem+env(safe-area-inset-bottom))] pt-0 md:h-[calc(100vh-8rem)] md:border md:p-6 md:pt-0"
         )}
         ref={tableRef}
+        data-deeplog-timeline
+        tabIndex={-1}
+        aria-label="Time entries"
         onWheel={() => { if (contextId) setContextScrollEnabled(true); }}
         onTouchMove={() => { if (contextId) setContextScrollEnabled(true); }}
         onKeyDown={event => { if (contextId && ["PageUp", "PageDown", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) setContextScrollEnabled(true); }}

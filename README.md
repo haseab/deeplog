@@ -395,3 +395,19 @@ migrations when deploying this removal. It retires the encrypted relay, its
 mailboxes and expiry job. Historical migration files remain unchanged. Earlier
 account-sync cloud copies remain removable through the authenticated
 `DELETE /api/tracking/recent-timers` endpoint.
+
+### Compact keyboard navigation
+
+The phone layout works with touch and a hardware keyboard. Tab and Shift+Tab
+traverse toolbar controls, entry cards, pickers, and the current timer dock.
+Up/Down (or K/J), Home, and End move between entry cards; Enter opens the
+focused entry. Command/Ctrl+Period returns focus to the first entry.
+N opens a new timer draft and E opens a past-time draft. Neither starts a timer
+until submitted. Option/Alt+S stops the running timer.
+On a focused card, S copies and starts, D opens delete confirmation, X splits,
+C combines into the older row, Option/Alt+C combines into the newer row, P
+pins or unpins, and Space selects the entry. Option/Alt+1 through 5 open
+description, project, tags, times, and duration respectively.
+Command/Ctrl+Enter submits the open editor; Escape cancels it and restores
+focus. Text inputs, native controls, dialogs, and hidden trackers retain their
+own keyboard behavior. Desktop grid navigation remains available at wider widths.

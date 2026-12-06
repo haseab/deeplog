@@ -1,5 +1,6 @@
 "use client";
 import * as React from "react";
+import { MOBILE_CREATE_EVENT } from "@/hooks/use-compact-tracker-keyboard";
 import { useSuggestionPages } from "@/hooks/use-suggestion-pages";
 import {browserTrackingBackend} from "@/lib/tracking-backend";
 import { deepLogFrontendHost } from "@/lib/frontend-runtime";
@@ -93,6 +94,18 @@ export function MobileTimeTracker({
   const key = account ? `deeplog.mobile-draft.v2:${browserTrackingBackend()}:${account}` : null;
   const legacyKey = account ? "deeplog.mobile-draft.v1:" + account : null;
   const [legacyDraft,setLegacyDraft]=React.useState<{description:string;projectId:number|null;tagIds:number[];minutes?:string}|null>(null);
+  const returnFocus = React.useRef<HTMLElement | null>(null);
+  const openComposer = (past: boolean) => {
+    if (locked || !account) return;
+    returnFocus.current = document.activeElement as HTMLElement | null;
+    launching.current = false;
+    setManual(past); setOpen(true);
+  };
+  React.useEffect(() => {
+    const create = (event: Event) => openComposer((event as CustomEvent<{ manual: boolean }>).detail.manual);
+    window.addEventListener(MOBILE_CREATE_EVENT, create);
+    return () => window.removeEventListener(MOBILE_CREATE_EVENT, create);
+  }, [locked, account]);
   const descriptionRef = React.useRef<HTMLTextAreaElement>(null);
   const [descriptionFocused, setDescriptionFocused] = React.useState(false);
   const [caret, setCaret] = React.useState(0);
@@ -203,9 +216,7 @@ export function MobileTimeTracker({
                 className="size-11 shrink-0 rounded-full bg-foreground p-0 text-background hover:bg-foreground/90"
                 onClick={() => {
                   if (!current && checking && unavailable) { onRetryCurrent?.(); return; }
-                  launching.current = false;
-                  setManual(false);
-                  setOpen(true);
+                  openComposer(false);
                 }}
               >
                 <Play aria-hidden="true" className="size-4 fill-current" />
@@ -229,6 +240,7 @@ export function MobileTimeTracker({
             aria-modal="true"
           style={viewport ?? { height: "100dvh" }}
           className="mobile-tracker-sheet min-h-0 overflow-hidden px-3 pt-0 pb-[var(--mobile-editor-footer-padding,max(0.5rem,env(safe-area-inset-bottom)))]"
+          onCloseAutoFocus={event => { event.preventDefault(); if (returnFocus.current?.isConnected) returnFocus.current.focus({ preventScroll: true }); }}
           onOpenAutoFocus={(event) => {
             event.preventDefault();
             descriptionRef.current?.focus({ preventScroll: true });
@@ -239,6 +251,11 @@ export function MobileTimeTracker({
             <DialogDescription className="sr-only">{current && !manual ? "Starting a new timer stops the current one." : "Describe your activity or choose a suggestion."}</DialogDescription>
           </DialogHeader>
           <form
+            onKeyDown={event => {
+              if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault(); event.stopPropagation(); event.currentTarget.requestSubmit();
+              }
+            }}
             onSubmit={(event) => {
               event.preventDefault();
               const seconds = parseHumanDuration(minutes);
@@ -273,7 +290,7 @@ export function MobileTimeTracker({
               onBlur={() => setDescriptionFocused(false)}
               onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
               onKeyDown={event => {
-                if (picker || !suggestions.length || event.nativeEvent.isComposing) return;
+                if (picker || !suggestions.length || event.nativeEvent.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
                 if (event.key === "ArrowDown" || event.key === "ArrowUp") {
                   event.preventDefault();
                   setHighlighted(index => (index + (event.key === "ArrowDown" ? 1 : -1) + allSuggestions.length) % allSuggestions.length);

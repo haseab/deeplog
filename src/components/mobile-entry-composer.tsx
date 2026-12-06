@@ -102,7 +102,7 @@ export function MobileEntryComposer({ inputRef, description, onDescription, proj
       onBlur={() => { setFocused(false); setPane(current => current === "suggestions" ? "details" : current); }}
       onSelect={event => setCaret(event.currentTarget.selectionStart)}
       onKeyDown={event => {
-        if (event.metaKey || event.ctrlKey || !focused || pane !== "suggestions" || !suggestions.length || event.nativeEvent.isComposing) return;
+        if (event.metaKey || event.ctrlKey || event.altKey || !focused || pane !== "suggestions" || !suggestions.length || event.nativeEvent.isComposing) return;
         if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); setHighlighted(index => (index + (event.key === "ArrowDown" ? 1 : -1) + allSuggestions.length) % allSuggestions.length); }
         else if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); choose(suggestions[Math.min(highlighted, suggestions.length - 1)]); }
       }}
