@@ -10,7 +10,13 @@ export function waitForConnection(signal?: AbortSignal | null, retryDelay?: numb
   return new Promise<void>((resolve, reject) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const cleanup = () => { window.removeEventListener("online", ready); signal?.removeEventListener("abort", abort); clearTimeout(timer); publish(-1); };
-    const ready = () => { if (!navigator.onLine) return; cleanup(); resolve(); };
+    const retryAt = Date.now() + (retryDelay ?? 0);
+    const ready = () => {
+      if (!navigator.onLine) return;
+      const remaining = retryAt - Date.now();
+      if (remaining > 0) { clearTimeout(timer); timer = setTimeout(ready, remaining); return; }
+      cleanup(); resolve();
+    };
     const abort = () => { cleanup(); reject(signal?.reason ?? new DOMException("Aborted", "AbortError")); };
     if (signal?.aborted) { reject(signal.reason ?? new DOMException("Aborted", "AbortError")); return; }
     publish(1);
@@ -19,15 +25,29 @@ export function waitForConnection(signal?: AbortSignal | null, retryDelay?: numb
     if (navigator.onLine) timer = setTimeout(ready, retryDelay ?? 0);
   });
 }
-export async function connectedWrite(send: () => Promise<Response>, options: { native: boolean; signal?: AbortSignal | null; validate: () => void }) {
+export async function connectedWrite(send: () => Promise<Response>, options: { native: boolean; signal?: AbortSignal | null; validate: () => void; onWaiting?: () => void }) {
+  let serverRetries = 0;
   for (;;) {
     if (!navigator.onLine) await waitForConnection(options.signal);
     options.validate();
     options.signal?.throwIfAborted();
-    try { return await send(); }
+    try {
+      const response = await send();
+      // Native writes carry a stable idempotency key. Retry temporary service
+      // failures, but leave validation, authentication and conflicts to review.
+      if (!options.native || ![408,425,429,500,502,503,504].includes(response.status) || serverRetries >= 3) return response;
+      const retryAfter = response.headers.get("Retry-After");
+      const seconds = retryAfter?.trim() ? Number(retryAfter) : NaN;
+      const date = retryAfter ? Date.parse(retryAfter) : NaN;
+      const delay = Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : Number.isFinite(date) ? Math.max(0, date - Date.now()) : 1000 * 2 ** serverRetries;
+      serverRetries++;
+      options.onWaiting?.();
+      await waitForConnection(options.signal, delay);
+    }
     catch (error) {
       if (options.signal?.aborted || !(error instanceof TypeError) || !options.native) throw error;
       // Preserve the original request ID: the first response may have been lost.
+      options.onWaiting?.();
       await waitForConnection(options.signal, 5000);
     }
   }

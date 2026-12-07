@@ -5,7 +5,7 @@ export type EntryVersion = {
 };
 export type ProtectedVersion = {
   id: string; device: string; writer?: string; createRequestId?: string; dispatched?: boolean; creationUncertain?: boolean; entryId: number; version: number;
-  state: "active" | "resolved"; value: EntryVersion | null;
+  queuedWrite?: boolean; state: "active" | "resolved"; value: EntryVersion | null;
   base: EntryVersion | null; runningBase?: EntryVersion | null; updatedAt: number;
   sharedAcknowledged?: boolean; sharedContent?: string; protectionInvalid?: boolean; protectionScope?: "entry" | "timer";
 };
@@ -29,6 +29,7 @@ export function validProtection(value: unknown): value is ProtectedVersion {
   const d = value as ProtectedVersion;
   return typeof d.id === "string" && uuidPattern.test(d.id) && typeof d.device === "string" && uuidPattern.test(d.device) &&
     Number.isSafeInteger(d.entryId) && d.entryId !== 0 && Number.isSafeInteger(d.version) && d.version > 0 &&
+    (d.queuedWrite === undefined || typeof d.queuedWrite === "boolean") &&
     (d.writer === undefined || (typeof d.writer === "string" && uuidPattern.test(d.writer))) &&
     (d.createRequestId === undefined || (typeof d.createRequestId === "string" && uuidPattern.test(d.createRequestId))) &&
     (d.dispatched === undefined || typeof d.dispatched === "boolean") &&

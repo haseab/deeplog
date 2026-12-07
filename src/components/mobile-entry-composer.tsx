@@ -24,7 +24,7 @@ export function MobileEntryComposer({ inputRef, description, onDescription, proj
   const recentRevision = useRecentTimerRevision();
   const selectedProject = projects.find(item => item.name === project);
   const suggestionProjectId = selectedProject?.id ?? (project === "No Project" ? null : entry.project_id);
-  const [pane, setPane] = React.useState<"suggestions" | "project" | "tags" | "details">("details");
+  const [pane, setPane] = React.useState<"suggestions" | "project" | "tags" | "details">("suggestions");
   const [focused, setFocused] = React.useState(false);
   const choices = React.useRef<HTMLDivElement>(null);
   React.useLayoutEffect(() => {
@@ -96,13 +96,14 @@ export function MobileEntryComposer({ inputRef, description, onDescription, proj
   const toggle = (next: typeof pane) => { inputRef.current?.blur(); setFocused(false); setPane(pane === next ? "details" : next); };
   return <div className="flex min-h-0 flex-1 flex-col gap-2" data-mobile-entry-composer>
     <MobileEntryDescription inputRef={inputRef} aria-controls={focused && pane === "suggestions" ? listId : undefined} value={description}
+      onValueChange={next => { onDescription(next); setCaret(next.length); setHighlighted(0); }}
       onClear={() => { onDescription(""); setCaret(0); setHighlighted(0); }}
       onChange={event => { onDescription(event.target.value); setCaret(event.target.selectionStart); setHighlighted(0); }}
       onFocus={() => { setFocused(true); setPane("suggestions"); }}
       onBlur={() => { setFocused(false); setPane(current => current === "suggestions" ? "details" : current); }}
       onSelect={event => setCaret(event.currentTarget.selectionStart)}
       onKeyDown={event => {
-        if (event.metaKey || event.ctrlKey || !focused || pane !== "suggestions" || !suggestions.length || event.nativeEvent.isComposing) return;
+        if (event.metaKey || event.ctrlKey || event.altKey || !focused || pane !== "suggestions" || !suggestions.length || event.nativeEvent.isComposing) return;
         if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); setHighlighted(index => (index + (event.key === "ArrowDown" ? 1 : -1) + allSuggestions.length) % allSuggestions.length); }
         else if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); choose(suggestions[Math.min(highlighted, suggestions.length - 1)]); }
       }}
@@ -113,7 +114,7 @@ export function MobileEntryComposer({ inputRef, description, onDescription, proj
     <div ref={element => { choices.current = element; scrollRef.current = element; }} onScroll={pane === "suggestions" && focused ? onScroll : undefined} className="min-h-0 flex-1 overflow-y-auto overscroll-contain" data-mobile-entry-choices>
       {pane === "project" ? <MobileProjectChoices projects={projects} value={project} onChange={name => { onProject(name); setPane("details"); }}/>
         : pane === "tags" ? <><div className="flex items-center justify-between"><span className="text-xs text-muted-foreground">Choose tags</span><Button type="button" variant="ghost" size="sm" onClick={() => { setPane("details"); }}>Done</Button></div><MobileTagChoices names={[...tags.map(tag => tag.name), ...tagNames]} value={tagNames} onChange={onTags}/></>
-        : pane === "details" || !focused ? <div className="flex min-h-full flex-col">{children}</div>
+        : pane === "details" ? <div className="flex min-h-full flex-col">{children}</div>
         : <><p className="px-2 py-1 text-xs text-muted-foreground">{completion?.section === "item" ? "Description items" : completion?.section === "context" ? "Contexts" : description.trim() ? "Suggestions" : "Project descriptions"}</p>
           <div id={listId} role="group" aria-label="Description suggestions">{suggestions.map((suggestion, index) => <button data-suggestion-index={index} key={JSON.stringify([suggestion.description, suggestion.projectId, suggestion.tagIds])} type="button" onPointerDown={event => event.preventDefault()} onMouseDown={event => event.preventDefault()} onClick={() => choose(suggestion)} className={`flex min-h-10 w-full items-center rounded-lg px-2 py-1 text-left ${index === highlighted ? "bg-accent/60" : "hover:bg-accent/40"}`}><span className="min-w-0 flex-1"><span className="block truncate text-sm">{suggestion.description}</span>{(completion?.section === "activity" || (completion?.section === "context" && projects.some(project => project.id === suggestion.projectId))) && <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"><span aria-hidden="true" className="size-2 shrink-0 rounded-full" style={{ backgroundColor: projects.find(p => p.id === suggestion.projectId)?.color || "#6b7280" }}/><span className="truncate">{projects.find(p => p.id === suggestion.projectId)?.name || "No Project"}</span></span>}</span></button>)}
           {!suggestions.length && <p className="px-2 py-2 text-xs text-muted-foreground">Keep typing. This description can be saved as written.</p>}</div></>}

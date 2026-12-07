@@ -1,6 +1,7 @@
 "use client";
 import * as React from "react";
 import type { TimeEntry } from "@/types";
+import { matchesSavedVersion } from "@/lib/device-sync/saved-version";
 import { browserTrackingBackend } from "@/lib/tracking-backend";
 import { baseline, captureProtection, localProtections, resolveLocal, syncDevice, syncWriter, selectBaselineAccount, PROTECTIONS_DIRTY } from "@/lib/device-sync/local";
 import { entryVersion, type ProtectedVersion, type SharedProtection } from "@/lib/device-sync/model";
@@ -16,17 +17,25 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
   const [checking,setChecking]=React.useState(false);
   const checkingRef=React.useRef(false);
   const seen=React.useRef(new Map<number,string>());
+  const published=React.useRef(new Map<string,string>());
   const live=React.useRef({account,encode,release});live.current={account,encode,release};
   const namespace=account?`${browserTrackingBackend()}:${account}`:"";
-  React.useLayoutEffect(()=>{setProtectionAccount(account);selectBaselineAccount(namespace);seen.current.clear();setRemoteVersions([]);setRemote([]);},[account,namespace]);
+  React.useLayoutEffect(()=>{setProtectionAccount(account);selectBaselineAccount(namespace);seen.current.clear();setRemoteVersions([]);setRemote([]);published.current.clear();},[account,namespace]);
   const refresh=React.useCallback(()=>{
     if(!namespace){setVersions([]);setRemote([]);setRemoteVersions([]);setWaitingFor(0);return;}
     try {
-      setVersions(localProtections(namespace).filter(row=>row.state==="active"));
-      setRemoteVersions(sharedPendingVersions().filter(row=>row.device!==syncDevice()||!localProtections(namespace).some(local=>local.id===row.id&&local.state==="active")));
-      setRemote(sharedProtections().filter(row=>row.device!==syncDevice()));
+      // Unchanged polling results must not schedule a render of the tracker.
+      const publish=<T,>(key:string,value:T,set:React.Dispatch<React.SetStateAction<T>>)=>{
+        const signature=namespace+JSON.stringify(value);
+        if(published.current.get(key)===signature)return;
+        published.current.set(key,signature);set(value);
+      };
+      const local=localProtections(namespace);
+      publish("local",local.filter(row=>row.state==="active"),setVersions);
+      publish("copies",sharedPendingVersions().filter(row=>row.device!==syncDevice()||!local.some(copy=>copy.id===row.id&&copy.state==="active")),setRemoteVersions);
+      publish("remote",sharedProtections().filter(row=>row.device!==syncDevice()),setRemote);
       const ledger=protectionLedger();
-      setWaitingFor(ledger?.versions.some(row=>row.state==="resolved")?ledger.devices.filter(d=>d.id!==syncDevice()&&!d.acknowledged).length:0);
+      publish("waiting",ledger?.versions.some(row=>row.state==="resolved")?ledger.devices.filter(d=>d.id!==syncDevice()&&!d.acknowledged).length:0,setWaitingFor);
     }catch(e){setError(e instanceof Error?e.message:"Could not read pending timers.");}
   },[namespace]);
   React.useLayoutEffect(()=>{
@@ -39,14 +48,23 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
         const entry=entries.find(e=>e.id===id);
         const signature=JSON.stringify(entry??null);
         if(seen.current.get(id)===signature)continue;
-        const previous=localProtections(namespace).find(d=>d.state==="active"&&d.device===syncDevice()&&d.writer===syncWriter()&&d.entryId===id);
+        const previous=localProtections(namespace).find(d=>d.state==="active"&&d.device===syncDevice()&&d.writer===syncWriter()&&d.entryId===id&&!d.queuedWrite);
         if(entry)captureProtection(namespace,id,entryVersion({...entry,description:live.current.encode(entry)}),previous?.base??baseline(id));
         else if(baseline(id))captureProtection(namespace,id,null,baseline(id));
         seen.current.set(id,signature);
       }
       for(const [id] of seen.current)if(!active.has(id)) {
-        for(const row of localProtections(namespace))if(row.entryId===id&&row.device===syncDevice()&&row.writer===syncWriter()&&row.state==="active")resolveLocal(namespace,row);
+        for(const row of localProtections(namespace))if(row.entryId===id&&row.device===syncDevice()&&row.writer===syncWriter()&&!row.queuedWrite&&row.state==="active")resolveLocal(namespace,row);
         seen.current.delete(id);
+      }
+      // Earlier multi-entry saves could leave a neighbor journal without an
+      // in-memory owner. Only a full saved-content match can retire that copy.
+      // Pending and failed writes, deletions and uncertain creations stay kept.
+      for (const row of localProtections(namespace)) {
+        if (row.queuedWrite || row.state !== "active" || row.device !== syncDevice() ||
+            ["pending", "syncing", "error"].includes(statuses.get(row.entryId) ?? "")) continue;
+        const saved = baseline(row.entryId);
+        if (saved && matchesSavedVersion(row.value, saved)) resolveLocal(namespace, row);
       }
       refresh();
     }catch(e){setError("Pending timer could not be saved locally. Keep this page open. "+(e instanceof Error?e.message:""));}
@@ -63,7 +81,7 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
       finally{inflight=false;if(queued&&!disposed){queued=false;queueMicrotask(()=>void run());}}
     };
     const changed=()=>refresh();
-    const settled=(event:Event)=>{const id=(event as CustomEvent<{entryId:number}>).detail.entryId;seen.current.delete(id);live.current.release?.(id);refresh();};
+    const settled=(event:Event)=>{const {entryId,queuedWrite}=(event as CustomEvent<{entryId:number;queuedWrite?:boolean}>).detail;if(!queuedWrite){seen.current.delete(entryId);live.current.release?.(entryId);}refresh();};
     const visible=()=>{if(document.visibilityState==="visible")void run();};
     const localChanged=()=>{refresh();visible();};
     const timer=setInterval(()=>void run(),10000);
@@ -88,7 +106,8 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
     const row=localProtections(namespace).find(d=>d.id===id);
     if(row)resolveLocal(namespace,row);
     refresh();
-    try{await synchronizeProtections();}catch{ /* Content is already deleted locally; the release will retry when connected. */ }
+    // resolveLocal already wakes the existing synchronization worker. The server
+    // save is acknowledged; unrelated ledger work must not hold the entry queue.
   };
   const checkSync=async()=>{
     if(checkingRef.current||!account)return;

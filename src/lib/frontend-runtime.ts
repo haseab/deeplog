@@ -1,4 +1,5 @@
 import type { TrackingNotification } from "./tracking-notification";
+import type {TrackerPerformanceReport} from "./tracker-performance";
 import type { ReactNode } from "react";
 import type { AnalyticsEntry } from "./bb-analytics-range";
 import type { SyncDiagnostic } from "./sync-diagnostics";
@@ -15,6 +16,9 @@ export type FrontendConnection = {
 };
 export type DeepLogFrontendHost = {
   hideAppTitle?: boolean;
+  diagnosticBuild?: string;
+  reportTrackerPerformance?: (value:TrackerPerformanceReport)=>void;
+  viewport?: "window" | "container";
   isActive?: () => boolean;
   isTrackingVisible?: () => boolean;
   subscribeTrackingVisibility?: (listener: () => void) => (() => void);

@@ -134,3 +134,53 @@ it("can stop the saved timer when the browser only has an unsaved local timer",a
  expect(response.status).toBe(200);expect(rpc).toHaveBeenCalledWith("tracking_timer_action",expect.objectContaining({p_action:"stop"}));
  expect(mock.upstream).not.toHaveBeenCalled();
 });
+
+function savedCleanup(versions:unknown[],saved:unknown[]) {
+ const entries=vi.fn<(query:(builder:unknown)=>unknown)=>Promise<unknown[]>>(async()=>saved);
+ mock.native.mockResolvedValue({config:{ownerId:"00000000-0000-4000-8000-000000000096"},client:{rpc:mock.rpc},entries});
+ let current=versions;
+ mock.rpc.mockImplementation(async(_name,args)=>{
+  if(args.p_operation==="discard") current=current.filter(row=>!(typeof row==="object"&&row!==null&&"id" in row&&row.id===args.p_id));
+  return {data:{versions:current,claimed:null},error:null};
+ });
+ return entries;
+}
+it("retires an exactly saved native recovery copy using its checked version",async()=>{
+ const snapshot={id,device:phone,entryId:41,version:2,state:"active",value,base:value,updatedAt:1};
+ const entries=savedCleanup([snapshot],[{...value,start:"2026-01-01T10:00:00+00:00",duration:-1767261600}]);
+ const response=await pendingList(request("tracking/pending-versions",laptop));
+ expect(response.status).toBe(200);expect((await response.json()).versions).toEqual([]);
+ expect(mock.rpc).toHaveBeenCalledWith("tracking_pending_versions",expect.objectContaining({p_operation:"discard",p_id:id,p_version:2,p_account:"deeplog:00000000-0000-4000-8000-000000000096:17:31"}));
+ const query={eq:vi.fn().mockReturnThis(),in:vi.fn().mockReturnThis()};entries.mock.calls[0][0](query);
+ expect(query.eq.mock.calls).toEqual([["workspace_source_id",31],["user_source_id",17]]);
+});
+it("retains a native recovery copy that differs from saved content",async()=>{
+ const snapshot={id,device:phone,entryId:41,version:2,state:"active",value:{...value,description:"Unsaved change"},base:value,updatedAt:1};
+ savedCleanup([snapshot],[value]);
+ const response=await pendingList(request("tracking/pending-versions",laptop));
+ expect((await response.json()).versions).toEqual([snapshot]);
+ expect(mock.rpc.mock.calls.some(([,args])=>args.p_operation==="discard")).toBe(false);
+});
+it("retains missing entries, pending deletions and uncertain creations",async()=>{
+ const snapshot={id,device:phone,entryId:41,version:2,state:"active",value,base:value,updatedAt:1};
+ const versions=[snapshot,{...snapshot,id:crypto.randomUUID(),value:null},{...snapshot,id:crypto.randomUUID(),entryId:-41,value:{...value,id:-41},base:null}];
+ savedCleanup(versions,[]);
+ const response=await pendingList(request("tracking/pending-versions",laptop));
+ expect((await response.json()).versions).toHaveLength(3);
+ expect(mock.rpc.mock.calls.some(([,args])=>args.p_operation==="discard")).toBe(false);
+});
+it("keeps a newer pending publication when cleanup loses a version race",async()=>{
+ const snapshot={id,device:phone,entryId:41,version:2,state:"active",value,base:value,updatedAt:1};
+ const newer={...snapshot,version:3,value:{...value,description:"New edit"}};
+ savedCleanup([snapshot],[value]);let listed=0;
+ mock.rpc.mockImplementation(async(_name,args)=>args.p_operation==="discard"?{data:null,error:{code:"P0001"}}:{data:{versions:[listed++?newer:snapshot],claimed:null},error:null});
+ const response=await pendingList(request("tracking/pending-versions",laptop));
+ expect((await response.json()).versions).toEqual([newer]);
+ expect(mock.rpc.mock.calls.filter(([,args])=>args.p_operation==="discard")).toHaveLength(1);
+});
+it("retains copies if authoritative saved entries cannot be checked",async()=>{
+ const snapshot={id,device:phone,entryId:41,version:2,state:"active",value,base:value,updatedAt:1};
+ const entries=savedCleanup([snapshot],[value]);entries.mockRejectedValue(Error("Storage unavailable"));
+ await expect(pendingList(request("tracking/pending-versions",laptop))).rejects.toThrow("Storage unavailable");
+ expect(mock.rpc.mock.calls.some(([,args])=>args.p_operation==="discard")).toBe(false);
+});

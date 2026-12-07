@@ -1,6 +1,9 @@
 // Reserve at the time of an optimistic action, before its undo timer expires.
 import { recordSyncDiagnostic } from "./sync-diagnostics";
+import { traceSaveStage } from "./save-trace";
 let mutationSequence = 0;
+// Shared by actions which can change which entry is running, even before its ID exists.
+export const CURRENT_TIMER_RESOURCE = Number.MIN_SAFE_INTEGER;
 // A dependent action commits the predecessor and waits for its acknowledgement.
 export type EntryMutation<T> = {
   completion: Promise<T>;
@@ -29,7 +32,7 @@ export class EntryMutations {
     const previous = [...new Set(predecessors.values())].filter(Boolean) as EntryMutation<unknown>[];
     const operationId = `mutation-${++mutationSequence}`;
     const log = (event: string) => {
-      for (const entryId of ids) recordSyncDiagnostic({ event, entryId, fields: { operationId, predecessors: previous.length, queueKey: this.key(entryId) } });
+      for (const entryId of ids.filter(id => id !== CURRENT_TIMER_RESOURCE)) recordSyncDiagnostic({ event, entryId, fields: { operationId, predecessors: previous.length, queueKey: this.key(entryId) } });
     };
     log("mutation.reserved");
     let resolveCompletion!: (value: T | PromiseLike<T>) => void;
@@ -52,11 +55,13 @@ export class EntryMutations {
         if (!promise) {
           started = true;
           onStart?.();
+          const finishWait = traceSaveStage("mutation.dependencies", { entryId: ids[0], count: previous.length });
           promise = Promise.all(previous.map(op => op.run())).then(() => {
+            finishWait();
             if (cancelled) throw new Error("Earlier entry change was undone");
             log("mutation.started");
             return execute();
-          }).then(value => { log("mutation.succeeded"); return value; }, error => { log("mutation.failed"); throw error; }).finally(cleanup);
+          }).then(value => { log("mutation.succeeded"); return value; }, error => { finishWait("failed"); log("mutation.failed"); throw error; }).finally(cleanup);
           // Deferred operations can fail before their caller awaits them.
           void promise.then(resolveCompletion, rejectCompletion);
         }

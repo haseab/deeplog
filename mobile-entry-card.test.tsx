@@ -696,3 +696,109 @@ it("shows all cached descriptions for an empty entry's project and follows proje
   await save();
   expect(p.onDescription).toHaveBeenCalledExactlyOnceWith("Unassigned activity", true, "");
 });
+
+it("opens compact fields from the row and saves with Command+Enter without choosing a suggestion", async () => {
+  const p = {...props(), onTimeSnap: vi.fn()};
+  await React.act(async () => root.render(<MobileEntryCard {...p} />));
+  const row = host.querySelector<HTMLButtonElement>("[data-mobile-entry-id]")!;
+  row.focus();
+  await React.act(async () => row.dispatchEvent(new KeyboardEvent("keydown", { key: "1", code: "Digit1", altKey: true, bubbles: true, cancelable: true })));
+  await change("Activity description", "Changed via keyboard");
+  await React.act(async () => document.querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true })));
+  expect(p.onDescription).toHaveBeenCalledWith("Changed via keyboard", true, entry.description);
+  expect(p.onTime).not.toHaveBeenCalled();
+  expect(p.onTimeSnap).not.toHaveBeenCalled();
+  expect(p.onDuration).not.toHaveBeenCalled();
+  expect(p.onStart).not.toHaveBeenCalled();
+});
+it("opens the project picker with a physical-key shortcut", async () => {
+  await React.act(async () => root.render(<MobileEntryCard {...props()} />));
+  const row = host.querySelector<HTMLButtonElement>("[data-mobile-entry-id]")!;
+  await React.act(async () => row.dispatchEvent(new KeyboardEvent("keydown", { key: "™", code: "Digit2", altKey: true, bubbles: true, cancelable: true })));
+  expect(document.querySelector('[aria-label="Find projects"]')).not.toBeNull();
+});
+
+it("undoes description edits locally and leaves the saved entry untouched until Save", async () => {
+  const p = props();
+  await React.act(async () => root.render(<MobileEntryCard {...p} />));
+  await click("Edit entry");
+  await change("Activity description", "Edited example notes");
+  await click("Clear description");
+  expect(document.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("");
+  await click("Undo description edit");
+  expect(document.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("Edited example notes");
+  expect(p.onDescription).not.toHaveBeenCalled(); expect(p.onStart).not.toHaveBeenCalled(); expect(p.onTime).not.toHaveBeenCalled();
+  await save();
+  expect(p.onDescription).toHaveBeenCalledWith("Edited example notes", true, entry.description);
+});
+
+it("opens a current-timer editor without a history-row trigger and cancels back to the dock", async () => {
+  const p = props();
+  const ref = React.createRef<import("./src/components/mobile-entry-card").MobileEntryCardHandle>();
+  const dock = document.createElement("button"); dock.textContent = "Current timer"; document.body.append(dock);
+  await React.act(async () => root.render(<MobileEntryCard {...p} entry={{...entry, stop: "", duration: -1}} hideTrigger ref={ref}/>));
+  expect(host.querySelector('[data-testid="mobile-entry-card"]')).toBeNull();
+  dock.focus();
+  await React.act(async () => ref.current!.open("entry"));
+  expect(document.querySelector('[data-mobile-entry-drawer]')).not.toBeNull();
+  expect(document.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe(entry.description);
+  expect(document.activeElement).toBe(document.querySelector("textarea"));
+  expect(p.onDescription).not.toHaveBeenCalled(); expect(p.onTime).not.toHaveBeenCalled();
+  await click("Close");
+  await React.act(async () => new Promise(resolve => setTimeout(resolve, 0)));
+  expect(document.activeElement).toBe(dock);
+  dock.remove();
+});
+
+it.each(["click","Enter"])("opens the running timer from dock %s with description focus at the end and Details closed",async activation=>{
+ const p=props();
+ const running={...entry,stop:"",duration:-1};
+ await React.act(async()=>root.render(<><button aria-label="Edit running timer" onClick={()=>host.querySelector<HTMLButtonElement>('[aria-label="Edit entry"]')!.click()}>Current timer</button><div style={{display:"none"}}><MobileEntryCard {...p} entry={running}/></div></>));
+ const dock=host.querySelector<HTMLButtonElement>('[aria-label="Edit running timer"]')!;
+ dock.focus();
+ // Native button Enter activates the same click path as pointer activation.
+ await React.act(async()=>dock.dispatchEvent(new MouseEvent("click",{bubbles:true,detail:activation==="Enter"?0:1})));
+ const input=document.querySelector<HTMLTextAreaElement>('[aria-label="Activity description"]')!;
+ expect(document.activeElement).toBe(input);
+ expect(input.value).toBe(entry.description);
+ expect(input.selectionStart).toBe(input.value.length);expect(input.selectionEnd).toBe(input.value.length);
+ expect(document.querySelector('[aria-label="Entry options"]')?.getAttribute("aria-expanded")).toBe("false");
+ expect(document.querySelector('[aria-label="Start hours"]')).toBeNull();
+ await click("Entry options");
+ expect(document.querySelector('[aria-label="Start hours"]')).not.toBeNull();
+});
+
+it.each(["click","Enter"])("opens the running timer from dock %s with description focus at the end and Details closed",async activation=>{
+ const p=props();
+ const running={...entry,stop:"",duration:-1};
+ await React.act(async()=>root.render(<><button aria-label="Edit running timer" onClick={()=>host.querySelector<HTMLButtonElement>('[aria-label="Edit entry"]')!.click()}>Current timer</button><div style={{display:"none"}}><MobileEntryCard {...p} entry={running}/></div></>));
+ const dock=host.querySelector<HTMLButtonElement>('[aria-label="Edit running timer"]')!;
+ dock.focus();
+ // Native button Enter activates the same click path as pointer activation.
+ await React.act(async()=>dock.dispatchEvent(new MouseEvent("click",{bubbles:true,detail:activation==="Enter"?0:1})));
+ const input=document.querySelector<HTMLTextAreaElement>('[aria-label="Activity description"]')!;
+ expect(document.activeElement).toBe(input);
+ expect(input.value).toBe(entry.description);
+ expect(input.selectionStart).toBe(input.value.length);expect(input.selectionEnd).toBe(input.value.length);
+ expect(document.querySelector('[aria-label="Entry options"]')?.getAttribute("aria-expanded")).toBe("false");
+ expect(document.querySelector('[aria-label="Start hours"]')).toBeNull();
+ await click("Entry options");
+ expect(document.querySelector('[aria-label="Start hours"]')).not.toBeNull();
+});
+
+it.each(["entry", "project", "tags", "time", "duration"])("opens the mobile %s editor from keyboard navigation", async field => {
+  const p = props();
+  await React.act(async () => root.render(<MobileEntryCard {...p} />));
+  await React.act(async () => host.querySelector('[data-testid="mobile-entry-card"]')!.dispatchEvent(new CustomEvent("deeplog-mobile-edit", { detail: field })));
+  expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  expect(p.onEditing).toHaveBeenCalledWith(field, true, expect.any(String));
+  expect(p.onDescription).not.toHaveBeenCalled();
+  expect(p.onStart).not.toHaveBeenCalled();
+});
+
+it("keeps locked mobile entries closed when activated by the keyboard", async () => {
+  const p = props();
+  await React.act(async () => root.render(<MobileEntryCard {...p} entry={{ ...entry, bulkLocked: true }} />));
+  await React.act(async () => host.querySelector('[data-testid="mobile-entry-card"]')!.dispatchEvent(new CustomEvent("deeplog-mobile-edit", { detail: "entry" })));
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+});

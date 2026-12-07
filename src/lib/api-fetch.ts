@@ -1,7 +1,8 @@
 import { TRACKING_PUSH_ENABLED } from "./cross-device-sync";
+import { traceSaveStage } from "./save-trace";
 import {publishSaveFeedback,responseFailure,rememberResponseFailure,setSaveFeedbackScope} from "./save-feedback";
 import { reserveProtectedWrite } from "./device-sync/transport";
-import { observeEntries, observeCurrent, syncDevice } from "./device-sync/local";
+import { acknowledgeEntries, baselineReadVersion, observeEntries, observeCurrent, syncDevice, syncWriter } from "./device-sync/local";
 import { connectedWrite } from "./offline-writes";
 import { browserTrackingBackend, TRACKING_BACKEND_HEADER } from "./tracking-backend";
 import { toast } from "./toast";
@@ -22,29 +23,46 @@ async function performApiFetch(input: string | URL | Request, init?: RequestInit
   const method=(init?.method??(input instanceof Request?input.method:"GET")).toUpperCase();
   if(!["GET","HEAD","OPTIONS"].includes(method)){
     const headers=new Headers(init?.headers??(input instanceof Request?input.headers:undefined));
-    if(typeof window!=="undefined")headers.set("x-deeplog-device-id",syncDevice());
+    if(typeof window!=="undefined"){ headers.set("x-deeplog-device-id",syncDevice()); headers.set("x-deeplog-writer-id",syncWriter()); }
     if(!headers.has("x-deeplog-request-id"))headers.set("x-deeplog-request-id",headers.get("x-deeplog-sync-request-id")??crypto.randomUUID());
     init={...init,headers};
   }
   const isEntryWrite = !["GET", "HEAD", "OPTIONS"].includes(method) && /^(?:https?:\/\/[^/]+)?\/api\/time-entries(?:[/?]|$)/.test(url);
   const writeHeaders = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+  const readVersion = baselineReadVersion();
   const backend = browserTrackingBackend();
   const queuedToken = typeof localStorage === "undefined" ? null : localStorage.getItem("toggl_session_token");
   const prepared = isEntryWrite && typeof window !== "undefined" ? reserveProtectedWrite(url, init ?? {}) : null;
+  const traceDetails = { requestId: writeHeaders.get("x-deeplog-request-id") ?? undefined,
+    entryId: Number(url.match(/\/time-entries\/(\d+)/)?.[1]) || undefined };
+  let saveAttempt = 0;
   const send = async () => {
-    const protectedInit = prepared ? await prepared.prepare() : init;
+    saveAttempt++;
+    const finishPrepare = isEntryWrite ? traceSaveStage("write.prepare", {...traceDetails, count: saveAttempt}) : undefined;
+    let protectedInit: RequestInit | undefined;
+    try { protectedInit = prepared ? await prepared.prepare() : init; finishPrepare?.(); }
+    catch (error) { finishPrepare?.("failed"); throw error; }
     let result: Response;
     progress?.("sending");
-    try { result = await fetch(input instanceof Request ? input.clone() : input, protectedInit); }
-    catch(error) { prepared?.uncertain();progress?.("waiting"); throw error; }
-    if (prepared) { try { await prepared.complete(result); } catch { /* Retain recovery data if local acknowledgement fails. */ } }
+    const finishNetwork = isEntryWrite ? traceSaveStage("write.network", {...traceDetails, count: saveAttempt}) : undefined;
+    try { result = await fetch(input instanceof Request ? input.clone() : input, protectedInit); finishNetwork?.("response", result.status); }
+    catch(error) { finishNetwork?.("failed"); prepared?.uncertain();progress?.("waiting"); throw error; }
+    if (prepared) {
+      const finishAck = traceSaveStage("write.local-ack", traceDetails);
+      try { await prepared.complete(result); finishAck(); }
+      catch { finishAck("failed"); /* Retain recovery data if local acknowledgement fails. */ }
+    }
     return result;
   };
-  const response = isEntryWrite && typeof navigator !== "undefined" && typeof window !== "undefined"
-    ? await connectedWrite(send, { native: writeHeaders.get(TRACKING_BACKEND_HEADER) === "deeplog", signal: init?.signal ?? (input instanceof Request ? input.signal : undefined), validate: () => {
+  const finishWrite = isEntryWrite ? traceSaveStage("write.total", traceDetails) : undefined;
+  let response: Response;
+  try { response = isEntryWrite && typeof navigator !== "undefined" && typeof window !== "undefined"
+    ? await connectedWrite(send, { native: writeHeaders.get(TRACKING_BACKEND_HEADER) === "deeplog", onWaiting: () => { progress?.("waiting"); traceSaveStage("write.retry-wait", {...traceDetails, count: saveAttempt})("scheduled"); }, signal: init?.signal ?? (input instanceof Request ? input.signal : undefined), validate: () => {
       if (browserTrackingBackend() !== backend || localStorage.getItem("toggl_session_token") !== queuedToken) throw new Error("Your tracking account changed. Review the pending entry before retrying.");
     } })
     : await send();
+    finishWrite?.("response", response.status);
+  } catch(error) { finishWrite?.("failed"); throw error; }
   if (TRACKING_PUSH_ENABLED && isEntryWrite && response.ok && (backend === "deeplog" || response.headers.get("x-deeplog-storage") === "supabase") && typeof window !== "undefined" && browserTrackingBackend() === backend && localStorage.getItem("toggl_session_token") === queuedToken) window.dispatchEvent(new Event("deeplog-tracking-saved"));
   if(response.status===401){
     const data=await response.clone().json().catch(()=>null);
@@ -53,9 +71,14 @@ async function performApiFetch(input: string | URL | Request, init?: RequestInit
   if (response.ok && browserTrackingBackend() === backend && (typeof localStorage === "undefined" || localStorage.getItem("toggl_session_token") === queuedToken) && /\/api\/time-entries(?:[/?]|$)/.test(url)) {
     const data = await response.clone().json().catch(() => null);
     const entries = data?.timeEntries ?? (data?.entry ? [data.entry] : data?.createdEntry ? [data.createdEntry] : data?.id ? [data] : []);
-    if (/\/current(?:\?|$)/.test(url) && data && "entry" in data) observeCurrent(data.entry);
-    if (data?.stoppedEntry) observeEntries([data.stoppedEntry]);
-    if (Array.isArray(entries)) observeEntries(entries.filter(entry => Number.isSafeInteger(entry?.id) && typeof entry.start === "string"));
+    if (/\/current(?:\?|$)/.test(url) && data && "entry" in data) observeCurrent(data.entry, readVersion);
+    if (method !== "GET" && data?.updatedEntry && data?.createdEntry) acknowledgeEntries([data.updatedEntry, data.createdEntry]);
+    if (data?.stoppedEntry) acknowledgeEntries([data.stoppedEntry]);
+    if (Array.isArray(entries)) {
+      const valid = entries.filter(entry => Number.isSafeInteger(entry?.id) && typeof entry.start === "string");
+      if (method === "GET") observeEntries(valid, readVersion);
+      else acknowledgeEntries(valid);
+    }
   }
   if (response.status !== 429 && response.status !== 402) return response;
   const data = await response.clone().json().catch(() => null);

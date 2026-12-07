@@ -32,6 +32,9 @@ async function handlePATCH(
     }
     const protection = await protectEntryWrite(request, session, Number(id));
     const expected = expectedTiming(body);
+    const writer = body._deeplog_writer;
+    const sequence = body._deeplog_sequence;
+    if (writer !== undefined && (typeof writer !== "string" || !/^[0-9a-f-]{36}$/i.test(writer) || !Number.isSafeInteger(sequence) || sequence <= 0)) return createErrorResponse("Invalid edit identity",400);
     if (expected && !(await trackingStore())) {
       const current = await togglFetch(`https://track.toggl.com/api/v9/me/time_entries/${id}`, {headers:{Authorization:`Bearer ${sessionToken}`},cache:"no-store"});
       if (!current.ok) return createErrorResponse("Could not verify the saved timer. Your pending copy is retained.",current.status);
@@ -74,7 +77,7 @@ async function handlePATCH(
 
     // Update the time entry using the workspace-based PUT endpoint
     const updateData = {
-      ...(await trackingStore() ? {...protection,...(expected ? {_deeplog_expected:expected}: {})} : {}),
+      ...(await trackingStore() ? {...protection,...(expected ? {_deeplog_expected:expected}: {}),...(writer ? {_deeplog_writer:writer,_deeplog_sequence:sequence}: {})} : {}),
       ...(description !== undefined && { description }),
       ...(project_id !== undefined && { project_id }),
       ...(tag_ids !== undefined && { tag_ids }),
@@ -122,7 +125,7 @@ async function handlePATCH(
       headers: { "Content-Type": "application/json" },
     });
   } catch (error) {
-    if (error instanceof TrackingError) return createErrorResponse(error.message,error.status,error.code);
+    if (error instanceof TrackingError) return createErrorResponse(error.message,error.status,error.code,error.source);
     if (error instanceof TogglRateLimitError) return error.response();
     console.error("Toggl API Error:", error);
 
@@ -181,7 +184,7 @@ async function handleDELETE(
 
     return new Response(null, { status: 204 });
   } catch (error) {
-    if (error instanceof TrackingError) return createErrorResponse(error.message,error.status,error.code);
+    if (error instanceof TrackingError) return createErrorResponse(error.message,error.status,error.code,error.source);
     if (error instanceof TogglRateLimitError) return error.response();
     console.error("Toggl API Error:", error);
 
@@ -213,6 +216,7 @@ export const GET = trackingRoute(async (request: NextRequest, {params}: {params:
   try {
     const session=await setupSessionApi(request);
     const response=await togglFetch(`https://track.toggl.com/api/v9/me/time_entries/${id}`,{headers:{Authorization:`Bearer ${session.sessionToken}`},cache:"no-store"});
+    if(response.status===404)return Response.json({error:"This saved timer was deleted. Your local copy is retained.",code:"DEEPLOG_ENTRY_MISSING"},{status:404,headers:{"Cache-Control":"no-store"}});
     if(!response.ok)return createErrorResponse("Could not read the saved timer",response.status);
     const entry=await response.json();
     if((entry.workspace_id??entry.wid)!==session.workspaceId||(entry.user_id??entry.uid)!==session.userId)return createErrorResponse("Timer belongs to another account",403);

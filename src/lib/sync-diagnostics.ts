@@ -97,6 +97,10 @@ export function recordSyncDiagnostic(input: SyncDiagnosticInput): void {
     const snapshot = { ...input, account: input.account ?? activeAccount, texts: { ...input.texts },
       fields: { tabId: sessionStorage.getItem("deeplog-draft-tab") ?? undefined, ...input.fields } };
     const header = diagnosticHeader(snapshot);
+    const immediateTrace = input.event === "save.trace" || input.event.startsWith("mutation.");
+    if (immediateTrace) {
+      try { deepLogFrontendHost().reportSyncDiagnostic?.({...header, pageId, texts: {}}); } catch { /* Best effort. */ }
+    }
     queued++;
     pending = pending.then(async () => {
       // Bound hash work as well as disk writes; rapid typing must not flood
@@ -104,7 +108,7 @@ export function recordSyncDiagnostic(input: SyncDiagnosticInput): void {
       const event = await describe(snapshot, header);
       const report = { ...event, pageId };
       // Host reporting is independent of browser storage availability.
-      try { deepLogFrontendHost().reportSyncDiagnostic?.(report); } catch { /* Best effort. */ }
+      if (!immediateTrace) { try { deepLogFrontendHost().reportSyncDiagnostic?.(report); } catch { /* Best effort. */ } }
       await persist(report);
     }).catch(() => { dropped++; storageFailed = true; }).finally(() => { queued--; });
   } catch { dropped++; storageFailed = true; }

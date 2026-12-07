@@ -1,9 +1,11 @@
+import { traceSaveStage } from "../save-trace";
 import {pendingSnapshot,validSnapshot,snapshotContent} from "./snapshot";
 import { browserTrackingBackend, TRACKING_BACKEND_HEADER } from "@/lib/tracking-backend";
-import { baseline, captureProtection, localProtections, putProtection, removeLocalProtection, syncDevice, syncWriter, observeEntries, observeCurrent, resolveLocal } from "./local";
+import { baseline, captureProtection, localProtections, putProtection, removeLocalProtection, syncDevice, syncWriter, baselineReadVersion, observeEntries, observeCurrent, resolveLocal } from "./local";
 import { entryVersion, sharedMetadata, validLedger, type ProtectionLedger, type SharedProtection, type ProtectedVersion, validVersion } from "./model";
 import { readTimerResponse } from "./response";
 export const PROTECTIONS_CHANGED = "deeplog-protections-changed";
+let writeSequence = 0;
 let context: {account:string;token:string|null;backend:string} | undefined;
 let shared: SharedProtection[] = [];
 let copies:ProtectedVersion[]=[];
@@ -53,7 +55,7 @@ async function performExchange(operation: "list" | "publish" | "resolve" | "ack"
     const settled=shared.find(row=>row.id===local.id&&row.state==="resolved");
     if(settled&&(local.version<=settled.version||local.sharedContent===snapshotContent(local))){
       removeLocalProtection(namespace,local.id);
-      window.dispatchEvent(new CustomEvent("deeplog-protection-settled",{detail:{entryId:local.entryId}}));
+      window.dispatchEvent(new CustomEvent("deeplog-protection-settled",{detail:{entryId:local.entryId,queuedWrite:local.queuedWrite}}));
       continue;
     }
     if(settled&&local.version>settled.version){
@@ -73,10 +75,13 @@ async function performExchange(operation: "list" | "publish" | "resolve" | "ack"
 let exchangeQueue:Promise<unknown>=Promise.resolve();
 export function exchangeProtections(operation: "list" | "publish" | "resolve" | "ack", rows:ProtectedVersion[]=[], acknowledgedLedger?:string) {
   const selected=context;
+  const finishQueue=traceSaveStage(`protection.queue.${operation}`,{entryId:rows.length===1?rows[0].entryId??undefined:undefined,count:rows.length});
   const result=exchangeQueue.catch(()=>{}).then(()=>{
+    finishQueue();
     if(context!==selected)throw new Error("The timer account changed.");
     if(operation==="ack"&&selected&&localProtections(`${selected.backend}:${selected.account}`).length)throw new Error("Reconcile pending timers before confirming sync.");
-    return performExchange(operation,rows,acknowledgedLedger);
+    const finish=traceSaveStage(`protection.exchange.${operation}`,{entryId:rows.length===1?rows[0].entryId??undefined:undefined,count:rows.length});
+    return performExchange(operation,rows,acknowledgedLedger).then(value=>{finish();return value;},error=>{finish("failed");throw error;});
   });
   exchangeQueue=result;return result;
 }
@@ -84,6 +89,7 @@ export function exchangeProtections(operation: "list" | "publish" | "resolve" | 
  * A concurrent edit changes the revision, so the server refuses the old ack.
  */
 export async function acknowledgeLedger() {
+  const readVersion = baselineReadVersion();
   const selected=context,snapshot=ledger;
   if(!selected||!snapshot||snapshot.devices.find(d=>d.id===syncDevice())?.acknowledged)return;
   const namespace=`${selected.backend}:${selected.account}`;
@@ -109,7 +115,7 @@ export async function acknowledgeLedger() {
   if(localProtections(namespace).length||context!==selected)return;
   await exchangeProtections("ack",[],snapshot.ledger);
   if(context!==selected)return;
-  observeCurrent(running);observeEntries(entries);
+  observeCurrent(running, readVersion);observeEntries(entries, readVersion);
   window.dispatchEvent(new Event("deeplog-timers-reconciled"));
 }
 async function pendingExchange(operation:"list"|"publish"|"claim"|"discard",rows:ProtectedVersion[]=[],choice:Record<string,unknown>={}) {
@@ -164,6 +170,10 @@ export function reserveProtectedWrite(url: string, init: RequestInit) {
   if (!selected || localStorage.getItem("toggl_session_token") !== selected.token || browserTrackingBackend() !== selected.backend) throw new Error("Verify your timer account before saving. Your local version is retained.");
   const namespace = `${selected.backend}:${selected.account}`;
   const body = typeof init.body === "string" ? JSON.parse(init.body) : {};
+  if (method === "PATCH" && !body._deeplog_action) {
+    body._deeplog_writer = syncWriter();
+    body._deeplog_sequence = ++writeSequence;
+  }
   const entryId = match[1] ? Number(match[1]) : match[2] ? body.entry_id??null : null;
   const base = entryId ? baseline(entryId) : null;
   const requestedId=new Headers(init.headers).get("x-deeplog-protection-id");
@@ -239,6 +249,16 @@ export function reserveProtectedWrite(url: string, init: RequestInit) {
     }
     if (response) {
       const data=await response.clone().json().catch(()=>null);
+      // Starting another timer can stop this tab's previous timer. Advance
+      // dependent edits from that acknowledged stop, keeping their local values.
+      const stopped = data?.stoppedEntry && entryVersion(data.stoppedEntry);
+      if (stopped && validVersion(stopped)) {
+        for (const current of localProtections(namespace)) {
+          if (current.state === "active" && current.writer === syncWriter() && current.entryId === stopped.id) {
+            putProtection(namespace,{...current,base:stopped,version:current.version+1});
+          }
+        }
+      }
       const raw=data?.createdEntry??data;
       if(!entryId&&(!raw||!Number.isSafeInteger(raw.id)||raw.id<=0||!validVersion(entryVersion(raw)))) {
         const latest=localProtections(namespace).find(d=>d.id===submitted.id);

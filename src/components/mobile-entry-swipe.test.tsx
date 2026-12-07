@@ -179,3 +179,68 @@ it("reveals local reconciliation choices and applies a full swipe exactly once",
  expect(host.querySelector('[data-open="true"]')).not.toBeNull();await React.act(async()=>[...host.querySelectorAll('button')].find(b=>b.textContent==="Keep saved")!.click());expect(keep).toHaveBeenCalledOnce();expect(use).not.toHaveBeenCalled();
  await pointer(surface,"pointerdown",20);await pointer(surface,"pointermove",330);expect(host.textContent).toContain("Release to use local");await pointer(surface,"pointerup",330);expect(use).toHaveBeenCalledExactlyOnceWith(0);
 });
+
+const wheel=async(el:Element,deltaX:number,deltaY=0,extra:WheelEventInit={})=>{
+ const event=new WheelEvent("wheel",{bubbles:true,cancelable:true,deltaX,deltaY,...extra});
+ await React.act(async()=>el.dispatchEvent(event));return event;
+};
+it("reveals and closes row actions with horizontal trackpad gestures without click dragging",async()=>{
+ vi.useFakeTimers();
+ try{
+  const start=vi.fn();await React.act(async()=>root.render(<MobileEntrySwipe disabled={false} onStart={start}><button>Edit</button></MobileEntrySwipe>));
+  const row=host.querySelector('[data-mobile-entry-swipe]')!;
+  expect((await wheel(row,-120,3)).defaultPrevented).toBe(true);
+  await React.act(async()=>vi.advanceTimersByTimeAsync(180));
+  expect(row.getAttribute('data-open')).toBe('true');expect(start).not.toHaveBeenCalled();
+  await wheel(row,100);await React.act(async()=>vi.advanceTimersByTimeAsync(180));
+  expect(row.getAttribute('data-open')).toBe('false');
+ }finally{vi.useRealTimers();}
+});
+it("starts once after a full trackpad swipe ends and ignores its trailing momentum",async()=>{
+ vi.useFakeTimers();
+ try{
+  const start=vi.fn();await React.act(async()=>root.render(<MobileEntrySwipe disabled={false} onStart={start}><button>Edit</button></MobileEntrySwipe>));
+  const row=host.querySelector('[data-mobile-entry-swipe]')!;
+  await wheel(row,-150);await wheel(row,-160);
+  expect(row.getAttribute('data-full-swipe-ready')).toBe('true');expect(start).not.toHaveBeenCalled();
+  await React.act(async()=>vi.advanceTimersByTimeAsync(179));expect(start).not.toHaveBeenCalled();
+  await React.act(async()=>vi.advanceTimersByTimeAsync(1));expect(start).toHaveBeenCalledExactlyOnceWith(0);
+  await wheel(row,-320);await React.act(async()=>vi.advanceTimersByTimeAsync(400));
+  expect(start).toHaveBeenCalledOnce();expect(row.getAttribute('data-open')).toBe('false');
+ }finally{vi.useRealTimers();}
+});
+it("preserves vertical scrolling and pinch zoom and ignores disabled trackpad swipes",async()=>{
+ vi.useFakeTimers();
+ try{
+  const start=vi.fn();const render=async(disabled=false)=>React.act(async()=>root.render(<MobileEntrySwipe disabled={disabled} onStart={start}><button>Edit</button></MobileEntrySwipe>));await render();
+  const row=host.querySelector('[data-mobile-entry-swipe]')!;
+  expect((await wheel(row,3,120)).defaultPrevented).toBe(false);
+  await wheel(row,-180,2);await React.act(async()=>vi.advanceTimersByTimeAsync(180));
+  expect(row.getAttribute('data-open')).toBe('false');
+  expect((await wheel(row,-320,0,{ctrlKey:true})).defaultPrevented).toBe(false);
+  await render(true);expect((await wheel(row,-320)).defaultPrevented).toBe(false);
+  await React.act(async()=>vi.advanceTimersByTimeAsync(180));expect(start).not.toHaveBeenCalled();
+ }finally{vi.useRealTimers();}
+});
+it.each(['Escape','blur','disable','outside'])("cancels an armed trackpad swipe on %s without starting",async action=>{
+ vi.useFakeTimers();
+ try{
+  const start=vi.fn();const render=async(disabled=false)=>React.act(async()=>root.render(<MobileEntrySwipe disabled={disabled} onStart={start}><button>Edit</button></MobileEntrySwipe>));await render();
+  const row=host.querySelector('[data-mobile-entry-swipe]')!;await wheel(row,-320);
+  if(action==='Escape')await React.act(async()=>row.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'Escape'})));
+  else if(action==='blur')await React.act(async()=>window.dispatchEvent(new Event('blur')));
+  else if(action==='disable')await render(true);
+  else await pointer(document.body,'pointerdown',0);
+  await React.act(async()=>vi.advanceTimersByTimeAsync(180));expect(start).not.toHaveBeenCalled();
+  expect(row.getAttribute('data-open')).toBe('false');
+ }finally{vi.useRealTimers();}
+});
+it("keeps only the last trackpad row open and cancels a full swipe abandoned for another row",async()=>{
+ vi.useFakeTimers();
+ try{
+  const start=vi.fn();await React.act(async()=>root.render(<><MobileEntrySwipe disabled={false} onStart={start}><button>A</button></MobileEntrySwipe><MobileEntrySwipe disabled={false} onStart={start}><button>B</button></MobileEntrySwipe></>));
+  const [a,b]=host.querySelectorAll('[data-mobile-entry-swipe]');await wheel(a,-320);await wheel(b,-120);
+  await React.act(async()=>vi.advanceTimersByTimeAsync(180));expect(start).not.toHaveBeenCalled();
+  expect(a.getAttribute('data-open')).toBe('false');expect(b.getAttribute('data-open')).toBe('true');
+ }finally{vi.useRealTimers();}
+});

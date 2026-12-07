@@ -57,6 +57,9 @@ try:
         raise RuntimeError("Push migrations changed the existing mutation contract")
     sql((root / "supabase/tests/tracking-push.sql").read_text())
     print("tracking-push.sql: passed; mutation contract preserved", flush=True)
+    sql((root / "supabase/migrations/202612060003_tracking_time_alignment.sql").read_text())
+    sql((root / "supabase/tests/tracking-time-alignment.sql").read_text())
+    print("tracking-time-alignment.sql: passed after push migrations", flush=True)
 finally:
     # Only the random database created by this invocation is removed.
     sql('DROP DATABASE "' + database + '"', "postgres")

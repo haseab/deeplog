@@ -43,3 +43,9 @@ it("does not let an older acknowledgement mark a newer queued edit as saved",()=
  publishSaveFeedback({entryId:41,phase:"failed",message:"Older failure",requestId:"first-request"});
  expect(entrySaveFeedback(41)?.requestId).toBe("second-request");
 });
+
+it("distinguishes another editing session from another device in stale-save feedback", () => {
+ expect(responseFailure(409,{code:"DEEPLOG_STALE_ENTRY",source:"other-session"}).message).toContain("Another editing session on this device");
+ expect(responseFailure(409,{code:"DEEPLOG_STALE_ENTRY",source:"other-device"}).message).toContain("Another device changed");
+ expect(responseFailure(409,{code:"DEEPLOG_STALE_ENTRY",source:"unknown"}).message).toContain("could not be determined");
+});

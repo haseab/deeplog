@@ -1,4 +1,5 @@
-import { trackingRoute } from "@/lib/tracking/runtime";
+import { protectEntryWrite } from "@/lib/device-sync/guard";
+import { trackingRoute, TrackingError } from "@/lib/tracking/runtime";
 import { TogglRateLimitError } from "@/lib/toggl-rate-limit";
 import { togglFetch } from "@/lib/toggl-fetch";
 import { type NextRequest } from "next/server";
@@ -6,7 +7,8 @@ import { createErrorResponse, setupSessionApi } from "../session-utils";
 
 async function handlePOST(request: NextRequest) {
   try {
-    const { sessionToken, workspaceId } = await setupSessionApi(request);
+    const session = await setupSessionApi(request);
+    const { sessionToken, workspaceId } = session;
     const body = await request.json();
     const { entryId, offsetMinutes, isReverse = false } = body;
 
@@ -38,7 +40,10 @@ async function handlePOST(request: NextRequest) {
       return createErrorResponse("Entry start time is undefined", 400);
     }
 
-    const isRunning = !entry.stop || entry.duration === -1;
+    const isRunning = !entry.stop || entry.duration < 0;
+    // Check both segments before saving either one. A blocked running create
+    // must not leave the original shortened and then retry a changed split.
+    await protectEntryWrite(request, session, entryId, isRunning && offsetMinutes >= 0);
     const startTime = new Date(entry.start);
     const endTime = isRunning ? new Date() : new Date(entry.stop);
     const duration = endTime.getTime() - startTime.getTime();
@@ -225,6 +230,7 @@ async function handlePOST(request: NextRequest) {
       }
     );
   } catch (error) {
+    if (error instanceof TrackingError) throw error;
     if (error instanceof TogglRateLimitError) return error.response();
     console.error("Error splitting time entry:", error);
 
