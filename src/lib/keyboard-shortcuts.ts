@@ -1,4 +1,5 @@
 import { deepLogFrontendHost } from "./frontend-runtime";
+import { triggerUndo } from "./toast";
 export const SHORTCUT_STORAGE_KEY = "deeplog_keyboard_shortcuts";
 export const shortcuts = [
   ["settings", "Open settings", "Mod+Shift+,", "Application"],
@@ -24,6 +25,8 @@ export const shortcuts = [
   ["retrace", "Open Retrace for entry", "Mod+Shift+p", "Time entries"],
   ["bb-analytics", "Open BB AI activity for entry", "Mod+Alt+Shift+p", "Time entries"],
   ["retrace-dashboard", "Open Retrace dashboard for entry", "Alt+Shift+p", "Time entries"],
+  ["current-timer", "Focus running timer (compact layout)", "0", "Navigation"],
+  ["numbered-entry", "Focus history entry by position (compact layout)", "1–9", "Navigation"],
   ["refocus", "Focus a visible row", "Mod+.", "Navigation"],
   ["jump", "Jump to time / insert link", "Mod+k", "Editors"],
   ["unlink", "Remove link", "Mod+Shift+k", "Editors"],
@@ -69,11 +72,25 @@ export function installShortcutBindings() {
     if (document.documentElement.hasAttribute("data-settings-open")) return;
     const pressed = bindingFromEvent(event);
     const target = event.target as HTMLElement | null;
-    const typing = !!target?.closest?.('input, textarea, [contenteditable="true"], [role="textbox"]');
+    const typing = !!target?.closest?.('input, textarea, [contenteditable]:not([contenteditable="false"]), [role="textbox"]');
     const match = shortcuts.find(([id, , fallback]) => (overrides[id] ?? fallback) === pressed);
     const original = shortcuts.find(([, , fallback]) => fallback === pressed);
+    // Text undo belongs to the focused editor, independently of application undo settings.
+    if (typing && ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "z" ||
+        event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "y" || match?.[0] === "undo")) return;
     // Plain letters in text fields always retain their normal text behavior.
     if (typing && !event.metaKey && !event.ctrlKey && !event.altKey && pressed.length === 1) return;
+    // Compact history has no desktop cell navigation to restore. Route undo
+    // straight to the same transaction as its inline button, before table/editor
+    // listeners can suppress it using desktop editor state.
+    if (match?.[0] === "undo" && !typing && window.matchMedia?.("(max-width: 767px)").matches) {
+      if (event.repeat) { event.preventDefault(); event.stopImmediatePropagation(); return; }
+      if (triggerUndo()) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+      return;
+    }
     if (match) {
       const fallback = match[2];
       if (fallback === pressed) return;

@@ -343,3 +343,12 @@
     top: calc(max(12px, env(safe-area-inset-top, 0px)) + 2.25rem);
   }
 }
+
+/* Focus belongs to the complete entry surface, including its padding and actions. */
+.mobile-entry-focus-surface:has(.mobile-entry-trigger:focus-visible),
+.mobile-timer-focus-surface:has(button[aria-label="Edit running timer"]:focus-visible) {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--foreground) 80%, transparent);
+}
+.mobile-entry-focus-surface:has(.mobile-entry-trigger:focus-visible) {
+  background-color: color-mix(in srgb, var(--foreground) 5%, transparent);
+}

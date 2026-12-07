@@ -42,3 +42,28 @@ it("aborts offline waits cleanly and refuses changed identities before sending",
   const changed=connectedWrite(send,{native:true,validate:()=>{throw Error("Account changed");}});
   online=true;window.dispatchEvent(new Event("online"));await expect(changed).rejects.toThrow("Account changed");expect(send).not.toHaveBeenCalled();
 });
+it("retries temporary native service errors with backoff and reports waiting", async () => {
+  vi.useFakeTimers();
+  const waiting=vi.fn(),send=vi.fn().mockResolvedValueOnce(new Response("",{status:503})).mockResolvedValueOnce(new Response("",{status:502})).mockResolvedValue(new Response("{}"));
+  const result=connectedWrite(send,{native:true,validate:()=>{},onWaiting:waiting});
+  await vi.advanceTimersByTimeAsync(999);expect(send).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);expect(send).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(2000);expect((await result).ok).toBe(true);
+  expect(waiting).toHaveBeenCalledTimes(2);expect(offlineWriteCount()).toBe(0);
+});
+it("honors Retry-After and bounds repeated service retries", async () => {
+  vi.useFakeTimers();
+  const send=vi.fn(async()=>new Response("",{status:503,headers:{"Retry-After":"10"}}));
+  const result=connectedWrite(send,{native:true,validate:()=>{}});
+  await vi.advanceTimersByTimeAsync(9999);expect(send).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(20001);expect((await result).status).toBe(503);
+  expect(send).toHaveBeenCalledTimes(4);expect(offlineWriteCount()).toBe(0);
+});
+it.each([400,401,403,409,422])("does not retry HTTP %s even for native writes",async status=>{
+  const send=vi.fn(async()=>new Response("",{status}));
+  expect((await connectedWrite(send,{native:true,validate:()=>{}})).status).toBe(status);expect(send).toHaveBeenCalledOnce();
+});
+it("does not retry temporary direct Toggl failures",async()=>{
+  const send=vi.fn(async()=>new Response("",{status:503}));
+  expect((await connectedWrite(send,{native:false,validate:()=>{}})).status).toBe(503);expect(send).toHaveBeenCalledOnce();
+});

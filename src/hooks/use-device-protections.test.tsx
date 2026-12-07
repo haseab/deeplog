@@ -80,3 +80,60 @@ it("manually refreshes remote sync state without resolving remote versions",asyn
  const fetcher=vi.fn(async(url: string)=>Response.json(url.endsWith("pending-versions")?{account:"17:31",versions:[],claimed:null}:{account:"17:31",ledger:"00000000-0000-4000-8000-000000000099",sequence:0,devices:[{id:syncDevice(),acknowledged:true}],versions:[remote]}));vi.stubGlobal("fetch",fetcher);
  await act(async()=>{await output.checkSync();});expect(output.remote).toEqual([remote]);expect(output.checking).toBe(false);expect(fetcher.mock.calls.map(call=>call[0])).toEqual(["/api/tracking/protections","/api/tracking/pending-versions"]);expect(localProtections(namespace)).toHaveLength(0);
 });
+
+it("keeps an in-flight recovery snapshot separate from a later editable draft",async()=>{
+ const {forkRecoveryProtection}=await import("@/lib/device-sync/local");
+ await act(async()=>root.render(<Host entries={[value]} statuses={new Map()}/>));observeEntries([value]);
+ const original=captureProtection(namespace,41,entryVersion(value),entryVersion(value));
+ const submitted=forkRecoveryProtection(namespace,original);
+ const edited={...value,description:"A newer edit"};
+ await act(async()=>root.render(<Host entries={[edited]} statuses={new Map([[41,"pending"]])}/>));
+ expect(localProtections(namespace).find(row=>row.id===submitted.id)?.value?.description).toBe(value.description);
+ await act(async()=>root.render(<Host entries={[edited]} statuses={new Map([[41,"synced"]])}/>));
+ expect(localProtections(namespace).find(row=>row.id===submitted.id)?.state).toBe("active");
+});
+
+it("releases acknowledged local recovery without waiting for ledger traffic",async()=>{
+ await act(async()=>root.render(<Host entries={[value]} statuses={new Map()}/>));
+ const row=captureProtection(namespace,41,entryVersion(value),entryVersion(value));
+ let finish!:()=>void;const held=new Promise<void>(resolve=>{finish=resolve;});
+ vi.stubGlobal("fetch",vi.fn(async(_url,init:RequestInit)=>{
+  await held;
+  return Response.json({account:"17:31",ledger:"00000000-0000-4000-8000-000000000099",sequence:0,devices:[],versions:init?.body?(JSON.parse(String(init.body)).rows??[]):[]});
+ }));
+ let returned=false;
+ await act(async()=>{await output.discardSaved(row.id);returned=true;});
+ expect(returned).toBe(true);
+ expect(localProtections(namespace).find(item=>item.id===row.id)?.state).toBe("resolved");
+ await act(async()=>finish());
+});
+
+it("retires orphaned neighbor copies only when verified saved contents match", async () => {
+  await act(async () => root.render(<Host entries={[value]} statuses={new Map()}/>));
+  const neighbor = {...value,id:42,stop:"2026-01-01T11:00:00Z",duration:3600};
+  observeEntries([value,neighbor]);
+  captureProtection(namespace,41,entryVersion(value),entryVersion(value));
+  captureProtection(namespace,42,entryVersion(neighbor),entryVersion(neighbor));
+  await act(async () => root.render(<Host entries={[value,neighbor]} statuses={new Map()}/>));
+  expect(output.versions).toEqual([]);
+  expect(localProtections(namespace).every(row => row.state === "resolved" && row.value === null)).toBe(true);
+});
+it("retains genuine drafts, uncertain creations and active or failed transactions during reconciliation", async () => {
+  await act(async () => root.render(<Host entries={[value]} statuses={new Map()}/>));
+  const ids=[41,42,43,44];
+  const entries=ids.map(id=>({...value,id}));observeEntries(entries);
+  for(const entry of entries)captureProtection(namespace,entry.id,entryVersion(entry.id===41?{...entry,description:"Unsent example notes"}:entry),entryVersion(entry));
+  captureProtection(namespace,-45,{...entryVersion(value),id:-45},null);
+  await act(async () => root.render(<Host entries={entries} statuses={new Map([[42,"pending"],[43,"syncing"],[44,"error"]])}/>));
+  expect(output.versions).toHaveLength(5);
+});
+
+it("does not rerender the tracker for repeated unchanged protection notifications",async()=>{
+ let renders=0;
+ const entries:TimeEntry[]=[],statuses=new Map<number,string>();
+ function Tracker(){renders++;useDeviceProtections("17:31",entries,statuses,entry=>entry.description);return null;}
+ await act(async()=>root.render(<Tracker/>));
+ const before=renders;
+ for(let i=0;i<5;i++)await act(async()=>{window.dispatchEvent(new Event("deeplog-protections-changed"));});
+ expect(renders).toBe(before);
+});

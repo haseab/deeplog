@@ -29,6 +29,7 @@ type DraftContext = {
   save: (id: number, base: string, text: string, notify?: boolean, undoDescription?: string, start?: string) => Promise<void>;
   decode: (text: string, id: number) => string;
   getDescription: (id: number, fallback: string) => string;
+  acknowledgeEntryDescription?: (id:number,from:string,to:string)=>Promise<void>;
   hasPendingDescriptionToast: (id: number) => boolean;
   commit: (id: number) => void;
   open: (id: number) => void;
@@ -68,6 +69,12 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
   const owner = React.useRef("");
   const failedDrafts = React.useRef(new Map<number, DescriptionDraft>());
   const accountRef = React.useRef("");
+  const confirmedDescriptions = React.useRef(new Map<string,Map<string,string>>());
+  const acknowledgedBase = React.useCallback((key:string,base:string)=>{
+    const transitions=confirmedDescriptions.current.get(key),seen=new Set<string>();
+    while(transitions?.has(base)&&!seen.has(base)){seen.add(base);base=transitions.get(base)!;}
+    return base;
+  },[]);
   const timelineReady = React.useRef(false);
   const tokenRef = React.useRef("");
   const channel = React.useRef<BroadcastChannel | null>(null);
@@ -95,6 +102,17 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
     await refresh();
     channel.current?.postMessage("changed");
   }, [refresh]);
+  const acknowledgeEntryDescription = React.useCallback(async(id:number,from:string,to:string)=>{
+    const active=accountRef.current,key=`${active}:${id}`;
+    if(!active||from===to)return;
+    const transitions=confirmedDescriptions.current.get(key)??new Map<string,string>();
+    transitions.set(from,to);
+    if(transitions.size>32)transitions.delete(transitions.keys().next().value!);
+    confirmedDescriptions.current.set(key,transitions);
+    if(confirmedDescriptions.current.size>2000)confirmedDescriptions.current.delete(confirmedDescriptions.current.keys().next().value!);
+    await changeDraft(key,current=>current&&current.status!=="conflict"?{...current,base:acknowledgedBase(key,current.base)}:current);
+    await publish();
+  },[acknowledgedBase,publish]);
   const schedule = React.useCallback(() => {
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => void work.current(), 1200);
@@ -214,7 +232,7 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
         const response = await apiFetch(`/api/time-entries/${draft.entryId}/description`, {
           method: "POST", headers: { "Content-Type": "application/json", "x-toggl-session-token": tokenRef.current,
             "x-deeplog-sync-request-id": requestId, "x-deeplog-tab-id": owner.current, "x-deeplog-revision": String(draft.revision ?? 0) },
-          body: JSON.stringify({ account: draft.account, base: draft.base, local: draft.local, reviewOnly, start: draft.start, ...(draft.uncertainUploads ? { uncertainUploads: draft.uncertainUploads } : {}) }), signal: AbortSignal.timeout(20000),
+          body: JSON.stringify({ account: draft.account, base: reviewOnly ? draft.base : acknowledgedBase(draft.key,draft.base), local: draft.local, reviewOnly, start: draft.start, ...(draft.uncertainUploads ? { uncertainUploads: draft.uncertainUploads } : {}) }), signal: AbortSignal.timeout(20000),
         });
         responseStatus = response.status;
         const data = await response.json();
@@ -231,7 +249,7 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
       }
     };
     return queued ? entryMutations.run([draft.entryId], send) : send();
-  }, []);
+  }, [acknowledgedBase]);
   const notifySynced = (id: number, description: string) => window.dispatchEvent(new CustomEvent("deeplog-description-synced", { detail: { id, description } }));
 
   // Reserve immediately, before split/combine reserves its dependent write.
@@ -335,7 +353,7 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
       savingDescriptions.current.set(entryId, saving);
       const saved = await (saving.persisted = changeDraft(`${active}:${entryId}`, old => {
         if (old && decode(old.local, entryId) === text && (old.status !== "synced" || old.base === base)) return { ...old, start: start ?? old.start };
-        return resolveEditedDescription({ ...old, key: `${active}:${entryId}`, account: active, entryId, start: start ?? old?.start, base: old && old.status !== "synced" ? old.base : base,
+        return resolveEditedDescription({ ...old, key: `${active}:${entryId}`, account: active, entryId, start: start ?? old?.start, base: old?.status==="conflict"?old.base:acknowledgedBase(`${active}:${entryId}`,old && old.status !== "synced" ? old.base : base),
           local, owner: owner.current, revision: (old?.revision ?? 0) + 1, updatedAt: Date.now(), status: old?.status === "conflict" ? "conflict" : "local", error: undefined, attempts: 0, retryAt: undefined });
       }));
       recordSyncDiagnostic({ event: "edit.saved", account: active, entryId, ...draftDiagnostic(saved), fields: { ...draftDiagnostic(saved).fields, tabId: owner.current } });
@@ -407,7 +425,7 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
     } finally {
       if (savingDescriptions.current.get(entryId) === saving) savingDescriptions.current.delete(entryId);
     }
-  }, [encode, decode, publish, schedule]);
+  }, [encode, decode, publish, schedule, acknowledgedBase]);
 
   React.useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => {
@@ -554,7 +572,7 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
     } catch (error) { if(inline)throw error;toast.error(error instanceof Error ? error.message : "Could not resolve conflict"); }
     finally { await publish(); setBusy(false); }
   };
-  return <Context.Provider value={{ resolveInline:async(id,choice)=>{const draft=drafts.get(id);if(!draft)throw new Error("This draft changed. Check the latest entry.");await resolve(choice,draft,true);}, account, drafts, syncing, save, decode, getDescription, hasPendingDescriptionToast, commit, open: id => { void openDraft(id); }, ready: !!account }}>
+  return <Context.Provider value={{ acknowledgeEntryDescription, resolveInline:async(id,choice)=>{const draft=drafts.get(id);if(!draft)throw new Error("This draft changed. Check the latest entry.");await resolve(choice,draft,true);}, account, drafts, syncing, save, decode, getDescription, hasPendingDescriptionToast, commit, open: id => { void openDraft(id); }, ready: !!account }}>
     <ReviewControlsContext.Provider value={reviewControls}>
     {children}
     {overlayRoot && createPortal(<div role="group" aria-label="Local changes and recovery" className="fixed bottom-[calc(max(0.5rem,env(safe-area-inset-bottom))+7rem)] md:bottom-16 right-4 z-40 flex max-w-[calc(100vw-2rem)] max-h-32 flex-wrap items-center gap-2 overflow-auto rounded-md border bg-background p-2 shadow-sm">

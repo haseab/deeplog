@@ -18,7 +18,7 @@ export function publishSaveFeedback(value:Omit<SaveFeedback,"updatedAt">,beginRe
  recordSyncDiagnostic({event:"save.request",entryId:value.entryId,requestId:value.requestId,fields:{phase:value.phase,status:value.status,code:value.code}});
 }
 export function responseFailure(status:number,data:unknown){
- const body=data&&typeof data==="object"?data as {code?:unknown;error?:unknown}:{};
+ const body=data&&typeof data==="object"?data as {code?:unknown;error?:unknown;source?:unknown}:{};
  let code=typeof body.code==="string"&&/^[A-Z][A-Z0-9_]{1,70}$/.test(body.code)?body.code:`HTTP_${status}`;
  const hint=typeof body.error==="string"?body.error:"";
  // Legacy servers expose these authored errors without structured codes.
@@ -26,6 +26,7 @@ export function responseFailure(status:number,data:unknown){
  else if(/timer changed on another device|timer changed while|timer changed since/i.test(hint))code="DEEPLOG_STALE_ENTRY";
  else if(/protection was released|protection released/i.test(hint))code="DEEPLOG_PROTECTION_RELEASED";
  const messages:Record<string,string>={
+  DEEPLOG_OLDER_EDIT:"A newer edit from this editing session is already saved. Refresh to see it.",
   DEEPLOG_PENDING_VERSION:"Another device has an unsaved version of this timer. Compare the versions in history before applying this change.",
   DEEPLOG_STALE_ENTRY:"This timer changed since you loaded it. Your local edit is kept. Compare it with the saved version.",
   DEEPLOG_PROTECTION_RELEASED:"This pending version was already settled or replaced. Check the latest versions before applying it again.",
@@ -36,6 +37,10 @@ export function responseFailure(status:number,data:unknown){
   DEEPLOG_REQUEST_CHANGED:"This save differs from its earlier attempt. Check the saved entry before trying again.",
   DEEPLOG_SIGN_IN_REQUIRED:"Sign in to DeepLog again. Your local edit is kept.",
  };
+ if (code === "DEEPLOG_STALE_ENTRY") {
+  const origins:Record<string,string>={"other-device":"Another device changed this timer.","other-session":"Another editing session on this device changed this timer.","same-session":"This editing session changed the saved timer.","unknown":"The saved timer changed; its editing device could not be determined."};
+  if (typeof body.source === "string" && origins[body.source]) messages[code]=origins[body.source]+" Your local edit is kept for comparison.";
+ }
  const message=messages[code]??(status===401?"Reconnect your tracking account. Your local edit is kept.":status===403?"The server did not allow this edit. Check the workspace permissions.":status===409?"The saved entry or pending version changed. Compare it with your local edit before applying it.":status===400||status===422?"The server rejected the entry values. Check the description, times, project and tags.":status===429?"The server is limiting requests. Your local edit is kept; wait before retrying.":status===402?"The server rejected this request because of a quota or payment restriction. Your local edit is kept.":status>=500?"The save service is unavailable. Your local edit is kept. Try again when the connection recovers.":`The save was rejected (HTTP ${status}). Your local edit is kept.`);
  return {code,message};
 }

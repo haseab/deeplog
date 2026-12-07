@@ -585,3 +585,44 @@ it("retains a rejected description as retryable rather than inventing a text con
  await waitForUI(()=>expect(memory.drafts.get(key)?.status).toBe("error"),{timeout:4000});
  expect(memory.drafts.get(key)?.remote).toBeUndefined();expect(memory.drafts.get(key)?.local).toBe("my saved edit");
 });
+
+it("rebases a description already waiting in the queue after an acknowledged recovery",async()=>{
+ let context:ReturnType<typeof useDescriptionDrafts>;
+ function Probe(){context=useDescriptionDrafts();return null;}
+ memory.drafts.set(key,{...draft(),status:"local",remote:undefined,local:"Typed during recovery"});
+ let release!:()=>void;
+ const predecessor=entryMutations.run([3],async()=>{await new Promise<void>(resolve=>{release=resolve;});});
+ const originalFetch=globalThis.fetch;
+ vi.stubGlobal("fetch",vi.fn(async(url:string,init:RequestInit)=>{
+  if(url.endsWith("/3/description")){
+   const body=JSON.parse(String(init.body));
+   if(!body.reviewOnly&&body.base!==remote)return Response.json({description:remote},{status:409});
+  }
+  return originalFetch(url,init);
+ }));
+ try{
+  await mount();
+  await React.act(async()=>root.render(React.createElement(DescriptionDraftsProvider,null,React.createElement(Probe))));
+  await waitForUI(()=>expect(context?.ready).toBe(true));
+  window.dispatchEvent(new Event("deeplog-timeline-ready"));
+  await waitForUI(()=>expect(memory.drafts.get(key)?.sent).toBe("Typed during recovery"),{timeout:4000});
+  expect(writes).toBe(0);
+  remote="Recovered description";
+  await React.act(async()=>{await context!.acknowledgeEntryDescription!(3,"original",remote);});
+  expect(memory.drafts.get(key)).toMatchObject({base:remote,local:"Typed during recovery",status:"local"});
+  await React.act(async()=>{release();await predecessor;});
+  await waitForUI(()=>expect(memory.drafts.get(key)?.status).toBe("synced"),{timeout:4000});
+  expect(remote).toBe("Typed during recovery");expect(writes).toBe(1);
+ }finally{release?.();await predecessor;}
+});
+
+it("keeps a genuine description conflict when a recovery acknowledges another baseline",async()=>{
+ let context:ReturnType<typeof useDescriptionDrafts>;
+ function Probe(){context=useDescriptionDrafts();return null;}
+ memory.drafts.set(key,draft());
+ await mount();
+ await React.act(async()=>root.render(React.createElement(DescriptionDraftsProvider,null,React.createElement(Probe))));
+ await waitForUI(()=>expect(context?.ready).toBe(true));
+ await React.act(async()=>{await context!.acknowledgeEntryDescription!(3,"original","Recovered description");});
+ expect(memory.drafts.get(key)).toMatchObject({status:"conflict",base:"original",local:draft().local});
+});

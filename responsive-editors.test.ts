@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 // @vitest-environment jsdom
 import * as React from "react";
 import { createRoot } from "react-dom/client";
@@ -433,4 +434,16 @@ it.each(["recent", "activity", "item", "context"] as const)("suggestions: pages 
   } finally {
     await React.act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals();
   }
+});
+
+it("keeps the shared entry shortcut handler available on mobile", () => {
+  const source = readFileSync("src/components/time-tracker-table.tsx", "utf8");
+  const handler = source.slice(source.indexOf('    const handleKeyDown = (e: KeyboardEvent) => {'));
+  const beforeActions = handler.slice(0, handler.indexOf('// Log ALL'));
+  expect(beforeActions).not.toContain('e.isComposing || window.matchMedia');
+  expect(beforeActions).toContain('e.defaultPrevented || e.isComposing');
+  expect(source).toContain('onFocusCapture={() => onSelectCell(rowIndex,');
+  expect(source).toContain('case "x":');
+  expect(source).toContain('handleCombineReverse(entry)');
+  expect(source).toContain('handleSplit(entry)');
 });

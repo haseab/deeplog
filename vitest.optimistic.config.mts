@@ -7,6 +7,12 @@ export default defineConfig({
     include: [
       "src/lib/tracking-changes.test.ts",
       "src/hooks/use-tracking-changes.test.tsx",
+      "src/lib/save-trace.test.ts",
+      "src/lib/tracker-performance.test.tsx",
+      "mobile-save-undo.test.tsx",
+      "src/hooks/use-timeline-toolbar.test.tsx",
+      "src/components/mobile-entry-fields.test.tsx",
+      "src/hooks/use-compact-tracker-keyboard.test.ts",
       "src/lib/save-feedback.test.ts",
       "src/components/entry-save-feedback.test.tsx",
       "src/hooks/use-suggestion-backfill.test.tsx",

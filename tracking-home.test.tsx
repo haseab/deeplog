@@ -18,6 +18,7 @@ vi.mock("./src/contexts/description-drafts-context", () => ({
   DescriptionDraftsProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
 import Home from "./src/app/(timetracking)/page";
+import { configureDeepLogFrontend } from "./src/lib/frontend-runtime";
 import { browserTrackingBackend } from "./src/lib/tracking-backend";
 let host: HTMLDivElement, root: ReturnType<typeof createRoot>;
 beforeEach(() => {
@@ -29,6 +30,7 @@ beforeEach(() => {
   root = createRoot(host);
 });
 afterEach(async () => {
+  configureDeepLogFrontend({});
   await React.act(async () => root.unmount());
   host.remove();
   vi.unstubAllGlobals();
@@ -94,4 +96,15 @@ it("renders the saved tracker while connection discovery is still pending", asyn
   request.mockReturnValue(new Promise(() => {}));
   await render();
   expect(host.querySelector('[data-testid="tracker"]')).not.toBeNull();
+});
+
+it.each(["container", "window"] as const)("sizes the tracker to its %s viewport", async viewport => {
+  configureDeepLogFrontend({ viewport });
+  localStorage.setItem("toggl_session_token", "invented-public-session");
+  request.mockResolvedValue(Response.json({ storage_enabled: false }));
+  await render();
+  const main = host.querySelector("main")!;
+  expect(main.classList.contains("h-full")).toBe(viewport === "container");
+  expect(main.classList.contains("h-dvh")).toBe(viewport === "window");
+  expect(main.classList.contains("overflow-hidden")).toBe(viewport === "container");
 });

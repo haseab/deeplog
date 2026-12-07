@@ -10,9 +10,9 @@ it("restores locally persisted timers in chronological history after live progre
  expect(rows.map(row=>row.kind==="local"?row.version.entryId:row.entry.id)).toEqual([-1,41,-2]);
  expect(versions).toHaveLength(2);
 });
-it("keeps saved rows addressable and shows local versions separately without changing editor indices",()=>{
+it("shows one recovery row per timer without changing other editor indices",()=>{
  const rows=timerHistoryRows([entry(41,"2026-01-01T11:00:00Z"),entry(42,"2026-01-01T09:00:00Z")],[draft(41,"2026-01-01T12:00:00Z")],new Map());
- expect(rows).toHaveLength(3);expect(rows[0].kind).toBe("local");expect(rows[1]).toMatchObject({kind:"saved",index:0});expect(rows[2]).toMatchObject({kind:"saved",index:1});
+ expect(rows).toHaveLength(2);expect(rows[0].kind).toBe("local");expect(rows[1]).toMatchObject({kind:"saved",index:1});
 });
 it("does not replace actively saving rows or mutate the live timer data",()=>{
  const entries=[entry(41,"2026-01-01T11:00:00Z")],versions=[draft(41,"2026-01-01T12:00:00Z")];
@@ -21,9 +21,16 @@ it("does not replace actively saving rows or mutate the live timer data",()=>{
 });
 it("preserves pending deletions and separate local versions of one entry",()=>{
  const first=draft(41,"2026-01-01T12:00:00Z"),second={...first,id:"other-draft",base:first.value,value:null};
- expect(timerHistoryRows([entry(41,"2026-01-01T11:00:00Z")],[first,second],new Map()).map(row=>row.kind)).toEqual(["local","local","saved"]);
+ expect(timerHistoryRows([entry(41,"2026-01-01T11:00:00Z")],[first,second],new Map()).map(row=>row.kind)).toEqual(["local","local"]);
 });
 it("renders one copy of a protection briefly present in both local and shared lists",()=>{
  const row=draft(-41,"2026-01-01T12:00:00Z");
  expect(timerHistoryRows([], [row,{...row}],new Map())).toHaveLength(1);
+});
+
+it("keeps the optimistic recovery row visible while its pending protection still exists",()=>{
+ const chosen={...entry(41,"2026-01-01T11:00:00Z"),description:"Chosen version",recoverySaving:true};
+ const rows=timerHistoryRows([chosen,entry(42,"2026-01-01T09:00:00Z")],[draft(41,chosen.start)],new Map());
+ expect(rows).toHaveLength(2);expect(rows[0]).toMatchObject({kind:"saved",entry:{id:41,description:"Chosen version",recoverySaving:true}});
+ expect(rows[1]).toMatchObject({kind:"saved",index:1});
 });

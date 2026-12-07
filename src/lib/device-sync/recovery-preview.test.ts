@@ -20,3 +20,50 @@ it("applying a completed historical change does not stop the current timer",()=>
  const result=previewRecovery([entry(41,"2026-01-01T10:00:00Z")],[{...preview,entry:{...preview.entry,stop:"2026-01-01T11:30:00Z"}}]);
  expect(result.find(row=>row.id===41)?.stop).toBe("");
 });
+
+it("preserves edits made during recovery when the older save is acknowledged",async()=>{
+ const {settleRecovery}=await import("./recovery-preview");
+ const before=entry(41,"2026-01-01T10:00:00Z");
+ const proposed={...before,description:"Recovered draft",stop:"2026-01-01T11:00:00Z",duration:3600,recoverySaving:true};
+ const edited={...proposed,description:"Typed while saving",stop:"2026-01-01T11:05:00Z",duration:3900};
+ const saved={...proposed,recoverySaving:false};
+ expect(settleRecovery([edited],[before],[proposed],[saved])[0]).toMatchObject({description:edited.description,stop:edited.stop,duration:3900,recoverySaving:false});
+});
+it("rolls back only its own preview fields and retains a later edit",async()=>{
+ const {settleRecovery}=await import("./recovery-preview");
+ const before=entry(41,"2026-01-01T10:00:00Z");
+ const proposed={...before,description:"Recovered draft",stop:"2026-01-01T11:00:00Z",recoverySaving:true};
+ const edited={...proposed,description:"Typed while saving"};
+ expect(settleRecovery([edited],[before],[proposed],null)[0]).toMatchObject({description:edited.description,stop:before.stop,recoverySaving:false});
+});
+it("remaps an optimistic creation without losing edits typed before its identity arrived",async()=>{
+ const {settleRecovery}=await import("./recovery-preview");
+ const proposed={...preview.entry,recoverySaving:true};
+ const edited={...proposed,description:"A newer description"};
+ const saved={...proposed,id:43,tempId:proposed.id,recoverySaving:false};
+ expect(settleRecovery([edited],[],[proposed],[saved])).toEqual([{...edited,id:43,tempId:proposed.id,recoverySaving:false}]);
+});
+
+it("reconciles a timer created by a queued predecessor while preserving its newer fields",async()=>{
+ const {settleRecovery}=await import("./recovery-preview");
+ const proposed={...preview.entry,recoverySaving:true};
+ const newlyCreated=entry(90,"2026-01-01T11:30:00Z","Edited after starting");
+ const confirmed={...newlyCreated,description:"Earlier server description",stop:"2026-01-01T12:00:00Z",duration:1800};
+ const result=settleRecovery([proposed,newlyCreated],[],[proposed],[{...proposed,id:43,tempId:proposed.id},confirmed]);
+ expect(result.find(row=>row.id===90)).toMatchObject({description:newlyCreated.description,stop:confirmed.stop,duration:1800});
+});
+
+it("does not resurrect a row deleted optimistically by a later queued operation",async()=>{
+ const {settleRecovery}=await import("./recovery-preview");
+ const before=entry(41,"2026-01-01T10:00:00Z");
+ const proposed={...before,description:"Recovered draft",recoverySaving:true};
+ expect(settleRecovery([], [before], [proposed], [proposed])).toEqual([]);
+ expect(settleRecovery([], [before], [proposed], null)).toEqual([]);
+});
+
+it("keeping the saved version does not optimistically stop another current timer",()=>{
+ const current=entry(42,"2026-01-01T12:01:00Z");
+ const result=previewRecovery([current],[{...preview,stopCurrent:false}]);
+ expect(result.find(row=>row.id===42)?.stop).toBe("");
+ expect(result.find(row=>row.id===preview.entry.id)?.recoverySaving).toBe(true);
+});

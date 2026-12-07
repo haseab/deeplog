@@ -1,7 +1,8 @@
 "use client";
 
 import * as React from "react";
-import { ChevronDown, Tags, X } from "lucide-react";
+import { ChevronDown, Tags, X, Undo2, Redo2 } from "lucide-react";
+import { useTextHistory } from "@/hooks/use-text-history";
 import { useMobileInputScroll } from "@/hooks/use-mobile-input-scroll";
 import { Button } from "./ui/button";
 import { cn } from "@/lib/utils";
@@ -11,16 +12,20 @@ type DescriptionProps = Omit<React.ComponentProps<"textarea">, "ref" | "value" |
   inputRef: React.RefObject<HTMLTextAreaElement | null>;
   value: string;
   onClear: () => void;
+  onValueChange: (value: string) => void;
 };
 
 /** One compact, growing description field for creating and editing entries. */
-export function MobileEntryDescription({ inputRef, value, onClear, onClick, onPointerDown, onPointerUp, onPointerCancel, ...props }: DescriptionProps) {
+export function MobileEntryDescription({ inputRef, value, onClear, onValueChange, onChange, onSelect, onClick, onPointerDown, onPointerUp, onPointerCancel, ...props }: DescriptionProps) {
   useMobileInputScroll(inputRef, value, true);
+  const history = useTextHistory(value, onValueChange, inputRef);
   const taps = React.useRef({ time: 0, x: 0, y: 0, count: 0, pending: 0 });
   const down = React.useRef<{ time: number; x: number; y: number } | null>(null);
-  return <div className="relative w-full shrink-0">
+  return <div className="relative w-full shrink-0" onKeyDownCapture={history.onKeyDown}>
     <textarea {...props} ref={inputRef} value={value} rows={1}
       name="description" aria-label="Activity description" aria-autocomplete="list"
+      onChange={event => { history.change(event.currentTarget); onChange?.(event); }}
+      onSelect={event => { history.rememberSelection(); onSelect?.(event); }}
       onPointerDown={event => {
         onPointerDown?.(event);
         down.current = event.pointerType === "touch" ? { time: performance.now(), x: event.clientX, y: event.clientY } : null;
@@ -57,11 +62,15 @@ export function MobileEntryDescription({ inputRef, value, onClear, onClick, onPo
         }
         input.setSelectionRange(start, end);
       }}
-      className="block min-h-11 max-h-24 w-full resize-none overflow-y-auto rounded-xl border bg-background pl-3 pr-12 py-2.5 text-base leading-5 outline-none focus:ring-2 focus:ring-ring" />
+      className="block min-h-11 max-h-24 w-full resize-none overflow-y-auto rounded-xl border bg-background pl-3 pr-12 py-2.5 text-base leading-5 outline-none focus:ring-1 focus:ring-inset focus:ring-foreground/80" />
     {value && <button type="button" aria-label="Clear description" title="Clear description"
       className="absolute right-0 top-0 flex size-11 items-center justify-center rounded-xl text-muted-foreground hover:text-foreground"
       onPointerDown={event => event.preventDefault()}
-      onClick={() => { onClear(); inputRef.current?.focus({ preventScroll: true }); }}><X aria-hidden="true" className="size-4"/></button>}
+      onClick={() => { history.rememberSelection(); onClear(); inputRef.current?.focus({ preventScroll: true }); }}><X aria-hidden="true" className="size-4"/></button>}
+    {(history.canUndo || history.canRedo) && <div className="mt-1 flex justify-end gap-1" role="group" aria-label="Description edit history">
+      <button type="button" aria-label="Undo description edit" title="Undo (⌘Z / Ctrl+Z)" disabled={!history.canUndo} onPointerDown={event => event.preventDefault()} onClick={history.undo} className="flex min-h-11 items-center gap-1.5 rounded-lg px-3 text-sm text-foreground hover:bg-foreground/5 disabled:opacity-35"><Undo2 aria-hidden="true" className="size-4"/>Undo</button>
+      <button type="button" aria-label="Redo description edit" title="Redo (⌘⇧Z / Ctrl+Shift+Z)" disabled={!history.canRedo} onPointerDown={event => event.preventDefault()} onClick={history.redo} className="flex min-h-11 items-center gap-1.5 rounded-lg px-3 text-sm text-foreground hover:bg-foreground/5 disabled:opacity-35"><Redo2 aria-hidden="true" className="size-4"/>Redo</button>
+    </div>}
   </div>;
 }
 

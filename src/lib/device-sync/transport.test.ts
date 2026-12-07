@@ -198,3 +198,15 @@ it("keeps native tap actions independent of historical baseline comparisons",asy
   const sent=JSON.parse(String(request.body));expect(sent).not.toHaveProperty("_deeplog_current");expect(sent).not.toHaveProperty("_deeplog_expected");expect(sent._deeplog_action).toBe(body._deeplog_action);
  }
 });
+it("advances a queued edit after this tab starts a timer that stops its previous timer",async()=>{
+  cloud();
+  const edit=captureProtection(namespace,41,{...value,description:"Edited activity"},value);
+  const operation=reserveProtectedWrite("/api/time-entries",{method:"POST",body:JSON.stringify({...value,id:undefined,start:"2026-01-01T11:00:00Z"})});
+  await operation.prepare();
+  const stopped={...value,stop:"2026-01-01T11:00:00Z",duration:3600};
+  await operation.complete(Response.json({createdEntry:{...value,id:42,start:stopped.stop},stoppedEntry:stopped}));
+  const pending=localProtections(namespace).find(row=>row.id===edit.id)!;
+  expect(pending.base).toEqual(stopped);expect(pending.value?.description).toBe("Edited activity");
+  const next=reserveProtectedWrite("/api/time-entries/41",{method:"PATCH",body:JSON.stringify({stop:"2026-01-01T10:59:00Z"})});
+  expect(JSON.parse(String((await next.prepare()).body))._deeplog_expected.stop).toBe(stopped.stop);
+});

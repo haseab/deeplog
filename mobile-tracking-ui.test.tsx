@@ -402,3 +402,24 @@ it("separates drafts across accounts without overwriting the previous account's 
  expect(document.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe("");
  expect(JSON.parse(localStorage.getItem('deeplog.mobile-draft.v2:toggl:example-account')!).description).toBe("First account note");
 });
+
+it("opens keyboard timer drafts and submits explicitly with Control+Enter", async () => {
+  const p = props();
+  await React.act(async () => root.render(<MobileTimeTracker {...p} />));
+  await React.act(async () => window.dispatchEvent(new CustomEvent("deeplog:mobile-create", { detail: { manual: false } })));
+  expect(document.querySelector('[data-mobile-timer-drawer]')).not.toBeNull();
+  expect(p.onStart).not.toHaveBeenCalled();
+  await setInput(document.querySelector("textarea")!, "Keyboard activity");
+  await React.act(async () => document.querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, cancelable: true })));
+  expect(p.onStart).toHaveBeenCalledWith(expect.objectContaining({ description: "Keyboard activity", minutes: null }));
+});
+
+it("opens the focused running timer with Enter without relying on browser default button activation", async () => {
+  const onEditCurrent = vi.fn(); const p = props();
+  await React.act(async () => root.render(<MobileTimeTracker {...p} current={{...entry, stop: "", duration: -1}} onEditCurrent={onEditCurrent}/>));
+  const current = button("Edit running timer"); current.focus();
+  expect(current.dataset.mobileCurrentEntryId).toBe(String(entry.id));
+  expect(current.getAttribute("aria-keyshortcuts")).toContain("Alt+c");
+  await React.act(async () => current.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+  expect(onEditCurrent).toHaveBeenCalledOnce(); expect(p.onStart).not.toHaveBeenCalled(); expect(p.onStop).not.toHaveBeenCalled();
+});

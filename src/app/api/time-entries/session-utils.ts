@@ -86,11 +86,12 @@ export async function setupSessionApi(
   return { sessionToken, workspaceId, organizationId, userId, profileTimeZone };
 }
 
-export function createErrorResponse(message: string, status: number = 500, code?:string) {
+export function createErrorResponse(message: string, status: number = 500, code?:string, source?:string) {
   return new Response(
     JSON.stringify({
       error: message,
       ...(code?{code}:{}),
+      ...(source?{source}:{}),
       status: status,
       isSessionExpired: status === 401 && message.toLowerCase().includes("session")
     }),

@@ -30,7 +30,9 @@ import {
 import type { TimeEntry, Project, Tag } from "@/types";
 
 type Field = "entry" | "description" | "time" | "duration" | "project" | "tags";
+export type MobileEntryCardHandle = { open: (field?: Field) => void };
 type Props = {
+  hideTrigger?: boolean;
   entry: TimeEntry;
   previousEntries?: TimeEntry[];
   projects: Project[];
@@ -87,10 +89,11 @@ function EntryDuration({ entry }: { entry: TimeEntry }) {
   return <>{durationText(running ? (now - Date.parse(entry.start)) / 1000 : entry.duration)}</>;
 }
 
-export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
+export const MobileEntryCard = React.forwardRef<MobileEntryCardHandle, Props>(
   function MobileEntryCard(
     {
       entry,
+      hideTrigger = false,
       previousEntries = [],
       projects,
       tags,
@@ -176,7 +179,27 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
       setField(next);
       timing.ready();
     };
-    React.useImperativeHandle(ref, () => ({ open: () => show("project") }));
+    React.useImperativeHandle(ref, () => ({ open: (next = "project") => {
+      if (next === "entry" || next === "description") {
+        flushSync(() => show(next));
+        const input = descriptionInput.current;
+        input?.focus({ preventScroll: true });
+        input?.setSelectionRange(input.value.length, input.value.length);
+      } else show(next);
+    } }));
+    const cardRef = React.useRef<HTMLDivElement>(null);
+    const showRef = React.useRef(show);
+    showRef.current = show;
+    React.useEffect(() => {
+      const card = cardRef.current;
+      const edit = (event: Event) => {
+        const next = (event as CustomEvent).detail;
+        if (["entry", "description", "time", "duration", "project", "tags"].includes(next))
+          showRef.current(next);
+      };
+      card?.addEventListener("deeplog-mobile-edit", edit);
+      return () => card?.removeEventListener("deeplog-mobile-edit", edit);
+    }, []);
     React.useEffect(() => {
       if (!field) return;
       editingRef.current(field, true, instance);
@@ -332,10 +355,15 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
     </>;
     return (
       <>
-        <MobileEntrySwipe disabled={selectionMode || descriptionLocked || !!entry.bulkLocked || running} onStart={onStart} onSplit={onSplit} onCombine={onCombine}>
-        <div className="flex items-center gap-2" data-testid="mobile-entry-card">
+        {!hideTrigger && <MobileEntrySwipe disabled={selectionMode || descriptionLocked || !!entry.bulkLocked || running} onStart={onStart} onSplit={onSplit} onCombine={onCombine}>
+        <div ref={cardRef} className="mobile-entry-focus-surface flex items-center gap-2 px-2" data-testid="mobile-entry-card">
           {selectionMode && <button type="button" className="grid h-12 w-11 shrink-0 place-items-center rounded-lg" data-entry-selection aria-label={selected ? "Deselect entry" : "Select entry"} aria-pressed={selected} onClick={onSelect}><span className={`grid h-5 w-5 place-items-center rounded border ${selected ? "bg-primary text-primary-foreground" : "border-muted-foreground"}`}>{selected ? "✓" : ""}</span></button>}
-          <button type="button" aria-label="Edit entry" aria-disabled={!!entry.bulkLocked} onPointerDownCapture={event => {
+          <button type="button" data-mobile-entry-id={running ? undefined : entry.id} aria-keyshortcuts="Alt+1 Alt+2 Alt+3 Alt+4 Alt+5" onKeyDown={event => {
+            if (event.defaultPrevented || event.nativeEvent.isComposing || event.metaKey || event.ctrlKey || event.shiftKey || !event.altKey) return;
+            const fields: Record<string, Field> = { Digit1: "description", Digit2: "project", Digit3: "tags", Digit4: "time", Digit5: "duration" };
+            const field = fields[event.code];
+            if (field) { event.preventDefault(); show(field); }
+          }} aria-label="Edit entry" aria-disabled={!!entry.bulkLocked} onPointerDownCapture={event => {
             if (entry.bulkLocked || event.currentTarget.closest('[data-mobile-entry-swipe][data-open="true"]')) return;
             press.begin(event); timing.pointerDown(event);
           }} onPointerLeave={event => { if (event.pointerType === "mouse") { press.cancel(); timing.pointerCancel(); } }} onPointerUpCapture={timing.pointerUp} onPointerMoveCapture={event => { press.move(event); timing.pointerMove(event); }} onPointerCancelCapture={() => { press.cancel(); timing.pointerCancel(); }} onClick={event => {
@@ -348,7 +376,7 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
               input?.focus({ preventScroll: true });
               input?.setSelectionRange(input.value.length, input.value.length);
             }, event.detail === 0);
-          }} className="mobile-entry-trigger flex min-h-[88px] min-w-0 flex-1 items-center gap-3 rounded-lg py-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          }} className="mobile-entry-trigger flex min-h-[88px] min-w-0 flex-1 items-center gap-3 rounded-lg py-3 text-left focus-visible:outline-none">
             {!selectionMode && <span aria-hidden className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: entry.project_color || "#6b7280" }} />}
             <span className="min-w-0 flex-1">
               <span className="block truncate text-base font-semibold leading-6" style={{ color: entry.project_color || undefined }}>{entry.project_name || "No Project"}</span>
@@ -361,7 +389,7 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
           </button>
           {status}
         </div>
-        </MobileEntrySwipe>
+        </MobileEntrySwipe>}
         {hasOpened && <Dialog
           open={field !== null}
           onOpenChange={(open) => {
@@ -377,7 +405,14 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
               timing.mounted();
               press.clear();
               e.preventDefault();
-              if (!compactEditor) title.current?.focus({ preventScroll: true });
+              if (compactEditor) {
+                // The dock activates a hidden history row. Its portal may mount
+                // after the synchronous click focus attempt, so focus again at
+                // the dialog's actual mount boundary.
+                const input = descriptionInput.current;
+                input?.focus({ preventScroll: true });
+                input?.setSelectionRange(input.value.length, input.value.length);
+              } else title.current?.focus({ preventScroll: true });
               timing.focused(title.current?.closest<HTMLElement>("[data-mobile-entry-drawer]") ?? null);
             }}
             onCloseAutoFocus={(e) => {
@@ -395,7 +430,7 @@ export const MobileEntryCard = React.forwardRef<{ open: () => void }, Props>(
 
             <form
               onSubmit={event => save(event, (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "snap")}
-              onKeyDown={event => { if(event.key === "Enter" && (event.metaKey || event.ctrlKey)){event.preventDefault();save(event,true);} }}
+              onKeyDown={event => { if(event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && !event.nativeEvent.isComposing){event.preventDefault();event.stopPropagation();save(event);} }}
               className="flex min-h-0 flex-1 flex-col overflow-hidden"
               data-mobile-entry-form
               onFocusCapture={event => setInputFocused(event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement)}

@@ -443,3 +443,44 @@ Validation: `npm run test:tracking`, `npm run test:optimistic`, and
 a disposable database on the standard local PostgreSQL socket, requiring existing
 `anon`, `authenticated` and `service_role` roles. It verifies the push revision and incremental read protocols.
 It does not read deployment environment files or change other databases.
+### Compact keyboard navigation
+
+The phone layout works with touch and a hardware keyboard. Tab and Shift+Tab
+traverse toolbar controls, entry cards, pickers, and the current timer dock.
+Up/Down (or K/J), Home, and End move between entry cards; Enter opens the
+focused entry. Command/Ctrl+Period returns focus to the first entry.
+N opens a new timer draft and E opens a past-time draft. Neither starts a timer
+until submitted. Option/Alt+S stops the running timer.
+On a focused card, S copies and starts, D opens delete confirmation, X splits,
+C combines into the older row, Option/Alt+C combines into the newer row, P
+pins or unpins, and Space selects the entry. Option/Alt+1 through 5 open
+description, project, tags, times, and duration respectively.
+Command/Ctrl+Enter submits the open editor; Escape cancels it and restores
+focus. Text inputs, native controls, dialogs, and hidden trackers retain their
+own keyboard behavior. Desktop grid navigation remains available at wider widths.
+
+Description editors keep per-session text history, including Clear and suggestion
+replacements. Undo/Redo buttons work with touch; Command/Ctrl+Z undoes text,
+Command/Ctrl+Shift+Z (or Ctrl+Y) redoes it. Restoring text also restores the caret
+or selection and stays local until Save. Opening another editor starts its own
+history. Application Undo preferences do not disable a focused input's text undo.
+
+
+### Ordered saves and recovery
+
+The website and embedded hosts use the same canonical browser controls for compact
+keyboard navigation, text undo/redo, trackpad entry actions, and pending timer
+recovery. Overlapping saves and recovery actions wait for their predecessors;
+acknowledgments advance queued edit baselines without replacing newer local work.
+Native time alignment saves affected rows atomically, with field-scoped undo.
+Native temporary HTTP failures honor Retry-After and use bounded retries with the
+original idempotency key. Direct Toggl writes keep their existing replay policy.
+
+Apply `202612060003_tracking_time_alignment.sql` after the revision migrations.
+The database suite checks the deployed migration order and validates alignment,
+writer ordering, conflict attribution, and the push revision protocol.
+
+Browser modules are published through `@deeplog/frontend`. BB supplies its API,
+credentials, theme, retained-view lifecycle, notification transport and diagnostic
+sinks through host adapters; it does not maintain a separate application control
+tree. Package both hosts from the same clean released source commit.
