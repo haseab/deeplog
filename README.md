@@ -400,7 +400,7 @@ account-sync cloud copies remain removable through the authenticated
 
 ## Native cross-device updates
 
-Push delivery is enabled by `TRACKING_PUSH_ENABLED`. The existing timer save paths remain unchanged.
+Push delivery is enabled by `TRACKING_PUSH_ENABLED`, independently of ordered timer writes.
 
 Visible native clients subscribe to revision notifications. The website uses
 `/api/tracking/events`, an authenticated SSE response backed by one shared
@@ -433,8 +433,8 @@ same feed instead of a separate periodic current-timer request. Notifications
 contain no entry text or database credentials.
 
 Apply the versioned tracking migrations and update both API and browser packages
-before rollout. The BB API updater copies only the additive push modules and
-preserves existing timer/save routes. A deployment without the revision migration
+before rollout. The BB tracking API updater copies the canonical tracking modules from the same
+released commit as the frontend package, preserving host transport and authentication adapters. A deployment without the revision migration
 continues normal list reads and does not advertise push capability. No production
 migration, package install or plugin reload is performed by the tests.
 
