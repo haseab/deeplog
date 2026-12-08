@@ -95,12 +95,16 @@ final class PageStoreTests:XCTestCase {
   defer{try? FileManager.default.removeItem(at:dir)}
   let store=try PageStore(root:dir),stream=try await store.prepare(pendant:"example",first:10)
   _=try await store.append(Data([1]),index:11,pendant:"example",stream:stream.id)
-  let gap=try await store.bundle(pendant:"example",stream:stream.id);XCTAssertNil(gap)
+  let gap=try await store.bundle(pendant:"example",stream:stream.id)
+  XCTAssertEqual(gap?.first,11)
+  try await store.markUploaded(id:gap!.id)
+  let blocked=try await store.maximumAcknowledgement(pendant:"example",stream:stream.id,transcribed:11)
+  XCTAssertNil(blocked)
   _=try await store.append(Data([2]),index:10,pendant:"example",stream:stream.id)
   let batch=try await store.bundle(pendant:"example",stream:stream.id)
   try await store.markUploaded(id:batch!.id)
   let missing=try await store.maximumAcknowledgement(pendant:"example",stream:stream.id,transcribed:10)
-  XCTAssertNil(missing)
+  XCTAssertEqual(missing,10)
   let safe=try await store.maximumAcknowledgement(pendant:"example",stream:stream.id,transcribed:11)
   XCTAssertEqual(safe,11)
  }

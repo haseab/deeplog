@@ -53,7 +53,7 @@ struct PendantFeedbackView:View {
                         processingEnabled:model.serverProgress?.processingEnabled,workerAvailable:model.serverProgress?.workerAvailable),
                         systemImage:"waveform.path.ecg").font(.headline)
                     if let pages=model.progress.pagesToDownload,pages>0 {
-                        Text("Last observed: \(pages.formatted()) device pages still need saving on this phone.")
+                        Text("Last observed range beyond the saved checkpoint: \(pages.formatted()) pages.")
                             .foregroundStyle(DeepTheme.warning)
                     }
                     if CollectionFeedback.stale(model.storageObservedAt,now:context.date) {Text("Device storage status needs a fresh observation.").foregroundStyle(DeepTheme.warning)}
@@ -100,7 +100,7 @@ struct PendantDiagnosticsView:View {
         DeepCard {
             VStack(alignment:.leading,spacing:14) {
                 DeepSectionTitle(title:"Recording coverage & diagnostics",icon:"checklist")
-                Text("Recording times and transfer times are different. These latest observations do not certify that earlier audio has no gaps.")
+                Text("Duplicates are repeat receipts of pages already saved. Missing counts exclude saved pages beyond gaps. Uploads can continue around a gap; storage release still requires contiguous confirmed coverage.")
                     .font(.caption).foregroundStyle(DeepTheme.muted)
                 timestamp("Current stream processed through",model.processingConfirmedThrough)
                 timestamp("Oldest known server audio pending",ArchiveTime.date(model.serverProgress?.diagnostics?.oldestUnprocessedAudioAt))
@@ -115,12 +115,32 @@ struct PendantDiagnosticsView:View {
                         .font(.caption).foregroundStyle(DeepTheme.warning)
                 }
                 DisclosureGroup("Storage, queues & recovery") {
+                    if let cursors=model.transferCursors {
+                        fact("Live page",cursors.liveThrough.map{String($0)} ?? "Not received yet")
+                        timestamp("Live page saved",cursors.lastLiveAt)
+                        fact("Backfill",cursors.backfillActive ? "Reading older pages":"Waiting / caught up")
+                        if let cursor=cursors.backfill {
+                            fact("Backfill observed","\(cursor.observedCount) / \(cursor.goal-cursor.first+1) pages")
+                            fact("Next replay page",cursor.nextPage.map{String($0)} ?? "Range observed")
+                        }
+                    }
+                    fact("Unsuccessful replay passes",String(model.gapRecovery.unsuccessfulPasses))
+                    timestamp("Next recovery retry",model.gapRecovery.retryAt)
+                    if let pass=model.gapRecovery.active ?? model.gapRecovery.last {
+                        fact("Replay result",pass.outcome ?? "In progress")
+                        fact("Missing range",String(pass.firstMissing)+" · "+String(pass.missingCount)+" pages")
+                        fact("First / highest received",(pass.firstReceived.map{String($0)} ?? "—")+" / "+(pass.highestReceived.map{String($0)} ?? "—"))
+                        fact("Firmware / rejected / save errors","\(pass.firmwareErrors) / \(pass.rejected) / \(pass.saveErrors)")
+                    }
+                    if model.gapRecoverySaveFailed {Text("Recovery log could not be saved.").foregroundStyle(DeepTheme.warning)}
                     VStack(alignment:.leading,spacing:12) {
                         fact("Bluetooth",model.isConnected ? "Connected":"Not connected")
                         fact("Collection intent",model.manuallyPaused ? "Paused by you":"Collect automatically")
                         fact("Device recording state",model.recordingState.map{String($0)+" (device code)"} ?? "Unverified")
                         fact("Retained on Pendant",model.progress.retainedPages.map{$0.formatted()+" pages"} ?? "Unverified")
-                        fact("Complete pages awaiting phone save",model.progress.pagesToDownload.map{$0.formatted()} ?? "Unverified")
+                        fact("Missing pages on phone",model.missingPageCount.map{$0.formatted()} ?? "Unverified")
+                        fact("First missing page",page(model.missingPage))
+                        fact("First gap size",model.missingGapPages.formatted()+" pages")
                         timestamp("Device storage observed",model.storageObservedAt)
                         fact("Page saves outstanding",model.savingPages.formatted())
                         fact("Peak saves this session",model.saveQueuePeak.formatted())
@@ -172,6 +192,11 @@ struct PendantDiagnosticsView:View {
                         do {
                             let data=try await model.store.diagnosticExport()
                             var object=(try JSONSerialization.jsonObject(with:data) as? [String:Any]) ?? [:]
+                            var recovery=try JSONSerialization.jsonObject(with:JSONEncoder().encode(model.gapRecovery)) as? [String:Any] ?? [:]
+                            recovery.removeValue(forKey:"stream")
+                            object["gapRecovery"]=recovery
+                            if let cursors=model.transferCursors {object["transferCursors"]=try JSONSerialization.jsonObject(with:JSONEncoder().encode(cursors))}
+                            object["phoneTransferHistory"]=try JSONSerialization.jsonObject(with:JSONEncoder().encode(model.transferActivity))
                             object["appVersion"]=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "Unknown"
                             object["build"]=Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "Unknown"
                             object["phoneSavedThrough"]=model.lastDurablePage
