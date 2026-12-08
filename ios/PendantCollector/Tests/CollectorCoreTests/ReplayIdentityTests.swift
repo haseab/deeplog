@@ -7,6 +7,14 @@ final class ReplayIdentityTests:XCTestCase {
         let storage=Wire.int(1,sequence%3)+Wire.int(2,session)+Wire.int(3,run)+Wire.int(4,sequence)+Wire.int(5,1)+Wire.bytes(6,recording)+Wire.int(7,error)
         return Wire.int(3,sequence)+Wire.bytes(2,storage)
     }
+    func testNormalCollectionNeverSelectsUnpersistedRealTimeReplies() {
+        XCTAssertEqual(Wire.Command.downloadAndLive.forCollection(),.download)
+        XCTAssertEqual(Wire.Command.liveOnly.forCollection(),.download)
+        XCTAssertEqual(Wire.Command.downloadAndLive.forCollection(probeActive:true),.downloadAndLive)
+        XCTAssertEqual(Wire.Command.recordOnly.forCollection(),.recordOnly)
+        XCTAssertEqual(Wire.Command.acknowledge(7).forCollection(),.acknowledge(7))
+        XCTAssertEqual(Wire.Command.download.forCollection().packet(0),Wire.Command.download.packet(0))
+    }
     func testReplayIgnoresTransferCountersButKeepsExactRecordingIdentity() {
         let original=page(sequence:1)
         XCTAssertTrue(Wire.sameStoragePage(original,page(sequence:99)))

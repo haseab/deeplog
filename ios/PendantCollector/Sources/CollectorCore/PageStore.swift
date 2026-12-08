@@ -41,7 +41,7 @@ public struct PendingAcknowledgement: Sendable {
     public let through: UInt64
 }
 public enum CustodyError: Error {
-    case conflictingPage, missingPage, checkpointBeyondLocalCopy, unknownStream
+    case conflictingPage, missingPage, checkpointBeyondLocalCopy, unknownStream, invalidPage
 }
 public struct PageSaveResult: Sendable {
     public let inserted:Bool
@@ -51,6 +51,18 @@ public struct PageSaveResult: Sendable {
 }
 
 public actor PageStore {
+    public nonisolated let autoDiscardRequested:Bool
+    public nonisolated let initialUnreadableGap:UnreadableGap
+    private var unreadableGapRevision:UInt64
+    public nonisolated let transferProbeRequested:Bool
+    public nonisolated let initialGapRecovery:GapRecovery
+    private var gapRecoveryRevision:UInt64
+    private var probeBytes=0
+    private var probePackets=0
+    private var probeRevision:UInt64=0
+    private var cursorObservedAt=Date.distantPast
+    public nonisolated let initialTransferActivity:TransferActivity
+    private var transferActivityRevision:UInt64
     private let root: URL
     private var active: [String:String]
     private var diagnosticHistory:[DiagnosticEvent]?
@@ -58,11 +70,121 @@ public actor PageStore {
     // publishing a new value must follow the successful synchronized write.
     private var streams:[String:CollectorStream]=[:]
     private var observedHigh: [String:UInt64] = [:]
+    private var rawCoverage:[String:PageCoverage]=[:]
+    private var packagedCoverage:[String:PageCoverage]=[:]
     public init(root: URL) throws {
+        let automaticFile=root.appendingPathComponent("auto-discard-policy-request.json")
+        var automatic=false
+        if let bytes=try? Data(contentsOf:automaticFile),bytes.count<2048,
+           let value=(try? JSONSerialization.jsonObject(with:bytes)) as? [String:Any],
+           value["kind"] as? String == "unreadable-gaps",value["limit"] as? Int == 499,
+           let expires=value["expiresAtMs"] as? Double,expires>Date().timeIntervalSince1970*1000,
+           expires<Date().addingTimeInterval(1800).timeIntervalSince1970*1000 {
+            do{try FileManager.default.removeItem(at:automaticFile);automatic=true}catch{}
+        }
+        self.autoDiscardRequested=automatic
+        let unreadable=(try? Data(contentsOf:root.appendingPathComponent("unreadable-gap.json")))
+            .flatMap{try? JSONDecoder().decode(UnreadableGap.self,from:$0)} ?? UnreadableGap()
+        self.initialUnreadableGap=unreadable;self.unreadableGapRevision=unreadable.revision
+        let request=root.appendingPathComponent("transfer-probe-request.json")
+        var requested=false
+        if let bytes=try? Data(contentsOf:request),bytes.count<2048,
+           let object=(try? JSONSerialization.jsonObject(with:bytes)) as? [String:Any],
+           object["kind"] as? String == "batch-live",
+           let expires=object["expiresAtMs"] as? Double,
+           expires>Date().timeIntervalSince1970*1000,expires<Date().addingTimeInterval(300).timeIntervalSince1970*1000 {
+            do {try FileManager.default.removeItem(at:request);requested=true}catch{}
+        }
+        self.transferProbeRequested=requested
+        let gap=(try? Data(contentsOf:root.appendingPathComponent("gap-recovery.json")))
+            .flatMap{try? JSONDecoder().decode(GapRecovery.self,from:$0)} ?? GapRecovery()
+        self.initialGapRecovery=gap;self.gapRecoveryRevision=gap.revision
+        let history=(try? Data(contentsOf:root.appendingPathComponent("transfer-history.json")))
+            .flatMap{try? JSONDecoder().decode(TransferActivity.self,from:$0)}
+        let initial=history.flatMap{$0.valid ? $0:nil} ?? TransferActivity()
+        self.initialTransferActivity=initial;self.transferActivityRevision=initial.revision
         self.root = root
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let file = root.appendingPathComponent("active.json")
         self.active = FileManager.default.fileExists(atPath:file.path) ? try JSONDecoder().decode([String:String].self, from:Data(contentsOf:file)) : [:]
+    }
+    public func manualCleanupStep(pendant:String,stream:String,oldest:UInt64,automaticEnabled:Bool=false,at now:Date=Date()) throws -> ManualCleanup.Step? {
+        let requestFile=root.appendingPathComponent("manual-cleanup-request.json")
+        guard let bytes=try? Data(contentsOf:requestFile),bytes.count<4096,
+              let request=try? JSONDecoder().decode(ManualCleanup.self,from:bytes),request.valid else{return nil}
+        guard request.automatic != true || automaticEnabled else{return nil}
+        let auditFile=root.appendingPathComponent("manual-cleanup-result.json")
+        var cleanup=request
+        if let audit=try? Data(contentsOf:auditFile),let prior=try? JSONDecoder().decode(ManualCleanup.self,from:audit),prior.id==request.id {cleanup=prior}
+        // Completed authorizations cannot act on a later stream or be replayed.
+        if cleanup.outcome != nil {return nil}
+        guard request.pendant==pendant,request.stream==stream,active[pendant]==stream else{return nil}
+        let state=try read(pendant,stream)
+        guard (state.acknowledged.map{$0+1} ?? state.first)==request.first else{throw CustodyError.conflictingPage}
+        let raw=try rawPages(state),covered=packaged(state)
+        let range=request.first...request.last
+        let saved=raw.ranges.contains{$0.overlaps(range)} || covered.ranges.contains{$0.overlaps(range)}
+        let result=cleanup.step(oldest:oldest,at:now,savedAuthorizedPages:saved)
+        // Record the exact command before sending it. Original page files and
+        // all server custody claims remain unchanged.
+        try save(cleanup,to:auditFile)
+        return result
+    }
+    public func saveUnreadableGap(_ evidence:UnreadableGap) throws {
+        guard evidence.revision>=unreadableGapRevision else{return}
+        try save(evidence,to:root.appendingPathComponent("unreadable-gap.json"))
+        unreadableGapRevision=evidence.revision
+    }
+    public func authorizeAutomaticDiscard(_ evidence:UnreadableGap,pendant:String,stream:String,oldest:UInt64,lastComplete:UInt64,at now:Date=Date()) throws -> Bool {
+        guard evidence.eligible,evidence.pendant==pendant,evidence.stream==stream,
+              let range=evidence.bounds,range.lowerBound==oldest,range.upperBound<lastComplete,
+              active[pendant]==stream else{return false}
+        let state=try read(pendant,stream)
+        guard (state.acknowledged.map{$0+1} ?? state.first)==oldest,
+              state.chunks.allSatisfy({$0.uploaded}),try nextUnbundled(state)==nil else{return false}
+        let missing=try missingPages(pendant:pendant,stream:stream,oldest:oldest,lastComplete:lastComplete)
+        guard missing.first==oldest,missing.leadingGap==evidence.count else{return false}
+        let requestFile=root.appendingPathComponent("manual-cleanup-request.json")
+        if let bytes=try? Data(contentsOf:requestFile),let pending=try? JSONDecoder().decode(ManualCleanup.self,from:bytes),pending.valid,
+           pending.expiresAtMs>now.timeIntervalSince1970*1000 {
+            let audit=(try? Data(contentsOf:root.appendingPathComponent("manual-cleanup-result.json")))
+                .flatMap{try? JSONDecoder().decode(ManualCleanup.self,from:$0)}
+            if audit?.id != pending.id || audit?.outcome==nil {return false}
+        }
+        let request=ManualCleanup(id:UUID().uuidString.lowercased(),pendant:pendant,stream:stream,
+            first:range.lowerBound,last:range.upperBound,expiresAtMs:now.addingTimeInterval(900).timeIntervalSince1970*1000,automatic:true)
+        let ledgerFile=root.appendingPathComponent("automatic-discard-log.json")
+        var ledger=FileManager.default.fileExists(atPath:ledgerFile.path)
+            ? try JSONDecoder().decode([AutomaticDiscardRecord].self,from:Data(contentsOf:ledgerFile)):[]
+        guard !ledger.contains(where:{$0.request.pendant==pendant && $0.request.stream==stream && $0.request.first==range.lowerBound && $0.request.last==range.upperBound}) else{return false}
+        ledger.append(AutomaticDiscardRecord(authorizedAt:now,request:request,evidence:evidence))
+        // The evidence and authorization must survive a crash before any delete.
+        try save(ledger,to:ledgerFile);try save(request,to:requestFile)
+        return true
+    }
+    public func saveTransferActivity(_ activity:TransferActivity) throws {
+        guard activity.valid,activity.revision>=transferActivityRevision else{return}
+        try save(activity,to:root.appendingPathComponent("transfer-history.json"))
+        transferActivityRevision=activity.revision
+    }
+    public func saveGapRecovery(_ recovery:GapRecovery) throws {
+        guard recovery.revision>=gapRecoveryRevision else{return}
+        try save(recovery,to:root.appendingPathComponent("gap-recovery.json"))
+        gapRecoveryRevision=recovery.revision
+    }
+    public func saveTransferProbe(_ probe:TransferModeProbe,revision:UInt64) throws {
+        guard revision>=probeRevision else{return}
+        try save(probe,to:root.appendingPathComponent("transfer-mode-probe.json"));probeRevision=revision
+    }
+    public func saveTransferCursors(_ snapshot:TransferCursorSnapshot) throws {
+        guard snapshot.observedAt>=cursorObservedAt else{return}
+        try save(snapshot,to:root.appendingPathComponent("transfer-cursors.json"));cursorObservedAt=snapshot.observedAt
+    }
+    public func saveLiveProbePacket(_ payload:Data,run:String) throws {
+        guard UUID(uuidString:run) != nil,probePackets<4096,probeBytes+payload.count<=16*1024*1024 else {throw CustodyError.invalidPage}
+        let file=root.appendingPathComponent("transfer-probe/"+run+"/"+String(probePackets)+".bin")
+        try FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
+        try durable(payload,to:file);probePackets += 1;probeBytes += payload.count
     }
     private func directory(_ pendant: String, _ stream: String) -> URL {
         root.appendingPathComponent(pendant, isDirectory:true).appendingPathComponent(stream, isDirectory:true)
@@ -106,6 +228,7 @@ public actor PageStore {
     private func write(_ stream:CollectorStream) throws {
         try save(stream,to:directory(stream.pendant,stream.id).appendingPathComponent("stream.json"))
         streams[stream.id]=stream
+        packagedCoverage[stream.id]=nil
     }
     public func prepare(pendant:String,first:UInt64,allowGapRecovery:Bool=true) throws -> CollectorStream {
         guard first<UInt32.max else {throw CustodyError.conflictingPage}
@@ -122,7 +245,7 @@ public actor PageStore {
         return stream
     }
     private func gapStart(_ state:CollectorStream,deviceOldest:UInt64) -> UInt64? {
-        let next=state.chunks.map(\.last).max().map{$0+1} ?? state.first
+        let next=packaged(state).missing(in:state.first...UInt64(UInt32.max-1)).first?.lowerBound ?? UInt64(UInt32.max)
         guard deviceOldest>next,state.chunks.allSatisfy({$0.uploaded}),
               !FileManager.default.fileExists(atPath:directory(state.pendant,state.id).appendingPathComponent(String(next)+".bin").path) else {return nil}
         return next
@@ -221,7 +344,7 @@ public actor PageStore {
                 safe["storage"]=storage.filter{["oldest","newest","free","total","recordingState","battery"].contains($0.key)}
             }
             if let diagnostic=object["diagnostics"] as? [String:Any] {
-                safe["diagnostics"]=diagnostic.filter{["manuallyPaused","transferActive","pendingUploads","pendingAudioSeconds","activeUploads","scheduledUploads","nextUploadRetryAt","collectionRetryAt","uploadProblem","issue","saveFailure","savingPages","peakSavingPages","lastPageSaveMilliseconds","lastPageStoreMilliseconds","lastPageQueueMilliseconds","duplicatePages","uploadHandoffs"].contains($0.key)}
+                safe["diagnostics"]=diagnostic.filter{["manuallyPaused","transferActive","pendingUploads","pendingAudioSeconds","activeUploads","scheduledUploads","nextUploadRetryAt","collectionRetryAt","uploadProblem","issue","saveFailure","savingPages","peakSavingPages","lastPageSaveMilliseconds","lastPageStoreMilliseconds","lastPageQueueMilliseconds","duplicatePages","uploadHandoffs","missingPages","firstMissingPage","firstMissingRangePages","automaticDiscardLimit","unreadableCompletePasses","unreadableReconnectSeen"].contains($0.key)}
             }
             return safe
         }
@@ -329,7 +452,43 @@ public actor PageStore {
         }
         return states
     }
+    private func rawPages(_ state:CollectorStream) throws -> PageCoverage {
+        if let cached=rawCoverage[state.id] {return cached}
+        let names=try FileManager.default.contentsOfDirectory(atPath:directory(state.pendant,state.id).path)
+        let coverage=PageCoverage(indices:names.filter{$0.hasSuffix(".bin")}.compactMap{UInt64(String($0.dropLast(4)))})
+        rawCoverage[state.id]=coverage;return coverage
+    }
+    private func packaged(_ state:CollectorStream)->PageCoverage {
+        if let cached=packagedCoverage[state.id] {return cached}
+        var coverage=PageCoverage()
+        for chunk in state.chunks {coverage.insert(chunk.first...chunk.last)}
+        if let ack=state.acknowledged,ack>=state.first {coverage.insert(state.first...ack)}
+        packagedCoverage[state.id]=coverage;return coverage
+    }
+    private func nextUnbundled(_ state:CollectorStream,minimumPages:Int=1) throws -> ClosedRange<UInt64>? {
+        let stored=try rawPages(state),covered=packaged(state)
+        if state.first==0,state.acknowledged==nil,state.chunks.isEmpty,!stored.ranges.contains(where:{$0.contains(0)}) {return nil}
+        let prefix=covered.missing(in:state.first...UInt64(UInt32.max-1)).first?.lowerBound
+        let activeStream=active[state.pendant]==state.id
+        for range in stored.ranges where range.upperBound>=state.first {
+            if let first=covered.missing(in:max(state.first,range.lowerBound)...range.upperBound).first(where:{
+                (activeStream || $0.lowerBound==prefix) && $0.upperBound-$0.lowerBound+1>=UInt64(max(1,minimumPages))
+            }) {return first}
+        }
+        return nil
+    }
+    public func missingPages(pendant:String,stream:String,oldest:UInt64,lastComplete:UInt64) throws -> MissingPages {
+        guard lastComplete>=oldest,lastComplete<UInt32.max else{return MissingPages(count:0,saved:0,first:nil,leadingGap:0)}
+        let state=try read(pendant,stream)
+        var stored=try rawPages(state)
+        if let ack=state.acknowledged,ack>=oldest {stored.insert(oldest...ack)}
+        let ranges=stored.missing(in:oldest...lastComplete)
+        let missing=ranges.reduce(UInt64(0)){$0+$1.upperBound-$1.lowerBound+1}
+        return MissingPages(count:missing,saved:lastComplete-oldest+1-missing,first:ranges.first?.lowerBound,
+            leadingGap:ranges.first.map{$0.upperBound-$0.lowerBound+1} ?? 0)
+    }
     public func append(_ payload:Data,index:UInt64,pendant:String,stream:String) throws -> Bool {
+        if case .rejected = Wire.storageReceipt(payload) {throw CustodyError.invalidPage}
         let state=try read(pendant,stream)
         if let ack=state.acknowledged,index<=ack {return false}
         guard index>=state.first else {throw CustodyError.conflictingPage}
@@ -345,6 +504,7 @@ public actor PageStore {
             return false
         }
         try durable(payload,to:file)
+        if rawCoverage[stream] != nil {rawCoverage[stream]!.insert(index...index)}
         observedHigh[stream] = max(observedHigh[stream] ?? index,index)
         return true
     }
@@ -354,22 +514,19 @@ public actor PageStore {
     public func appendForCollection(_ payload:Data,index:UInt64,pendant:String,stream:String,minimumPages:Int=96) throws -> PageSaveResult {
         let started=Date()
         let inserted=try append(payload,index:index,pendant:pendant,stream:stream)
-        let state=try read(pendant,stream)
-        let next=state.chunks.map(\.last).max().map{$0+1} ?? state.first
         let threshold=max(1,min(96,minimumPages))
-        var bundled=false
-        let highest=max(index,observedHigh[stream] ?? index)
-        if highest>=next, highest-next>=UInt64(threshold-1) {
-            bundled=try bundle(pendant:pendant,stream:stream,minimumPages:threshold) != nil
-        }
+        let state=try read(pendant,stream)
+        let ready=try nextUnbundled(state,minimumPages:threshold) != nil
+        let bundled=ready ? try bundle(pendant:pendant,stream:stream,minimumPages:threshold) != nil:false
         return PageSaveResult(inserted:inserted,bundled:bundled,serviceMilliseconds:Date().timeIntervalSince(started)*1000)
     }
     public func bundle(pendant:String,stream:String,minimumPages:Int=1) throws -> PendingUpload? {
         var state=try read(pendant,stream)
-        let start=state.chunks.map(\.last).max().map{$0+1} ?? state.first
+        guard let available=try nextUnbundled(state,minimumPages:minimumPages) else{return nil}
+        let start=available.lowerBound
         let folder=directory(pendant,stream)
         var pages=[String]();var last=start;var seconds:Double?=0
-        for index in start..<(start+96) {
+        for index in start...min(available.upperBound,start+95) {
             let file=folder.appendingPathComponent(String(index)+".bin")
             guard FileManager.default.fileExists(atPath:file.path) else {break}
             let bytes=try Data(contentsOf:file)
@@ -383,7 +540,9 @@ public actor PageStore {
         let id=UUID().uuidString.lowercased(),file=folder.appendingPathComponent(id+".upload.json")
         try save(UploadBundle(pendantId:pendant,streamId:stream,firstPage:state.first,pages:pages,precedingGap:state.precedingGap),to:file)
         let upload=PendingUpload(id:id,file:file,pendant:pendant,stream:stream,first:start,last:last,durationSeconds:seconds,uploaded:false)
+        var coverage=packaged(state)
         state.chunks.append(upload);try write(state)
+        coverage.insert(start...last);packagedCoverage[state.id]=coverage
         return upload
     }
     public func resolveInitialOrigin(pendant:String,stream:String,readThrough:UInt64) throws -> CollectorStream {

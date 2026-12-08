@@ -5,14 +5,14 @@ public struct CollectionProgress: Equatable, Sendable {
     public let retainedPages: UInt64?
     public let pagesToDownload: UInt64?
     public let lastCompletePage: UInt64?
-    public init(oldest: UInt64, newest: UInt64?, free: UInt64?, total: UInt64?, savedThrough: UInt64?) {
+    public init(oldest: UInt64, newest: UInt64?, free: UInt64?, total: UInt64?, savedThrough: UInt64?, missingPages: UInt64? = nil) {
         if let free, let total, free <= total { retainedPages = total - free }
         else { retainedPages = newest.flatMap { $0 >= oldest ? $0 - oldest : nil } }
         // Firmware's newest counter points at the current, still-open page.
         lastCompletePage = newest.flatMap { $0 > oldest ? $0 - 1 : nil }
         if let lastCompletePage {
             let next = max(oldest, savedThrough.map { $0 + 1 } ?? oldest)
-            pagesToDownload = next <= lastCompletePage ? lastCompletePage - next + 1 : 0
+            pagesToDownload = missingPages ?? (next <= lastCompletePage ? lastCompletePage - next + 1 : 0)
         } else { pagesToDownload = newest == nil ? nil : 0 }
     }
 }
