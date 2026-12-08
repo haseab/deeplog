@@ -68,6 +68,8 @@ import CollectorCore
     var recordingState:UInt64?
     var deviceWifiConnected:Bool?
     var lastAudioReceived:Date?
+    private(set) var captureHealth=CaptureHealth()
+    let captureAlerts=CaptureAlerts()
     private(set) var lastPageReceived:Date?
     var localAudioWaiting=false
     var pendingAudioKnown=false
@@ -148,6 +150,8 @@ import CollectorCore
         let folder=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("PendantCollector",isDirectory:true)
         do {store=try PageStore(root:folder)}catch{fatalError("Could not open the durable collection queue. Existing files were preserved.")}
         super.init()
+        if let data=UserDefaults.standard.data(forKey:"collector.captureHealth"),let state=try? JSONDecoder().decode(CaptureHealth.self,from:data) {captureHealth=state}
+        Task{await captureAlerts.refresh();await captureAlerts.update(captureHealth)}
         unreadableGap=store.initialUnreadableGap
         if store.autoDiscardRequested {autoDiscardUnreadable=true}
         if store.transferProbeRequested {modeProbe=TransferModeProbe()}
@@ -333,6 +337,8 @@ import CollectorCore
             pendingUploads:pendingUploads,pendingAudioSeconds:pendingAudioSeconds,activeUploads:uploads.activeTransfers,
             scheduledUploads:uploads.scheduledTransfers,nextUploadRetryAt:uploads.nextRetryAt.map{formatter.string(from:$0)},
             collectionRetryAt:collectionRetryAt.map{formatter.string(from:$0)},uploadProblem:uploads.lastProblem,issue:issue,saveFailure:saveFailure,
+            captureFaultCode:captureHealth.faultCode,captureFaultAt:captureHealth.faultAt.map{formatter.string(from:$0)},
+            latestCapturedAudioAt:captureHealth.audioAt.map{formatter.string(from:$0)},
             savingPages:saving,peakSavingPages:saveQueuePeak,lastPageSaveMilliseconds:lastPageSaveMilliseconds,
             lastPageStoreMilliseconds:lastPageStoreMilliseconds,lastPageQueueMilliseconds:lastPageQueueMilliseconds,
             duplicatePages:duplicatePages,uploadHandoffs:uploadHandoffs,missingPages:missingPageCount,
@@ -636,6 +642,15 @@ import CollectorCore
                     persistTransferCursors()
                     modeProbe?.page(index:index,recordedMs:Wire.pageRecordedMs(payload),audio:(pageSeconds ?? 0)>0,at:Date())
                     persistModeProbe()
+                }
+                if generation==transportGeneration,self.stream?.id==stream.id {
+                    let prior=captureHealth
+                    captureHealth.observe(Wire.captureEvidence(payload),pendant:stream.pendant,now:Date())
+                    if captureHealth != prior,let data=try? JSONEncoder().encode(captureHealth) {
+                        UserDefaults.standard.set(data,forKey:"collector.captureHealth")
+                        let snapshot=captureHealth
+                        Task{await captureAlerts.update(snapshot)}
+                    }
                 }
                 transferReceipts.record(inserted:result.inserted)
                 publishTransferActivity()
@@ -988,7 +1003,7 @@ import CollectorCore
         backfillCursor=cursor;backfillActive=true;liveBoundary=goal
         gapReplay.begin(goal:goal,from:cursor.first,at:Date());persistGapRecovery(force:true)
         status="Receiving new and saved recordings."
-        send(modeProbe?.running==true ? .download:.downloadAndLive)
+        send(modeProbe?.running==true ? .download:.downloadAndLive,restartTransfer:true)
         persistTransferCursors(force:true)
     }
     private func stopGapReplayIfNeeded() {
@@ -1072,10 +1087,10 @@ import CollectorCore
             }else{self.discover()}
         }
     }
-    private func send(_ requested:Wire.Command) {
+    private func send(_ requested:Wire.Command,restartTransfer:Bool=false) {
         let command=requested.forCollection(probeActive:modeProbe?.running==true)
         guard peripheral?.state == .connected,tx != nil,health.stage == .ready else{return}
-        writes.enqueue(command);pumpWrites()
+        writes.enqueue(command,restartTransfer:restartTransfer);pumpWrites()
     }
     private func pumpWrites() {
         guard let device=peripheral,device.state == .connected,let tx,

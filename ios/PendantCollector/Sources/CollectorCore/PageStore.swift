@@ -344,7 +344,7 @@ public actor PageStore {
                 safe["storage"]=storage.filter{["oldest","newest","free","total","recordingState","battery"].contains($0.key)}
             }
             if let diagnostic=object["diagnostics"] as? [String:Any] {
-                safe["diagnostics"]=diagnostic.filter{["manuallyPaused","transferActive","pendingUploads","pendingAudioSeconds","activeUploads","scheduledUploads","nextUploadRetryAt","collectionRetryAt","uploadProblem","issue","saveFailure","savingPages","peakSavingPages","lastPageSaveMilliseconds","lastPageStoreMilliseconds","lastPageQueueMilliseconds","duplicatePages","uploadHandoffs","missingPages","firstMissingPage","firstMissingRangePages","automaticDiscardLimit","unreadableCompletePasses","unreadableReconnectSeen"].contains($0.key)}
+                safe["diagnostics"]=diagnostic.filter{["captureFaultCode","captureFaultAt","latestCapturedAudioAt","manuallyPaused","transferActive","pendingUploads","pendingAudioSeconds","activeUploads","scheduledUploads","nextUploadRetryAt","collectionRetryAt","uploadProblem","issue","saveFailure","savingPages","peakSavingPages","lastPageSaveMilliseconds","lastPageStoreMilliseconds","lastPageQueueMilliseconds","duplicatePages","uploadHandoffs","missingPages","firstMissingPage","firstMissingRangePages","automaticDiscardLimit","unreadableCompletePasses","unreadableReconnectSeen"].contains($0.key)}
             }
             return safe
         }

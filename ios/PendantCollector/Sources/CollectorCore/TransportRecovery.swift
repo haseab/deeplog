@@ -5,9 +5,15 @@ public struct BluetoothCommandQueue: Sendable {
     public private(set) var active: Wire.Command?
     private var pending: [Wire.Command] = []
     private var deadline: Date?
+    private var lastWrittenTransfer:Wire.Command?
     public init() {}
-    public mutating func enqueue(_ command: Wire.Command) {
-        guard active != command, !pending.contains(command) else { return }
+    public mutating func enqueue(_ command: Wire.Command,restartTransfer:Bool=false) {
+        if command.isTransferMode {
+            let preceding=pending.last(where:{$0.isTransferMode}) ?? active.flatMap{$0.isTransferMode ? $0:nil} ?? lastWrittenTransfer
+            if preceding == command {
+                guard restartTransfer,active != command,!pending.contains(command) else{return}
+            }
+        }else if active == command || pending.contains(command) {return}
         pending.append(command)
     }
     public mutating func next(at now: Date) -> Wire.Command? {
@@ -18,6 +24,7 @@ public struct BluetoothCommandQueue: Sendable {
     }
     public mutating func completed() -> Wire.Command? {
         let command = active
+        if let command,command.isTransferMode {lastWrittenTransfer=command}
         active = nil; deadline = nil
         return command
     }
@@ -197,3 +204,9 @@ public struct StorageObservationGate: Sendable {
     public mutating func reset(){self=Self()}
 }
 
+
+extension Wire.Command {
+    var isTransferMode:Bool {
+        switch self {case .download,.downloadAndLive,.liveOnly,.recordOnly:return true;default:return false}
+    }
+}
