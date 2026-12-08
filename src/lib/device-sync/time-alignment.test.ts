@@ -6,6 +6,7 @@ import { baseline, localProtections, observeEntries, selectBaselineAccount } fro
 import { entryVersion } from "./model";
 import { setProtectionAccount } from "./transport";
 import { NATIVE_TRACKING_TOKEN } from "../tracking-backend";
+import { transformAnalyticsData } from "@/app/api/time-entries/session-utils";
 const account = "17:31", namespace = "deeplog:" + account;
 const entries = [41,42,43].map((id, index) => entryVersion({ id, description: "Example activity", start: `2026-01-01T${10 + index}:00:00Z`, stop: `2026-01-01T${11 + index}:00:00Z`, duration: 3600 }));
 beforeEach(() => {
@@ -22,6 +23,46 @@ function server(reject = false) {
     return Response.json({ timeEntries: body.rows.map((row: {id:number;start:string;stop:string|null}) => ({ ...entries.find(entry => entry.id === row.id), start: row.start, stop: row.stop })) });
   });
 }
+it("aligns a two-minute entry to four minutes after loading fractional timestamps from Analytics", async () => {
+  const saved = [
+    entryVersion({id:41, description:"Example earlier activity", start:"2026-01-01T10:00:00.125Z", stop:"2026-01-01T10:02:00.375Z", duration:120}),
+    entryVersion({id:42, description:"Example edited activity", start:"2026-01-01T10:02:00.375Z", stop:"2026-01-01T10:04:00.375Z", duration:120}),
+    entryVersion({id:43, description:"Example running activity", start:"2026-01-01T10:04:00.375Z", stop:null, duration:-1}),
+  ];
+  const loaded = transformAnalyticsData({data_table: [
+    ["time_entry_id", "description", "start_date", "start_time", "stop_time", "duration", "project_id", "tag_ids"],
+    ...saved.slice(0,2).map(entry => [entry.id, entry.description, "2026-01-01", entry.start.slice(11,-1), entry.stop!.slice(11,-1), Date.parse(entry.stop!) - Date.parse(entry.start), null, []]),
+  ]}, "UTC");
+  observeEntries([...loaded.map(entry => ({...entry,
+    project_id:entry.project_id == null ? null : Number(entry.project_id), tag_ids:entry.tag_ids.map(Number),
+  })), saved[2]]);
+  const boundary = new Date(Date.parse(loaded[1].start) + 240_000).toISOString();
+  const patches = [
+    {id:41, start:loaded[0].start, stop:loaded[1].start},
+    {id:42, start:loaded[1].start, stop:boundary},
+    {id:43, start:boundary, stop:null},
+  ];
+  const fetch = vi.fn(async (url:string, init:RequestInit) => {
+    const body = JSON.parse(String(init.body));
+    if (url === "/api/tracking/protections") return Response.json({account, ledger:"00000000-0000-4000-8000-000000000099", sequence:body.sequence, devices:[], versions:body.rows});
+    expect(url).toBe("/api/time-entries/align");
+    // The storage guard compares canonical timestamps, including milliseconds.
+    for (const row of body.rows) {
+      const current = saved.find(entry => entry.id === row.id)!;
+      if (Date.parse(row._deeplog_expected.start) !== Date.parse(current.start) ||
+          (row._deeplog_expected.stop ? Date.parse(row._deeplog_expected.stop) : null) !== (current.stop ? Date.parse(current.stop) : null))
+        return Response.json({code:"DEEPLOG_STALE_ENTRY"}, {status:409});
+    }
+    return Response.json({timeEntries:body.rows.map((row:{id:number;start:string;stop:string|null}) => ({...saved.find(entry => entry.id === row.id), ...row}))});
+  });
+  vi.stubGlobal("fetch", fetch);
+  await saveTimeAlignment(patches, NATIVE_TRACKING_TOKEN);
+  expect(fetch.mock.calls.filter(([url]) => url === "/api/time-entries/align")).toHaveLength(1);
+  expect(baseline(41)?.start).toBe(saved[0].start);
+  expect(baseline(42)?.stop).toBe("2026-01-01T10:06:00.375Z");
+  expect(baseline(43)?.start).toBe(baseline(42)?.stop);
+  for (const {id} of saved) expect(entrySaveFeedback(id)?.phase).toBe("saved");
+});
 it("sends one atomic alignment with a separate protection and ordered writer sequence for every row", async () => {
   const fetch = server(); vi.stubGlobal("fetch", fetch);
   const patches = entries.map(({id,start,stop}) => ({id,start,stop}));

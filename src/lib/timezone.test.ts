@@ -38,6 +38,25 @@ test("fall-back times expose both occurrences", () => {
   );
 });
 
+test("wall-clock conversion preserves fractional seconds through timezone and DST resolution", () => {
+  for (const [fraction, expected] of [["4", "400"], ["042", "042"], ["430", "430"], ["123456", "123"]]) {
+    assert.equal(wallTimeToUtc("2026-01-10", `10:15:30.${fraction}`, "America/Los_Angeles")?.toISOString(),
+      `2026-01-10T18:15:30.${expected}Z`);
+  }
+  assert.deepEqual(wallTimeToUtcCandidates("2026-11-01", "01:30:00.125", "America/Los_Angeles").map(date => date.toISOString()),
+    ["2026-11-01T08:30:00.125Z", "2026-11-01T09:30:00.125Z"]);
+  assert.equal(wallTimeToUtc("2026-03-08", "02:30:00.125", "America/Los_Angeles"), null);
+});
+
+test("Analytics preserves the saved timestamp precision used by conflict detection", () => {
+  const [entry] = transformAnalyticsData({data_table: [
+    ["time_entry_id", "description", "start_date", "start_time", "stop_time", "duration", "project_id", "tag_ids"],
+    [41, "Example activity", "2026-01-10", "10:00:00.125", "10:02:00.375", 120_250, null, []],
+  ]}, "America/Los_Angeles");
+  assert.equal(entry.start, "2026-01-10T18:00:00.125Z");
+  assert.equal(entry.stop, "2026-01-10T18:02:00.375Z");
+});
+
 test("the same instant renders on the correct calendar date while traveling", () => {
   const instant = "2026-08-02T06:30:00.000Z";
   assert.equal(formatDateInTimeZone(instant, "America/Los_Angeles"), "2026-08-01");

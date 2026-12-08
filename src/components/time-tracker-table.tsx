@@ -7393,7 +7393,7 @@ export function TimeTrackerTable({
         (e.metaKey || e.ctrlKey) &&
         !e.shiftKey &&
         !e.altKey &&
-        triggerToastSubmit()
+        triggerToastSubmit(e)
       ) {
         e.preventDefault();
         e.stopPropagation();
