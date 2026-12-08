@@ -91,7 +91,9 @@ export class EntryMutations {
             if(missing!==undefined)throw new EntryDependencyError(this.failedIdentities.get(missing));
             const rejected = results.find(result => result.status === "rejected");
             if (rejected?.status === "rejected") {
-              if (!options.rebaseAfterRejection || !isDefinitiveRejection(rejected.reason)) throw new EntryDependencyError(rejected.reason);
+              // Explicit recovery checks the saved/request state itself. Still
+              // wait for prior work, but let that check run after any failure.
+              if (options.kind !== "recover" && (!options.rebaseAfterRejection || !isDefinitiveRejection(rejected.reason))) throw new EntryDependencyError(rejected.reason);
               log("mutation.rebased");
             }
             log("mutation.started");

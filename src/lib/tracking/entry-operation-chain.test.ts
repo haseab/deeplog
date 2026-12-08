@@ -4,6 +4,24 @@ import { EntryProjection } from "../entry-projection";
 import { EntryDependencyError, EntryWriteOrder } from "../entry-operation-order";
 
 function deferred() { let resolve!: () => void; const promise=new Promise<void>(done=>{resolve=done;});return {promise,resolve}; }
+it("explicit recovery waits for an uncertain creation, then verifies it despite failure",async()=>{
+ const queue=new EntryMutations(),gate=deferred(),verify=vi.fn(async()=>{});
+ const earlier=queue.reserve([-1,CURRENT_TIMER_RESOURCE],async()=>{await gate.promise;throw new TypeError("Network lost");},undefined,{kind:"start",creates:[-1]});
+ const recovery=queue.reserve([-1,CURRENT_TIMER_RESOURCE],verify,undefined,{kind:"recover",requires:[]});
+ const result=recovery.run();
+ await Promise.resolve();await Promise.resolve();expect(verify).not.toHaveBeenCalled();
+ gate.resolve();await result;await expect(earlier.completion).rejects.toThrow("Network lost");
+ expect(verify).toHaveBeenCalledOnce();
+ await expect(queue.run([-1],async()=>{})).rejects.toBeInstanceOf(EntryDependencyError);
+});
+it("failed recovery preserves the failed identity and can be retried explicitly",async()=>{
+ const queue=new EntryMutations();
+ await expect(queue.run([-1],async()=>{throw Error("create failed");},{creates:[-1]})).rejects.toThrow("create failed");
+ await expect(queue.run([-1],async()=>{throw Error("verification failed");},{kind:"recover",requires:[]})).rejects.toThrow("verification failed");
+ await expect(queue.run([-1],async()=>{})).rejects.toBeInstanceOf(EntryDependencyError);
+ await queue.run([-1],async()=>{queue.identify(-1,42);},{kind:"recover",requires:[]});
+ await expect(queue.run([42],async()=>"saved")).resolves.toBe("saved");
+});
 it("flushes an earlier open-editor intent into the chain before reserving a later operation", async () => {
   const queue=new EntryMutations(), gate=deferred(), events:string[]=[];
   let editorPending=true;

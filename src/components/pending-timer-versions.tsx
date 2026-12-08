@@ -162,7 +162,7 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
         await settle([...peers.filter(peer=>peer.id!==row.id&&!isRemote(peer)),...claimedPeers]);
         clearSaveFeedback(row.entryId);
         setSelected(previous=>previous?.id===row.id?null:previous);updateRow(row.id,{saved:null,current:null});
-      });
+      },undefined,{kind:"recover",requires:[]});
       optimistic=children?onApply?.(row,actionTime):undefined;
       if(optimistic){optimisticSources.current.set(row.id,row);hide([row]);}
       await operation.run();
@@ -193,7 +193,7 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
       for(const peer of peers)assertSnapshot(await compare(peer,peer.id,reads),peer,snapshot);
       await settle(peers);
       if(optimistic)await optimistic.commit(saved,null);else onRestored(row.entryId);
-    });
+    },undefined,{kind:"recover",requires:[]});
     try{
       optimistic=children&&saved?onApply?.({...row,entryId:saved.id,value:saved},new Date().toISOString(),"saved"):undefined;
       if(optimistic)hide(peers);

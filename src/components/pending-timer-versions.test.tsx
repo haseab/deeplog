@@ -26,6 +26,31 @@ async function mount(rows=[draft()],table=true,apply?:React.ComponentProps<typeo
 const desktop=()=>[...node.querySelectorAll<HTMLTableRowElement>('[data-desktop-pending-timer-row]')];
 async function choose(index=0){const button=desktop()[index].querySelector<HTMLButtonElement>('button')!;expect(button.disabled).toBe(false);await act(async()=>button.click());}
 const writes=()=>api.mock.calls.filter(([,init])=>init?.method);
+it.each([0,1,2])("keeps conflict choice %i after a failed timer creation",async(index)=>{
+ const {entryMutations}=await import("@/lib/entry-mutations");
+ const tempId=-700-index;
+ const local={...value,id:tempId,stop:null,duration:-1};
+ const stopped={...saved,description:"Stopped alternative",stop:"2026-01-01T10:30:00Z",duration:1800};
+ const rows=[draft(local,null),draft(stopped)];
+ await expect(entryMutations.run([tempId],async()=>{throw new DOMException("signal timed out","TimeoutError");},{kind:"start",creates:[tempId]})).rejects.toThrow("signal timed out");
+ api.mockImplementation(async(url,init)=>Response.json(init?.method?url.endsWith("/reconcile")?{createdEntry:{...local,id:700+index}}:stopped:url.endsWith("/current")?{entry:{...current,id:41}}:saved));
+ const {sync}=await mount(rows);
+ expect(desktop()).toHaveLength(3);
+ const label=["Local activity","Stopped alternative","Current activity"][index];
+ await choose(desktop().findIndex(row=>row.textContent?.includes(label)));
+ expect(node.textContent).not.toContain("dependent action was not sent");
+ expect(desktop()).toHaveLength(0);
+ expect(writes()).toHaveLength(index===2?0:1);
+ expect(api.mock.calls.filter(([url,init])=>!init?.method&&url.endsWith("/current")).length).toBeGreaterThan(1);
+ expect(sync.resolve).toHaveBeenCalled();
+ if(index===0){
+  expect(writes()[0][0]).toBe("/api/time-entries/reconcile");
+  await expect(entryMutations.run([tempId],async()=>"editable")).resolves.toBe("editable");
+ }else{
+  // Choosing another version does not invent the discarded timer's identity.
+  await expect(entryMutations.run([tempId],async()=>"phantom")).rejects.toThrow("dependent action was not sent");
+ }
+});
 it.each([["toggl","invented-session"], ["deeplog","deeplog-storage"]])("authenticates saved and current timer comparisons for %s",async(backend,token)=>{
  localStorage.setItem("toggl_session_token",token);
  const local={...value,stop:null,duration:-1};
