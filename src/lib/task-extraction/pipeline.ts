@@ -6,6 +6,7 @@ import { approvedTasks, enumeratedCandidates, ENUMERATION_MODEL, normalizeTask, 
 const DAY = 86_400_000;
 const EXTRACTION_VERSION = "full-transcript-v1";
 export interface Providers {
+  prepare?(transcript: Transcript): Promise<{ transcript: Transcript; policy: string }>;
   page(start: string, end: string, cursor: string | null): Promise<{ transcripts: Transcript[]; nextCursor: string | null }>;
   extract(text: string): Promise<string[]>;
   review(input: ReviewInput): Promise<QualityDecision[]>;
@@ -135,8 +136,9 @@ export async function processRecording(ledger: Ledger, record: Recording, provid
   // work and explicit reprocessing, never an automatic replay of history.
   if (record.status === "completed" || record.status === "skipped") return;
   const deadline = options.deadline ?? Infinity;
-  const version = record.versions.find(item => item.hash === record.currentVersion);
-  if (!version) throw new Error(`Missing transcript version for ${record.id}`);
+  const current = record.versions.find(item => item.hash === record.currentVersion);
+  if (!current) throw new Error(`Missing transcript version for ${record.id}`);
+  let version: Recording["versions"][number] = current;
   // A crash after the write-ahead save could have happened before or after creation.
   for (const task of record.tasks) {
     if (task.status === "sending") {
@@ -146,6 +148,30 @@ export async function processRecording(ledger: Ledger, record: Recording, provid
     }
   }
   try {
+    if (providers.prepare) {
+      const prepared = await providers.prepare(version.transcript);
+      const fingerprint = hash({ policy: prepared.policy, text: transcriptText(prepared.transcript) });
+      if (version.activityFingerprint !== fingerprint) {
+        // Preserve previous enumeration/review attempts and delivery history.
+        const previous = version;
+        version = {
+          hash: hash({ previous: previous.hash, activity: fingerprint }), sourceHash: previous.sourceHash,
+          transcript: previous.transcript, analysisTranscript: prepared.transcript,
+          activityFingerprint: fingerprint, discoveredAt: new Date().toISOString(),
+          chunks: splitTranscript(prepared.transcript),
+        };
+        for (const task of record.tasks) {
+          if (task.status === "pending") {
+            task.status = "filtered";
+            task.error = "Awaiting analysis after activity exclusion";
+          }
+        }
+        record.versions.push(version);
+        record.currentVersion = version.hash;
+        event(record, "activity_filtered", String(version.chunks.length));
+        await ledger.saveRecord(record);
+      }
+    }
     for (const chunk of version.chunks) {
       if (chunk.tasks !== undefined) continue;
       if (Date.now() >= deadline) break;
@@ -167,14 +193,14 @@ export async function processRecording(ledger: Ledger, record: Recording, provid
         throw error;
       }
     }
-    if (version.chunks.length && version.chunks.every(chunk => chunk.tasks !== undefined)) {
+    if ((version.chunks.length || version.activityFingerprint) && version.chunks.every(chunk => chunk.tasks !== undefined)) {
       if (!version.qualityReview) {
         if (Date.now() >= deadline) { refreshStatus(record); await ledger.saveRecord(record); return; }
         version.reviewAttempts = (version.reviewAttempts ?? 0) + 1;
         event(record, "quality_review_started", String(version.reviewAttempts));
         await ledger.saveRecord(record);
         try {
-          const input = { text: transcriptText(version.transcript), candidates: enumeratedCandidates(version) };
+          const input = { text: transcriptText(version.analysisTranscript ?? version.transcript), candidates: enumeratedCandidates(version) };
           const decisions = input.candidates.length ? await providers.review(input) : [];
           validateQualityDecisions(decisions, input);
           version.qualityReview = { model: REVIEW_MODEL, completedAt: new Date().toISOString(), decisions };
@@ -248,7 +274,7 @@ function refreshStatus(record: Recording) {
   const version = record.versions.find(item => item.hash === record.currentVersion)!;
   record.status = record.tasks.some(task => task.status === "needs_review" || task.status === "sending") ? "needs_review"
     : record.tasks.some(task => task.version === version.hash && task.status === "pending" && task.error) ? "failed"
-    : !version.chunks.length ? "awaiting_transcript"
+    : !version.chunks.length && !version.activityFingerprint ? "awaiting_transcript"
     : version.qualityReview && version.chunks.every(chunk => chunk.tasks !== undefined) && !record.tasks.some(task => task.version === version.hash && task.status !== "delivered" && task.status !== "filtered") ? "completed" : "pending";
 }
 

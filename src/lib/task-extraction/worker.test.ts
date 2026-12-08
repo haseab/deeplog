@@ -92,3 +92,43 @@ test('shutdown during review aborts the request, releases the lock, and retains 
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test('built worker excludes configured project intervals before AI or delivery', { timeout: 15_000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'extraction-activity-worker-'));
+  const ledger = new Ledger(directory);
+  let child: ReturnType<typeof spawn> | undefined;
+  try {
+    await ingest(ledger, { id: 'excluded', startTime: '2026-01-01T12:00:00Z', endTime: '2026-01-01T12:10:00Z',
+      contents: [{ type: 'blockquote', content: 'Run the development command.' }] });
+    const preload = join(directory, 'mock-activity.mjs');
+    await writeFile(preload, `globalThis.fetch = async (url) => {
+      const target = new URL(String(url));
+      if (target.pathname.includes('/rpc/list_task_extraction_sources')) return Response.json({recordings:[],remainingRecordings:0,waitingRecordings:0});
+      if (target.pathname.endsWith('/time_entries') && target.searchParams.get('project_source_id') === 'in.(11)' && target.searchParams.get('owner_id') === 'eq.test-owner') {
+        return Response.json([{legacy_id:1,start_time:'2026-01-01T11:00:00Z',stop_time:'2026-01-01T13:00:00Z'}]);
+      }
+      throw Error('Excluded recording must not reach AI or delivery');
+    };`);
+    child = spawn(process.execPath, ['--import', preload, resolve('scripts/limitless/dist/task-extraction-worker.mjs')], {
+      env: { NODE_ENV: 'test', PATH: process.env.PATH, TASK_EXTRACTION_DATA_DIR: directory,
+        SUPABASE_URL: 'https://archive.example.com', SUPABASE_SECRET_KEY: 'test', APP_OWNER_ID: 'test-owner',
+        OPENAI_API_KEY: 'test', TODOIST_API_KEY: 'test', TASK_EXTRACTION_EXCLUDED_PROJECT_IDS: '11' }, stdio: 'ignore',
+    });
+    let completed = false;
+    for (let i = 0; i < 200; i++) {
+      if ((await ledger.record('excluded'))?.status === 'completed') { completed = true; break; }
+      assert.equal(child.exitCode, null);
+      await delay(20);
+    }
+    assert.ok(completed, 'excluded recording must complete without provider calls');
+    const record = (await ledger.record('excluded'))!;
+    const version = record.versions.find(v => v.hash === record.currentVersion)!;
+    assert.equal(version.analysisTranscript?.contents?.length, 0);
+    assert.equal(version.chunks.length, 0); assert.equal(record.tasks.length, 0);
+    assert.equal(record.versions[0].transcript.contents?.[0].content, 'Run the development command.');
+    child.kill('SIGTERM'); await once(child, 'exit'); assert.equal(child.exitCode, 0);
+  } finally {
+    if (child && child.exitCode === null) { child.kill('SIGTERM'); await once(child, 'exit'); }
+    await rm(directory, { recursive: true, force: true });
+  }
+});

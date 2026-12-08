@@ -24,7 +24,7 @@ export class PreviewError extends Error {
 
 // No production ledger or Todoist capability is passed into this test runner.
 export async function previewBatch(input: { runId?: string; startDate?: string; endDate?: string },
-  sourceKey: string, reader: Pick<Providers, "page" | "extract" | "review">,
+  sourceKey: string, reader: Pick<Providers, "page" | "extract" | "review" | "prepare">,
   options: { root?: string; maxPages?: number; maxRecordings?: number; budgetMs?: number; discoveryOnly?: boolean } = {}): Promise<PreviewReport> {
   const root = options.root ?? ROOT;
   await mkdir(root, { recursive: true, mode: 0o700 });
@@ -49,6 +49,7 @@ export async function previewBatch(input: { runId?: string; startDate?: string; 
     }
   }
   const safeProviders: Providers = {
+    prepare: reader.prepare,
     page: (...args) => reader.page(...args), extract: text => reader.extract(text), review: input => reader.review(input),
     project: async () => { throw new Error("Todoist is disabled in extraction previews"); },
     create: async () => { throw new Error("Todoist is disabled in extraction previews"); },
@@ -84,7 +85,7 @@ export async function previewBatch(input: { runId?: string; startDate?: string; 
       const chunksDone = version.chunks.filter(chunk => chunk.tasks !== undefined).length;
       return { id: record.id, startTime: version.transcript.startTime, endTime: version.transcript.endTime,
         chunks: version.chunks.length, chunksDone,
-        state: record.status === "failed" ? "failed" : !version.chunks.length ? "awaiting_transcript" : chunksDone === version.chunks.length && version.qualityReview ? "extracted" : "pending",
+        state: record.status === "failed" ? "failed" : !version.chunks.length && !version.activityFingerprint ? "awaiting_transcript" : chunksDone === version.chunks.length && version.qualityReview ? "extracted" : "pending",
         errors: [...version.chunks.flatMap(chunk => chunk.error ? [chunk.error] : []), ...(version.reviewError ? [version.reviewError] : [])],
         tasks: approvedTasks(version) };
     }).sort((a, b) => a.startTime.localeCompare(b.startTime));

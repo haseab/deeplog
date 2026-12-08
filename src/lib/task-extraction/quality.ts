@@ -61,5 +61,5 @@ export function approvedTasks(version: Version) {
 }
 
 export function hasUnfinishedAnalysis(version: Version) {
-  return version.chunks.length > 0 && (!version.qualityReview || version.chunks.some(chunk => chunk.tasks === undefined));
+  return (version.chunks.length > 0 || Boolean(version.activityFingerprint)) && (!version.qualityReview || version.chunks.some(chunk => chunk.tasks === undefined));
 }

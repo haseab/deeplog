@@ -189,7 +189,21 @@ batches while leaving other scheduled integrations at their existing cadence.
 The legacy Limitless reader remains available for legacy host previews. Automatic
 extraction exclusively reads the archive and never falls back to that upstream.
 
-All spoken transcript content is analyzed, without a keyword gate. Production
+Set server-only `TASK_EXTRACTION_EXCLUDED_PROJECT_IDS` to a comma-separated list
+of tracking project IDs to exclude time spent on selected projects. Leave it unset
+to disable activity exclusions. Keep deployment-specific IDs in private runtime
+configuration. The continuous worker, cron and archive previews use saved,
+non-deleted time entries for the same owner, including running entries up to the current time. Speech segments
+that overlap an excluded interval are removed before both AI passes. Adjacent
+segments remain eligible. Untimed segments inherit recording bounds and are
+excluded conservatively on overlap. Fully excluded recordings finish without AI
+or Todoist calls. Lookup failures stop analysis and delivery for that recording.
+Original transcripts and delivered/uncertain task history are retained; unfinished
+drafts are analyzed again when their filtered input changes. Completed recordings
+are not reopened automatically. Legacy upstream previews do not have activity
+exclusions. Each deployment running extraction needs the same private setting.
+
+All eligible spoken transcript content is analyzed, without a keyword gate. Production
 and previews use the same two-pass pipeline:
 
 1. `gpt-6-luna` with `medium` reasoning enumerates potential todos broadly in

@@ -1,3 +1,4 @@
+import { activityFilter } from "@/lib/task-extraction/activity-filter";
 import { NextRequest, NextResponse } from "next/server";
 import { archiveAuth } from "@/lib/archive/auth";
 import { historyPage } from "@/lib/archive/history";
@@ -26,6 +27,7 @@ export async function POST(request: NextRequest) {
   try {
     const reader = {
       ...createTaskAI(process.env.OPENAI_API_KEY),
+      prepare: activityFilter(auth.client, auth.settings.ownerId),
       async page(start: string, end: string, cursor?: string | null) {
         const params = new URLSearchParams({ start, end, limit: "20" });
         if (cursor) params.set("cursor", cursor);
