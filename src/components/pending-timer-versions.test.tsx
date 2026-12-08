@@ -13,7 +13,7 @@ const value={...saved,description:"Local activity"};
 const current={...saved,id:90,stop:null,duration:-1,description:"Current activity"};
 const namespace="toggl:17:31";
 let root:Root,node:HTMLDivElement;
-beforeEach(()=>{Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});node=document.createElement("div");document.body.append(node);root=createRoot(node);api.mockReset();api.mockImplementation(async(url,init)=>Response.json(init?value:url.endsWith("/current")?{entry:current}:saved));});
+beforeEach(()=>{Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});node=document.createElement("div");document.body.append(node);root=createRoot(node);api.mockReset();api.mockImplementation(async(url,init)=>Response.json(init?.method?value:url.endsWith("/current")?{entry:current}:saved));});
 afterEach(async()=>{await act(async()=>root.unmount());node.remove();localStorage.clear();selectBaselineAccount(crypto.randomUUID());setSaveFeedbackScope(crypto.randomUUID());});
 function state(){return {account:"17:31",versions:[] as ProtectedVersion[],remoteVersions:[] as ProtectedVersion[],claim:vi.fn(async(row:ProtectedVersion)=>row),resolveRemote:vi.fn(async()=>{}),remote:[] as ReturnType<typeof sharedMetadata>[],waitingFor:0,error:"",busy:false,device:"",checking:false,checkSync:vi.fn(async()=>{}),resolve:vi.fn(async(row:ProtectedVersion)=>resolveLocal(namespace,row)),discardSaved:vi.fn(async(id:string)=>{const row=localProtections(namespace).find(row=>row.id===id);if(row)resolveLocal(namespace,row);})};}
 function draft(local=value,base:typeof saved|null=saved){return captureProtection(namespace,local.id,local,base);}
@@ -26,6 +26,39 @@ async function mount(rows=[draft()],table=true,apply?:React.ComponentProps<typeo
 const desktop=()=>[...node.querySelectorAll<HTMLTableRowElement>('[data-desktop-pending-timer-row]')];
 async function choose(index=0){const button=desktop()[index].querySelector<HTMLButtonElement>('button')!;expect(button.disabled).toBe(false);await act(async()=>button.click());}
 const writes=()=>api.mock.calls.filter(([,init])=>init?.method);
+it.each([["toggl","invented-session"], ["deeplog","deeplog-storage"]])("authenticates saved and current timer comparisons for %s",async(backend,token)=>{
+ localStorage.setItem("toggl_session_token",token);
+ const local={...value,stop:null,duration:-1};
+ api.mockImplementation(async(url,init)=>{
+  if(new Headers(init?.headers).get("x-toggl-session-token")!==token)return Response.json({error:"Missing session credential"},{status:503});
+  return Response.json(init?.method?{createdEntry:local}:url.endsWith("/current")?{entry:current}:saved);
+ });
+ await mount([draft(local)]);
+ expect(node.textContent).not.toContain("Missing session credential");
+ expect(desktop()[1].textContent).toContain("Current activity");
+ await choose();
+ expect(writes()).toHaveLength(1);
+ for(const url of ["/api/time-entries/41","/api/time-entries/current"]){
+  const reads=api.mock.calls.filter(([input])=>input===url);
+  expect(reads).toHaveLength(2);
+  for(const [,init] of reads){
+   expect(new Headers(init.headers).get("x-deeplog-backend")).toBe(backend);
+   expect(init.cache).toBe("no-store");
+  }
+ }
+});
+it("authenticates uncertain creation checks before inspecting and restoring the saved entry",async()=>{
+ const token="invented-session";localStorage.setItem("toggl_session_token",token);
+ const row={...draft({...value,id:-41},null),dispatched:true,creationUncertain:true,createRequestId:crypto.randomUUID()};putProtection(namespace,row);
+ api.mockImplementation(async(url,init)=>{
+  if(new Headers(init?.headers).get("x-toggl-session-token")!==token)return Response.json({error:"Missing session credential"},{status:503});
+  return Response.json(init?.method?value:url.includes("/requests?")?{entry:saved}:saved);
+ });
+ await mount([row]);expect(node.textContent).not.toContain("Missing session credential");await choose();
+ expect(writes()).toHaveLength(1);
+ expect(writes()[0][0]).toBe("/api/time-entries/41");
+ expect(api.mock.calls.filter(([url])=>url.includes("/requests?"))).toHaveLength(2);
+});
 it("shows the actual saved and pending entries together with one quiet outline",async()=>{
  await mount();expect(desktop()).toHaveLength(2);expect(desktop()[0].textContent).toContain("Local activity");expect(desktop()[1].textContent).toContain("Saved activity");
  expect(node.querySelector("[data-conflict-group-heading]")?.getAttribute("data-conflict-edge")).toBe("first");expect(desktop()[1].dataset.conflictEdge).toBe("last");
@@ -61,7 +94,7 @@ it("preserves completed entry boundaries when choosing a pending entry",async()=
  await mount();await choose();expect(JSON.parse(writes()[0][1].body)).toMatchObject({start:value.start,stop:value.stop,duration:3600});
 });
 it("shows competing running timers together and preserves the explicit selection boundary",async()=>{
- const local={...value,id:-41,stop:null,duration:-1};api.mockImplementation(async(url,init)=>Response.json(init?{createdEntry:{...local,id:43},stoppedEntry:{...current,stop:"2026-01-01T12:00:00Z"}}:url.endsWith("/current")?{entry:current}:saved));
+ const local={...value,id:-41,stop:null,duration:-1};api.mockImplementation(async(url,init)=>Response.json(init?.method?{createdEntry:{...local,id:43},stoppedEntry:{...current,stop:"2026-01-01T12:00:00Z"}}:url.endsWith("/current")?{entry:current}:saved));
  await mount([draft(local,null)]);expect(desktop()[1].textContent).toContain("Current activity");await choose();
  expect(writes()[0][0]).toBe("/api/time-entries/reconcile");expect(JSON.parse(writes()[0][1].body)).toMatchObject({entry_id:null,start:local.start,stop:null,_deeplog_current:{id:90,start:current.start,stop:null}});
 });
@@ -73,31 +106,31 @@ it("refreshes changed choices instead of overwriting an unseen edit",async()=>{
  expect(writes()).toHaveLength(0);expect(node.textContent).toContain("choose again");expect(desktop().some(row=>row.textContent?.includes(newer.description))).toBe(true);
 });
 it.each([409,503])("retains local contents and restores choices after an HTTP %i rejection",async status=>{
- const row=draft();await mount([row]);api.mockImplementation(async(_url,init)=>Response.json(init?{error:"Save rejected"}:saved,init?{status}:undefined));await choose();
+ const row=draft();await mount([row]);api.mockImplementation(async(_url,init)=>Response.json(init?.method?{error:"Save rejected"}:saved,init?.method?{status}:undefined));await choose();
  expect(localProtections(namespace).some(row=>row.state==="active"&&row.value?.description===value.description)).toBe(true);expect(node.textContent).toContain("Save rejected");expect(desktop()[0].querySelector('button')?.disabled).toBe(false);
 });
 it.each([204,502])("retains pending contents after an unreadable HTTP %i save",async status=>{
- await mount();api.mockImplementation(async(_url,init)=>init?new Response(status===204?null:"<html>Error</html>",{status}):Response.json(saved));await choose();
+ await mount();api.mockImplementation(async(_url,init)=>init?.method?new Response(status===204?null:"<html>Error</html>",{status}):Response.json(saved));await choose();
  expect(node.textContent).toContain(`HTTP ${status}`);expect(localProtections(namespace).some(row=>row.state==="active"&&row.value?.description===value.description)).toBe(true);
 });
 it.each([404,503])("does not recreate an entry after an unverified HTTP %i read",async status=>{
  api.mockResolvedValue(Response.json({error:"Read unavailable"},{status}));await mount();expect(desktop()[0].querySelector('button')?.disabled).toBe(true);expect(writes()).toHaveLength(0);expect(node.textContent).toContain("Read unavailable");
 });
 it("recovers a confirmed deleted saved entry only by explicit choice",async()=>{
- api.mockImplementation(async(_url,init)=>init?Response.json({...value,id:43}):Response.json({code:"DEEPLOG_ENTRY_MISSING",error:"Deleted"},{status:404}));await mount();expect(writes()).toHaveLength(0);await choose();expect(writes()[0][0]).toBe("/api/time-entries");expect(JSON.parse(writes()[0][1].body).id).toBeLessThan(0);
+ api.mockImplementation(async(_url,init)=>init?.method?Response.json({...value,id:43}):Response.json({code:"DEEPLOG_ENTRY_MISSING",error:"Deleted"},{status:404}));await mount();expect(writes()).toHaveLength(0);await choose();expect(writes()[0][0]).toBe("/api/time-entries");expect(JSON.parse(writes()[0][1].body).id).toBeLessThan(0);
 });
 it("verifies an uncertain creation before showing the choices and never duplicates it",async()=>{
  const row={...draft({...value,id:-41},null),dispatched:true,creationUncertain:true,createRequestId:crypto.randomUUID()};putProtection(namespace,row);
- api.mockImplementation(async(url,init)=>Response.json(init?{...value,id:41}:url.includes('/requests?')?{entry:saved}:saved));await mount([row]);expect(api.mock.calls[0][0]).toContain('/requests?');await choose();expect(writes()[0][0]).toBe('/api/time-entries/41');expect(writes()[0][1].method).toBe('PATCH');
+ api.mockImplementation(async(url,init)=>Response.json(init?.method?{...value,id:41}:url.includes('/requests?')?{entry:saved}:saved));await mount([row]);expect(api.mock.calls[0][0]).toContain('/requests?');await choose();expect(writes()[0][0]).toBe('/api/time-entries/41');expect(writes()[0][1].method).toBe('PATCH');
 });
 it("shows an optimistic choice immediately and rolls it back after a failed save",async()=>{
  const rollback=vi.fn(),commit=vi.fn(),apply=vi.fn(()=>({rollback,commit}));await mount(undefined,true,apply);let finish!:(r:Response)=>void;
- api.mockImplementation(async(_url,init)=>init?new Promise<Response>(resolve=>{finish=resolve;}):Response.json(saved));await choose();expect(apply).toHaveBeenCalledOnce();expect(desktop()).toHaveLength(0);
+ api.mockImplementation(async(_url,init)=>init?.method?new Promise<Response>(resolve=>{finish=resolve;}):Response.json(saved));await choose();expect(apply).toHaveBeenCalledOnce();expect(desktop()).toHaveLength(0);
  await act(async()=>finish(Response.json({error:"Save rejected"},{status:503})));expect(rollback).toHaveBeenCalledOnce();expect(commit).not.toHaveBeenCalled();expect(desktop()).toHaveLength(2);
 });
 it("does not erase a newer local edit made while a choice is saving",async()=>{
  const original=draft();const {sync,render}=await mount([original]);let finish!:(r:Response)=>void;
- api.mockImplementation(async(_url,init)=>init?new Promise<Response>(resolve=>{finish=resolve;}):Response.json(saved));await choose();const newer=captureProtection(namespace,41,{...value,description:"A later edit"},saved);
+ api.mockImplementation(async(_url,init)=>init?.method?new Promise<Response>(resolve=>{finish=resolve;}):Response.json(saved));await choose();const newer=captureProtection(namespace,41,{...value,description:"A later edit"},saved);
  await act(async()=>finish(Response.json(value)));expect(localProtections(namespace).find(row=>row.id===newer.id)).toMatchObject({state:"active",value:{description:"A later edit"}});
  sync.versions=localProtections(namespace).filter(row=>row.state==="active");await act(async()=>render());expect(desktop().some(row=>row.textContent?.includes("A later edit"))).toBe(true);
 });
@@ -107,7 +140,7 @@ it("queues the choice behind an overlapping mutation and preserves its verified 
  await act(async()=>{release();await earlier;});expect(writes()).toHaveLength(1);expect(JSON.parse(writes()[0][1].body)._deeplog_expected.description).toBe(saved.description);
 });
 it("keeps unrelated completed entries out of the same conflict group",async()=>{
- const first=draft(),second=draft({...value,id:42,description:"Unrelated change"},{...saved,id:42});api.mockImplementation(async(url,init)=>{const id=Number(url.split('/').at(-1));return Response.json(init?{...value,id}:{...saved,id});});
+ const first=draft(),second=draft({...value,id:42,description:"Unrelated change"},{...saved,id:42});api.mockImplementation(async(url,init)=>{const id=Number(url.split('/').at(-1));return Response.json(init?.method?{...value,id}:{...saved,id});});
  await mount([first,second]);expect(desktop()).toHaveLength(4);expect(desktop().map(row=>row.dataset.conflictEdge)).toEqual([undefined,"last",undefined,"last"]);
 });
 it("claims all reviewed remote alternatives before saving and leaves their contents recoverable on failure",async()=>{
@@ -115,7 +148,7 @@ it("claims all reviewed remote alternatives before saving and leaves their conte
  const sync=state();sync.versions=[local];sync.remoteVersions=[remote];sync.device=local.device;
  sync.claim.mockImplementation(async row=>{const claimed={...row,id:crypto.randomUUID(),device:local.device};putProtection(namespace,claimed);return claimed;});
  await act(async()=>root.render(<PendingTimerVersions sync={sync} liveIds={new Map()} onRestored={()=>{}}>{render=><table><tbody>{render(local,{fullscreen:false})}</tbody></table>}</PendingTimerVersions>));
- api.mockImplementation(async(_url,init)=>Response.json(init?{error:"Save rejected"}:saved,init?{status:503}:undefined));await choose();
+ api.mockImplementation(async(_url,init)=>Response.json(init?.method?{error:"Save rejected"}:saved,init?.method?{status:503}:undefined));await choose();
  expect(sync.claim).toHaveBeenCalledWith(remote);expect(sync.resolveRemote).not.toHaveBeenCalled();expect(localProtections(namespace).some(row=>row.state==="active"&&row.value?.description===remote.value.description)).toBe(true);
 });
 it("allows the saved entry to settle remote alternatives without claiming or rewriting them",async()=>{
@@ -181,7 +214,7 @@ it.each([["pending","success"],["pending","failure"],["saved","success"],["saved
  expect(node.querySelectorAll('[data-conflict-group-heading]')).toHaveLength(1);
  let finish!:(response:Response)=>void;let heldUrl="";
  if(choice==="pending"){
-  api.mockImplementation(async(url,init)=>init?new Promise<Response>(resolve=>{finish=resolve;}):Response.json(url.endsWith("/current")?{entry:current}:current));
+  api.mockImplementation(async(url,init)=>init?.method?new Promise<Response>(resolve=>{finish=resolve;}):Response.json(url.endsWith("/current")?{entry:current}:current));
   const selected=desktop().find(row=>row.dataset.pendingEntryId===String(first.entryId))!;
   await act(async()=>selected.querySelector<HTMLButtonElement>('button')!.click());
  }else{
