@@ -32,10 +32,15 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
         published.current.set(key,signature);set(value);
       };
       const local=localProtections(namespace);
-      publish("local",local.filter(row=>row.state==="active"),setVersions);
-      publish("copies",sharedPendingVersions().filter(row=>row.device!==syncDevice()||!local.some(copy=>copy.id===row.id&&copy.state==="active")),setRemoteVersions);
-      publish("remote",sharedProtections().filter(row=>row.device!==syncDevice()),setRemote);
       const ledger=protectionLedger();
+      publish("local",local.filter(row=>row.state==="active"),setVersions);
+      // A stale full-copy response can outlive local settlement and its later
+      // ledger acknowledgement. Neither may resurrect an already resolved copy.
+      publish("copies",sharedPendingVersions().filter(row=>
+        !local.some(copy=>copy.id===row.id&&(copy.state==="active"||copy.version>=row.version))&&
+        !ledger?.versions.some(copy=>copy.id===row.id&&copy.state==="resolved"&&copy.version>=row.version)
+      ),setRemoteVersions);
+      publish("remote",sharedProtections().filter(row=>row.device!==syncDevice()),setRemote);
       publish("waiting",ledger?.versions.some(row=>row.state==="resolved")?ledger.devices.filter(d=>d.id!==syncDevice()&&!d.acknowledged).length:0,setWaitingFor);
     }catch(e){setError(e instanceof Error?e.message:"Could not read pending timers.");}
   },[namespace]);

@@ -38,7 +38,9 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
   const [hiddenRows,setHiddenRows]=React.useState<Set<string>>(()=>new Set());
   const [resolvingGroups,setResolvingGroups]=React.useState<Map<string,{ids:Set<number>;keepId?:number}>>(()=>new Map());
   const hiddenSnapshots=React.useRef(new Map<string,string>());
-  const signature=(row:ProtectedVersion)=>JSON.stringify([row.version,row.value]);
+  // Save acknowledgements and dispatch bookkeeping advance the journal version
+  // without changing the user's choice. Only a different desired value reopens it.
+  const signature=(row:ProtectedVersion)=>JSON.stringify([row.entryId,row.value]);
   const hide=(rows:ProtectedVersion[])=>{
     for(const row of rows)hiddenSnapshots.current.set(row.id,signature(row));
     setHiddenRows(previous=>new Set([...previous,...rows.map(row=>row.id)]));
@@ -53,7 +55,7 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
   const resolvingIds=new Set([...resolvingGroups.values()].flatMap(group=>[...group.ids]));
   const hiddenEntries=new Set([...resolvingGroups.values()].flatMap(group=>[...group.ids].filter(id=>id<0&&id!==group.keepId)));
   const historyVersions=visibleVersions.filter(peer=>!resolvingIds.has(peer.entryId)&&!(hiddenRows.has(peer.id)&&hiddenSnapshots.current.get(peer.id)===signature(peer)));
-  const groups=conflictGroups(visibleVersions,runningBaseline()?.id);
+  const groups=conflictGroups(historyVersions,runningBaseline()?.id);
   const groupFor=(row:ProtectedVersion)=>groups.find(group=>group.some(copy=>copy.id===row.id))??[row];
   const settle=async(rows:ProtectedVersion[])=>{
     for(const row of rows){
@@ -61,7 +63,7 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
       else{
         const latest=localProtections(namespace).find(copy=>copy.id===row.id&&copy.state==="active");
         // A later edit is a new decision and must survive this choice.
-        if(latest&&latest.version===row.version&&JSON.stringify(latest.value)===JSON.stringify(row.value))await sync.resolve(latest);
+        if(latest&&signature(latest)===signature(row))await sync.resolve(latest);
       }
       clearSaveFeedback(row.entryId);
     }
@@ -205,7 +207,7 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
   };
   const renderRow=(row:ProtectedVersion,layout?:{fullscreen:boolean})=>{
     const peers=groupFor(row);
-    if(peers[0].id!==row.id||peers.some(peer=>resolvingIds.has(peer.entryId))||peers.some(peer=>hiddenRows.has(peer.id)&&hiddenSnapshots.current.get(peer.id)===signature(peer)))return null;
+    if(!historyVersions.some(peer=>peer.id===row.id)||peers[0].id!==row.id)return null;
     if(Array.from(optimisticSources.current.values()).some(source=>peers.some(peer=>peer.value&&source.value&&JSON.stringify({...peer.value,id:0})===JSON.stringify({...source.value,id:0})&&(peer.entryId===source.entryId||(peer.createRequestId&&peer.createRequestId===source.createRequestId)))))return null;
     const states=peers.map(peer=>rowStates.get(peer.id));
     const cached=peers.map(peer=>comparisonCache.current.get(`${namespace}:${peer.entryId}`));

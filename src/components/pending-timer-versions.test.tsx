@@ -3,7 +3,7 @@ import React,{act} from "react";
 import {createRoot,type Root} from "react-dom/client";
 import {afterEach,beforeEach,expect,it,vi} from "vitest";
 import {PendingTimerVersions} from "./pending-timer-versions";
-import {captureProtection,localProtections,putProtection,resolveLocal,selectBaselineAccount} from "@/lib/device-sync/local";
+import {acknowledgeEntries,captureProtection,localProtections,putProtection,resolveLocal,selectBaselineAccount} from "@/lib/device-sync/local";
 import {entryVersion,sharedMetadata,type ProtectedVersion} from "@/lib/device-sync/model";
 import {publishSaveFeedback,entrySaveFeedback,setSaveFeedbackScope} from "@/lib/save-feedback";
 vi.mock("@/contexts/encryption-context",()=>({useEncryptionContext:()=>({getSessionKey:()=>null,isUnlocked:false})}));
@@ -26,6 +26,34 @@ async function mount(rows=[draft()],table=true,apply?:React.ComponentProps<typeo
 const desktop=()=>[...node.querySelectorAll<HTMLTableRowElement>('[data-desktop-pending-timer-row]')];
 async function choose(index=0){const button=desktop()[index].querySelector<HTMLButtonElement>('button')!;expect(button.disabled).toBe(false);await act(async()=>button.click());}
 const writes=()=>api.mock.calls.filter(([,init])=>init?.method);
+it("keeps a successful choice hidden through metadata changes and stale shared echoes",async()=>{
+ const row=draft(),other={...row,id:crypto.randomUUID(),value:{...value,description:"Competing alternative"}};
+ putProtection(namespace,other);let echo:ProtectedVersion|undefined;
+ api.mockImplementation(async(url,init)=>{
+  if(init?.method){
+   const id=new Headers(init.headers).get("x-deeplog-protection-id");
+   // The real save acknowledgement advances protection metadata without an edit.
+   selectBaselineAccount(namespace);acknowledgeEntries([value]);
+   echo=localProtections(namespace).find(item=>item.id===id)!;
+   return Response.json(value);
+  }
+  return Response.json(url.endsWith("/current")?{entry:current}:saved);
+ });
+ const {sync}=await mount([row,other],true,()=>({rollback:()=>{},commit:()=>{}}));
+ await choose();
+ expect(desktop()).toHaveLength(0);
+ expect(localProtections(namespace).some(copy=>copy.id===other.id&&copy.state==="active")).toBe(false);
+ // Local settlement has completed, but the shared snapshot is one poll behind.
+ sync.versions=[];sync.remoteVersions=[echo!];
+ await act(async()=>root.render(<PendingTimerVersions sync={sync} liveIds={new Map()} onApply={()=>({rollback:()=>{},commit:()=>{}})} onRestored={()=>{}}>{render=><table><tbody>{sync.remoteVersions.map(row=><React.Fragment key={row.id}>{render(row,{fullscreen:false})}</React.Fragment>)}</tbody></table>}</PendingTimerVersions>));
+ expect(desktop()).toHaveLength(0);
+ // A genuine later edit must still appear, even beside the hidden stale copy.
+ const edited={...echo!,id:crypto.randomUUID(),value:{...value,description:"A genuinely new edit"}};
+ sync.remoteVersions=[echo!,edited];
+ await act(async()=>root.render(<PendingTimerVersions sync={sync} liveIds={new Map()} onRestored={()=>{}}>{render=><table><tbody>{sync.remoteVersions.map(row=><React.Fragment key={row.id}>{render(row,{fullscreen:false})}</React.Fragment>)}</tbody></table>}</PendingTimerVersions>));
+ expect(desktop().some(row=>row.textContent?.includes("A genuinely new edit"))).toBe(true);
+ expect(node.querySelectorAll('[data-conflict-group-heading]')).toHaveLength(1);
+});
 it.each([0,1,2])("keeps conflict choice %i after a failed timer creation",async(index)=>{
  const {entryMutations}=await import("@/lib/entry-mutations");
  const tempId=-700-index;
