@@ -14,9 +14,17 @@ import { entryVersion,validVersion,type EntryVersion,type ProtectedVersion } fro
 import { readTimerResponse } from "@/lib/device-sync/response";
 import { recheckLocalProtection,localProtections,forkRecoveryProtection,resolveLocal,runningBaseline,observeCurrent,baselineReadVersion } from "@/lib/device-sync/local";
 import { entryMutations, CURRENT_TIMER_RESOURCE } from "@/lib/entry-mutations";
-import { browserTrackingBackend } from "@/lib/tracking-backend";
+import { browserTrackingBackend, TRACKING_BACKEND_HEADER } from "@/lib/tracking-backend";
 import type { useDeviceProtections } from "@/hooks/use-device-protections";
 import type { Project,Tag,TimeEntry } from "@/types";
+
+/** Recovery reads need the same provider credentials as ordinary timer reads. */
+function readRecoveryTimer(url:string) {
+  return apiFetch(url,{headers:{
+    "x-toggl-session-token":localStorage.getItem("toggl_session_token")??"",
+    [TRACKING_BACKEND_HEADER]:browserTrackingBackend(),
+  },cache:"no-store"});
+}
 
 type Props={sync:ReturnType<typeof useDeviceProtections>;liveIds:Map<number,string>;onRestored:(entryId:number)=>void;onApply?:(row:ProtectedVersion,at:string,choice?:"local"|"saved")=>{acknowledgeDescription?:(before:EntryVersion|null,confirmed:EntryVersion)=>Promise<void>|void;start?:()=>void;rollback:()=>void;dispose?:()=>void;commit:(saved:EntryVersion|null,stopped:EntryVersion|null)=>void|Promise<void>};projects?:Project[];tags?:Tag[];loadedEntries?:TimeEntry[];timeZone?:string;children?:(renderRow:(row:ProtectedVersion,layout?:{fullscreen:boolean})=>React.ReactNode,versions:ProtectedVersion[],hiddenEntries:ReadonlySet<number>)=>React.ReactNode};
 export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[],loadedEntries=[],children,onApply,timeZone=Intl.DateTimeFormat().resolvedOptions().timeZone}:Props) {
@@ -66,8 +74,8 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
   };
   const compare=async(row:ProtectedVersion,key=row.id,reads?:Map<string,Promise<Response>>)=>{
     const read=(url:string)=>{
-      if(!reads)return apiFetch(url);
-      let request=reads.get(url);if(!request){request=apiFetch(url);reads.set(url,request);}
+      if(!reads)return readRecoveryTimer(url);
+      let request=reads.get(url);if(!request){request=readRecoveryTimer(url);reads.set(url,request);}
       return request.then(response=>response.clone());
     };
     const token=localStorage.getItem("toggl_session_token"),backend=browserTrackingBackend();
@@ -121,7 +129,7 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
         const activeRow=attempted;
         let verified:EntryVersion|null=activeRow.base&&activeRow.base.id>0?activeRow.base:null;
         if(activeRow.entryId<0&&activeRow.dispatched&&activeRow.createRequestId){
-          const response=await apiFetch(`/api/time-entries/requests?requestId=${activeRow.createRequestId}`);
+          const response=await readRecoveryTimer(`/api/time-entries/requests?requestId=${activeRow.createRequestId}`);
           const result=await readTimerResponse(response,"Earlier timer save") as {entry?:EntryVersion|null;error?:string};
           if(!response.ok||!("entry" in result))throw Error(result.error??"Could not check the earlier save. Your local copy is retained. Try Use local again.");
           verified=result.entry?entryVersion(result.entry):verified;
@@ -209,7 +217,7 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
         for(const peer of peers){
           let inspected=peer;
           if(peer.entryId<0&&peer.dispatched&&peer.createRequestId){
-            const response=await apiFetch(`/api/time-entries/requests?requestId=${peer.createRequestId}`);
+            const response=await readRecoveryTimer(`/api/time-entries/requests?requestId=${peer.createRequestId}`);
             const result=await readTimerResponse(response,"Earlier timer save") as {entry?:EntryVersion|null;error?:string};
             if(!response.ok||!("entry" in result))throw Error(result.error??"Could not check the earlier save.");
             if(result.entry){if(!validVersion(result.entry)||result.entry.id<=0)throw Error("The earlier saved timer could not be verified.");inspected={...peer,entryId:result.entry.id};}
