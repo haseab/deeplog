@@ -159,7 +159,14 @@ export const markToastSaving = (toastId: ToastId, message: string) => {
 };
 
 // Submit the operation behind the active undo toast immediately.
-export const triggerToastSubmit = () => {
+export const triggerToastSubmit = (event?: KeyboardEvent) => {
+  // The table listens in capture, before React's editor handlers. Let the
+  // focused editor save its current draft before considering a pending toast.
+  if (event) {
+    if (event.defaultPrevented || event.isComposing || event.repeat) return false;
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [data-row-editor-content="true"]')) return false;
+  }
   const toastId = findLatestToastId((actions) => actions.submit !== null);
   if (toastId === null) return false;
   const actions = activeToastActions.get(toastId);

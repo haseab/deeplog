@@ -119,9 +119,9 @@ export function addCalendarDays(dateString: string, amount: number): string {
   )}`;
 }
 
-function parseWallTime(dateString: string, timeString: string): ZonedDateTimeParts | null {
+function parseWallTime(dateString: string, timeString: string): (ZonedDateTimeParts & { millisecond: number }) | null {
   const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateString);
-  const timeMatch = /^(\d{1,2}):(\d{2})(?::(\d{2}))?/.exec(timeString);
+  const timeMatch = /^(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?/.exec(timeString);
   if (!dateMatch || !timeMatch) return null;
 
   const parts = {
@@ -131,6 +131,7 @@ function parseWallTime(dateString: string, timeString: string): ZonedDateTimePar
     hour: Number(timeMatch[1]),
     minute: Number(timeMatch[2]),
     second: Number(timeMatch[3] || 0),
+    millisecond: Number((timeMatch[4] ?? "").padEnd(3, "0").slice(0, 3)),
   };
   if (
     parts.month < 1 || parts.month > 12 ||
@@ -183,7 +184,10 @@ export function wallTimeToUtcCandidates(
     wall.day,
     wall.hour,
     wall.minute,
-    wall.second
+    wall.second,
+    // Native Analytics includes milliseconds. Dropping them changes the saved
+    // baseline and makes an untouched entry fail the transport's conflict check.
+    wall.millisecond
   );
   const sampleHours = [-48, -24, -12, 0, 12, 24, 48];
   const offsets = new Set(sampleHours.map((hours) =>
