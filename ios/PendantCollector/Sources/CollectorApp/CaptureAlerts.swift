@@ -5,11 +5,20 @@ import UserNotifications
 import CollectorCore
 #endif
 
+private final class CaptureNotificationDelegate:NSObject,UNUserNotificationCenterDelegate {
+    func userNotificationCenter(_ center:UNUserNotificationCenter,willPresent notification:UNNotification,
+        withCompletionHandler completionHandler:@escaping (UNNotificationPresentationOptions)->Void) {
+        completionHandler([.banner,.list,.sound])
+    }
+}
+
 @MainActor @Observable final class CaptureAlerts {
     private(set) var label="Checking permissions"
+    private let delegate=CaptureNotificationDelegate()
     private var current=CaptureHealth()
     private var sending=false
     private let identifier="pendant.capture.failure"
+    init() {UNUserNotificationCenter.current().delegate=delegate}
     func refresh() async {
         let settings=await UNUserNotificationCenter.current().notificationSettings()
         label=[.authorized,.provisional,.ephemeral].contains(settings.authorizationStatus) ? "Enabled":"Not enabled"
@@ -18,6 +27,14 @@ import CollectorCore
         _=try? await UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound])
         await refresh()
         await update(current)
+    }
+    func test() async {
+        let content=UNMutableNotificationContent()
+        content.title="Pendant alert test"
+        content.body="Capture alerts are allowed on this iPhone. This is a test, not a recording failure."
+        content.sound = .default
+        do {try await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier:"pendant.capture.test",content:content,trigger:nil))}
+        catch {label="Alert test failed"}
     }
     func update(_ health:CaptureHealth) async {
         current=health

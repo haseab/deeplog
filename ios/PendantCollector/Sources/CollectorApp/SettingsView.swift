@@ -59,6 +59,10 @@ struct PendantSettingsView:View {
                             LabeledContent("Audio capture alerts",value:model.captureAlerts.label)
                             Button("Enable audio capture alerts"){Task{await model.captureAlerts.request()}}
                                 .buttonStyle(DeepButtonStyle(.secondary))
+                            if model.captureAlerts.label=="Enabled" {
+                                Button("Test audio capture alert"){Task{await model.captureAlerts.test()}}
+                                    .buttonStyle(DeepButtonStyle(.secondary))
+                            }
                             Text("Notifies you when the Pendant reports a recent microphone or audio-processing failure. Detection requires the phone to receive device logs. Silence alone does not trigger an alert.")
                                 .font(.caption).foregroundStyle(DeepTheme.muted)
                             Button("Sync saved audio now"){model.refresh();model.retryUploads()}
