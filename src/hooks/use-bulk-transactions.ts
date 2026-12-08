@@ -5,6 +5,7 @@ import { toast } from "@/lib/toast";
 import { TogglRateLimitError } from "@/lib/toggl-rate-limit";
 import { BulkTransactions, BulkWriteError, BULK_UNDO_DURATION, type BulkBatch, type BulkPatch, type BulkRow, type BulkWriteResult } from "@/lib/bulk-transactions";
 import type { TimeEntry } from "@/types";
+import { entryMutations } from "@/lib/entry-mutations";
 
 const empty: BulkBatch[] = [];
 const wireKeys = ["description", "project_id", "tag_ids"] as const;
@@ -22,6 +23,7 @@ export function useBulkTransactions({ account, reviewing, current, applied }: {
   const armRef = React.useRef<(batch: BulkBatch) => void>(() => {});
   const [store] = React.useState(() => new BulkTransactions({
     async write(batch, row, reviewOnly) {
+      const send = async () => {
       const patch = wire(row.patch);
       const expected = row.delete ? {
         ...wire({ description: row.before.description, project_id: row.before.project_id, tag_ids: row.before.tag_ids }), start: row.before.start, stop: row.before.stop || null,
@@ -40,6 +42,8 @@ export function useBulkTransactions({ account, reviewing, current, applied }: {
         if (error instanceof TogglRateLimitError) throw new BulkWriteError(error.message, true, false);
         throw new BulkWriteError("Could not confirm this update. Check its status before undoing or retrying.", true, true);
       }
+      };
+      return entryMutations.run([row.id], send, { kind: "bulk" });
     },
     applied: (row, remote) => runtime.current.applied(row, remote),
     settled(batch) {

@@ -61,7 +61,10 @@ export class SyncQueueManager {
    * Get the real ID for a temp ID, if known
    */
   getRealId(tempId: number): number | null {
-    return this.idMap.get(tempId) ?? null;
+    if(!this.idMap.has(tempId))return null;
+    const seen=new Set<number>();let id=tempId;
+    while(this.idMap.has(id)&&!seen.has(id)){seen.add(id);id=this.idMap.get(id)!;}
+    return id;
   }
 
   /**
@@ -79,7 +82,7 @@ export class SyncQueueManager {
         op.tempId = realId;
       });
       // Re-key the queue map to use real ID instead of temp ID
-      this.queue.set(realId, queuedOps);
+      this.queue.set(realId, [...queuedOps,...(this.queue.get(realId)??[])]);
       this.queue.delete(tempId);
     }
 

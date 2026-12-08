@@ -72,7 +72,7 @@ it.each([false,true])("uses both acknowledged split segments for the next same-d
   }));
   const split=apiFetch("/api/time-entries/split",{method:"POST",body:JSON.stringify({entryId:41,offsetMinutes:60})});
   let pending=queuedEarly?captureProtection(namespace,41,desired,original):undefined;
-  // A separate tab's pending work must not be rebased by this tab's acknowledgement.
+  // Another same-device tab follows the same acknowledged operation chain.
   const other={...captureProtection(namespace,99,{...desired,id:99},{...original,id:99}),id:crypto.randomUUID(),entryId:41,writer:crypto.randomUUID(),base:original,value:desired};
   putProtection(namespace,other);
   resolveSplit(Response.json({updatedEntry:updated,createdEntry:created}));
@@ -81,7 +81,7 @@ it.each([false,true])("uses both acknowledged split segments for the next same-d
   if(!pending)pending=captureProtection(namespace,41,desired,baseline(41));
   const kept=localProtections(namespace).find(row=>row.id===pending!.id)!;
   expect(kept.base).toEqual(updated);expect(kept.value).toEqual(desired);expect(kept.state).toBe("active");
-  expect(localProtections(namespace).find(row=>row.id===other.id)?.base).toEqual(original);
+  expect(localProtections(namespace).find(row=>row.id===other.id)?.base).toEqual(updated);
   const save=await apiFetch("/api/time-entries/41",{method:"PATCH",body:JSON.stringify({start:desired.start,stop:desired.stop})});
   expect(save.status).toBe(200);expect(patch?._deeplog_expected).toEqual({start:updated.start,stop:updated.stop});
 });

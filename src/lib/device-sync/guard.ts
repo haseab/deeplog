@@ -3,6 +3,7 @@ import type { SessionApiSetup } from "@/app/api/time-entries/session-utils";
 import { TrackingError } from "@/lib/tracking/runtime";
 import { protectionStore } from "./server";
 import { uuidPattern } from "./model";
+import { diagnosticIdentity, recordOperationDecision } from "../tracking/operation-diagnostics";
 const unknownDevice = "00000000-0000-4000-8000-000000000000";
 /** Legacy clients are also checked. Missing device headers do not bypass protection. */
 export async function protectEntryWrite(request: NextRequest, session: SessionApiSetup, entryId: number | null, runningCreate = false, timerAction = false) {
@@ -12,11 +13,25 @@ export async function protectEntryWrite(request: NextRequest, session: SessionAp
   if (id && !uuidPattern.test(id)) throw new TrackingError("Invalid pending timer identity.",400);
   const versions = await (await protectionStore(session)).call("inspect",device);
   const selected = versions.versions.find(d=>d.id===id);
-  if (id && (!selected || selected.state!=="active" || selected.device!==device)) throw new TrackingError("This timer protection was released. Recheck the saved timer before retrying.",409,"DEEPLOG_PROTECTION_RELEASED");
+  if (id && (!selected || selected.state!=="active" || selected.device!==device)) {
+    recordOperationDecision({ reason: "selected-protection-invalid", targetEntryId: entryId,
+      selectedPresent: !!selected, selectedState: selected?.state ?? null,
+      selectedDevice: diagnosticIdentity(selected?.device), selectedVersion: selected?.version ?? null });
+    throw new TrackingError("This timer protection was released. Recheck the saved timer before retrying.",409,"DEEPLOG_PROTECTION_RELEASED");
+  }
   // New timers all have a null entry reference. They are independent entries,
   // not a shared identity. Ordinary historical activations share timer scope.
   // Native tap actions preserve drafts and record their own boundary atomically.
-  if (!timerAction && versions.versions.some(d=>d.state==="active" && d.id !== id && d.device !== device && ((entryId!==null && d.entryId===entryId) || (runningCreate && d.scope==="timer")))) {
+  const blockers = timerAction ? [] : versions.versions.filter(d=>d.state==="active" && d.id !== id && d.device !== device && ((entryId!==null && d.entryId===entryId) || (runningCreate && d.scope==="timer")));
+  recordOperationDecision({ reason: blockers.length ? "foreign-protection" : "protection-allowed",
+    targetEntryId: entryId, runningCreate, timerAction,
+    ledger: diagnosticIdentity(versions.ledger), blockerCount: blockers.length,
+    blockerIds: blockers.slice(0,10).map(d=>diagnosticIdentity(d.id)),
+    blockerDevices: blockers.slice(0,10).map(d=>diagnosticIdentity(d.device)),
+    blockerEntries: blockers.slice(0,10).map(d=>d.entryId),
+    blockerVersions: blockers.slice(0,10).map(d=>d.version),
+    blockerScopes: blockers.slice(0,10).map(d=>d.scope) });
+  if (blockers.length) {
     throw new TrackingError("This timer has a pending version on another device. Review Pending timers before changing it.",409,"DEEPLOG_PENDING_VERSION");
   }
   return {

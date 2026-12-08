@@ -60,13 +60,14 @@ it("keeps a newer own acknowledgement when an older list response arrives later"
   expect(localProtections(account).find(row => row.id === pending.id)?.value?.start).toBe("2026-01-01T08:00:00Z");
 });
 
-it("does not advance a different writer's pending baseline after this session saves", async () => {
+it("advances a different same-device writer's baseline without changing its desired values", async () => {
   selectBaselineAccount(account); observeEntries([value]);
   const own = captureProtection(account, 41, value, value);
   const other = { ...own, id: crypto.randomUUID(), writer: crypto.randomUUID() };
   putProtection(account, other);
   acknowledgeEntries([{ ...value, start: "2026-01-01T09:00:00Z" }]);
-  expect(localProtections(account).find(row => row.id === other.id)?.base).toEqual(value);
+  expect(localProtections(account).find(row => row.id === other.id)?.base).toEqual({ ...value, start: "2026-01-01T09:00:00Z" });
+  expect(localProtections(account).find(row => row.id === other.id)?.value).toEqual(value);
 });
 
 

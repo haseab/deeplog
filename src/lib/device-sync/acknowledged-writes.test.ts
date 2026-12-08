@@ -1,0 +1,33 @@
+// @vitest-environment jsdom
+import {afterEach,beforeEach,expect,it} from "vitest";
+import {baseline,captureProtection,localProtections,observeEntries,putProtection,selectBaselineAccount,syncDevice} from "./local";
+import {entryVersion} from "./model";
+import {deviceAcknowledgements,observeDeviceAcknowledgements,publishDeviceAcknowledgements,selectDeviceAcknowledgements} from "./acknowledged-writes";
+const namespace="deeplog:17:31",key="deeplog.confirmed-entry-writes.v1:"+namespace;
+const original=entryVersion({id:41,description:"Example activity",start:"2026-01-01T10:00:00Z",stop:null,duration:-1});
+beforeEach(()=>{localStorage.clear();selectBaselineAccount("");selectBaselineAccount(namespace);observeEntries([original]);selectDeviceAcknowledgements(namespace);});
+afterEach(()=>{localStorage.clear();selectBaselineAccount("");});
+it("advances same-device pending baselines after a different tab's acknowledged write, retaining desired edits",()=>{
+  const own=captureProtection(namespace,41,{...original,description:"Pending intent"},original);
+  const other={...own,id:crypto.randomUUID(),device:crypto.randomUUID()};putProtection(namespace,other);
+  const confirmed={...original,stop:"2026-01-01T11:00:00Z",duration:3600};
+  localStorage.setItem(key,JSON.stringify({device:syncDevice(),revision:1,entries:[confirmed]}));
+  observeDeviceAcknowledgements(namespace);
+  expect(baseline(41)).toEqual(confirmed);
+  expect(localProtections(namespace).find(row=>row.id===own.id)?.base).toEqual(confirmed);
+  expect(localProtections(namespace).find(row=>row.id===own.id)?.value?.description).toBe("Pending intent");
+  expect(localProtections(namespace).find(row=>row.id===other.id)?.base).toEqual(original);
+});
+it("does not replay an old same-device acknowledgement over a newer server read",()=>{
+  const confirmed={...original,description:"Acknowledged locally"};
+  publishDeviceAcknowledgements(namespace,[confirmed]);
+  const remote={...original,description:"Later server change"};observeEntries([remote]);
+  expect(observeDeviceAcknowledgements(namespace)).toEqual([]);
+  expect(baseline(41)).toEqual(remote);
+});
+it("bounds the shared cache and refuses another logical device's acknowledgements",()=>{
+  publishDeviceAcknowledgements(namespace,Array.from({length:300},(_,i)=>({...original,id:i+1})));
+  expect(deviceAcknowledgements(namespace)).toHaveLength(256);
+  const value=JSON.parse(localStorage.getItem(key)!);value.device=crypto.randomUUID();localStorage.setItem(key,JSON.stringify(value));
+  expect(deviceAcknowledgements(namespace)).toEqual([]);
+});

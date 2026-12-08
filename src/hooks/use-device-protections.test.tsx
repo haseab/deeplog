@@ -6,6 +6,7 @@ import {useDeviceProtections} from "./use-device-protections";
 import {captureProtection,localProtections,observeEntries,selectBaselineAccount,syncDevice} from "@/lib/device-sync/local";
 import {entryVersion} from "@/lib/device-sync/model";
 import {exchangeProtections} from "@/lib/device-sync/transport";
+import {publishSaveFeedback,entrySaveFeedback,setSaveFeedbackScope} from "@/lib/save-feedback";
 import type {TimeEntry} from "@/types";
 const value:TimeEntry={id:41,description:"Example private text",start:"2026-01-01T10:00:00Z",stop:"",duration:-1,project_id:null,project_name:"No Project",project_color:"#aaaaaa",tags:[],tag_ids:[]};
 const namespace="toggl:17:31";
@@ -21,7 +22,7 @@ beforeEach(()=>{
   vi.stubGlobal("fetch",vi.fn(async(_url,init:RequestInit)=>Response.json({account:"17:31",ledger:"00000000-0000-4000-8000-000000000099",sequence:0,devices:[],versions:init.body?(JSON.parse(String(init.body)).rows??[]):[],claimed:null})));
   container=document.createElement("div");document.body.append(container);root=createRoot(container);
 });
-afterEach(async()=>{await act(async()=>root.unmount());container.remove();localStorage.clear();selectBaselineAccount("");vi.unstubAllGlobals();vi.restoreAllMocks();});
+afterEach(async()=>{await act(async()=>root.unmount());container.remove();localStorage.clear();setSaveFeedbackScope(crypto.randomUUID());selectBaselineAccount("");vi.unstubAllGlobals();vi.restoreAllMocks();});
 it("captures a protected timer, retains it through server refreshes, and resolves after the owning transaction",async()=>{
   await act(async()=>root.render(<Host entries={[value]} statuses={new Map()}/>));
   observeEntries([value]);
@@ -136,4 +137,16 @@ it("does not rerender the tracker for repeated unchanged protection notification
  const before=renders;
  for(let i=0;i<5;i++)await act(async()=>{window.dispatchEvent(new Event("deeplog-protections-changed"));});
  expect(renders).toBe(before);
+});
+
+it.each([true,false])("clears released protection bookkeeping only when the saved contents match (match=%s)",async matches=>{
+ const release=vi.fn();
+ await act(async()=>root.render(<Host entries={[value]} statuses={new Map()} onRelease={release}/>));
+ observeEntries([value]);
+ const edited=matches?value:{...value,description:"Unsent activity"};
+ await act(async()=>publishSaveFeedback({entryId:41,phase:"conflict",code:"DEEPLOG_PROTECTION_RELEASED",message:"Internal warning"}));
+ await act(async()=>root.render(<Host entries={[edited]} statuses={new Map([[41,"error"]])} onRelease={release}/>));
+ expect(output.versions.some(row=>row.state==="active")).toBe(!matches);
+ if(matches){expect(entrySaveFeedback(41)).toBeNull();expect(release).toHaveBeenCalledWith(41);}
+ else{expect(localProtections(namespace)[0].value?.description).toBe(edited.description);expect(release).not.toHaveBeenCalled();}
 });

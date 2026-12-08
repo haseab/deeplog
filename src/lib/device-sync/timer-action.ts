@@ -7,5 +7,9 @@ export async function applyTimerAction(request: NextRequest, workspace: number, 
   if (!key || !uuidPattern.test(key)) throw new TrackingError("A stable timer action ID is required.",400);
   const store = await trackingStore();
   if (!store) throw new TrackingError("DeepLog storage is required for timer actions.",400);
-  return await store.rpc("tracking_timer_action", {p_workspace:workspace,p_action:action,p_at:at,p_body:body,p_key:key}) as {createdEntry:Record<string,unknown>|null;stoppedEntry:Record<string,unknown>|null};
+  const writer=request.headers.get("x-deeplog-writer-id");
+  const sequence=Number(request.headers.get("x-deeplog-operation-sequence"));
+  if(writer&&!uuidPattern.test(writer))throw new TrackingError("Invalid operation writer.",400);
+  const provenance=writer&&Number.isSafeInteger(sequence)&&sequence>0?{_deeplog_writer:writer,_deeplog_sequence:sequence}:{};
+  return await store.rpc("tracking_timer_action", {p_workspace:workspace,p_action:action,p_at:at,p_body:{...body,...provenance},p_key:key}) as {createdEntry:Record<string,unknown>|null;stoppedEntry:Record<string,unknown>|null};
 }

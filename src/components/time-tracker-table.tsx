@@ -1,4 +1,5 @@
 "use client";
+import { openPendant } from "@/lib/frontend-runtime";
 import { TRACKING_PUSH_ENABLED } from "@/lib/cross-device-sync";
 import { useTrackingChanges } from "@/hooks/use-tracking-changes";
 import { mergeTrackingChanges, type TrackingChanges } from "@/lib/tracking-changes";
@@ -12,7 +13,7 @@ import {publishSaveFeedback,clearSaveFeedback,saveResponseError} from "@/lib/sav
 import {EntrySaveFeedbackRow} from "./entry-save-feedback";
 import {previewRecovery,recoveredEntry,settleRecovery,type RecoveryPreview} from "@/lib/device-sync/recovery-preview";
 import {entryVersion,type ProtectedVersion,type EntryVersion} from "@/lib/device-sync/model";
-import {captureProtection,localProtections,resolveLocal} from "@/lib/device-sync/local";
+import {captureProtection,localProtections,resolveLocal,forkRecoveryProtection} from "@/lib/device-sync/local";
 import { browserTrackingBackend } from "@/lib/tracking-backend";
 import { useDeviceProtections } from "@/hooks/use-device-protections";
 import { timerHistoryRows } from "@/lib/device-sync/history";
@@ -43,6 +44,7 @@ import { TogglRateLimitError } from "@/lib/toggl-rate-limit";
 import { projectSelection } from "@/lib/project-selection";
 import { parseContextEntryIds } from "@/lib/entry-context-link";
 import { useOptimisticEntries } from "@/hooks/use-optimistic-entries";
+import { EntryDependencyError, isDefinitiveRejection } from "@/lib/entry-operation-order";
 import { entryMutations, CURRENT_TIMER_RESOURCE } from "@/lib/entry-mutations";
 import { createRowEditorState, updateRowEditorState, remapRowEditorEntry } from "@/lib/row-editor-state";
 import { getCombineEntryPair } from "@/lib/combine-entry-pair";
@@ -2322,7 +2324,7 @@ export function TimeTrackerTable({
   }, [isRollingDateRange, timeZone, specialMode]);
 
   const timelineTransitionContext = React.useRef<Partial<TimelineDiagnosticContext>>({});
-  const [timeEntries, setTimeEntries, timeEntriesRef] = useOptimisticEntries<TimeEntry>((previous, next) => {
+  const [timeEntries, setTimeEntries, timeEntriesRef, captureRollback] = useOptimisticEntries<TimeEntry>((previous, next) => {
     const from = date?.fromValue ?? (date?.from ? format(date.from, "yyyy-MM-dd") : undefined);
     const to = date?.toValue ?? (date?.to ? format(date.to, "yyyy-MM-dd") : undefined);
     const range = from && to ? parseTimeEntryRange(from, to, timeZone) : null;
@@ -2332,6 +2334,7 @@ export function TimeTrackerTable({
       ...timelineTransitionContext.current,
     });
   });
+  const protectRollback = React.useCallback((ids: number[], undo: () => void) => captureRollback(ids, undo, enforceSingleRunningTimeEntry), [captureRollback]);
   const bulk = useBulkTransactions({
     account: bulkAccount, reviewing: bulkHistoryOpen || searchBulkOpen || multiSelectMenuOpen,
     current: () => timeEntriesRef.current,
@@ -2600,7 +2603,7 @@ export function TimeTrackerTable({
     Map<number, { submit: () => boolean; cancel: () => boolean }>
   >(new Map());
   const pendingEntryToastFactoriesRef = React.useRef<
-    Map<number, () => void>
+    Map<number, (force?: boolean) => void>
   >(new Map());
   const pendingEntryMutationsRef = React.useRef<
     Map<
@@ -2915,13 +2918,14 @@ export function TimeTrackerTable({
   }, []);
 
   const entryMutationVersionsRef = React.useRef(new Map<number, number>());
+  const recoveryChoicesInFlight=React.useRef(0);
   const releaseDeviceProtection = React.useCallback((id:number) => {
     beginClientMutation();clearSaveFeedback(id);
     entryMutationVersionsRef.current.set(id,(entryMutationVersionsRef.current.get(id)??0)+1);
     entryRetryFunctions.current.delete(id);
     setEntrySyncStatus(previous=>{const next=new Map(previous);next.delete(id);entrySyncStatusRef.current=next;return next;});
     if(id<0)setTimeEntries(previous=>previous.filter(entry=>entry.id!==id));
-    window.dispatchEvent(new Event("deeplog-protection-resolved"));
+    if(recoveryChoicesInFlight.current===0)window.dispatchEvent(new Event("deeplog-protection-resolved"));
   },[beginClientMutation,setTimeEntries]);
 
   const deviceProtections = useDeviceProtections(descriptionDrafts?.account ?? "", timeEntries, entrySyncStatus, (entry) => {
@@ -2952,7 +2956,8 @@ export function TimeTrackerTable({
     descriptionBasesRef.current.set(row.entryId,value.description);
     clearSaveFeedback(row.entryId);setTimeEntries(next);
     setEntrySyncStatus(previous=>{const result=new Map(previous);for(const id of affected)result.set(id,"pending");entrySyncStatusRef.current=result;return result;});
-    return {acknowledgeDescription:(before:EntryVersion|null,confirmed:EntryVersion)=>before&&recoveryAccount.current===account?descriptionDrafts?.acknowledgeEntryDescription?.(confirmed.id,before.description,confirmed.description):undefined,start:()=>{if(recoveryAccount.current===account)finish("syncing");},rollback:()=>{
+    recoveryChoicesInFlight.current++;let disposed=false;
+    return {dispose:()=>{if(!disposed){disposed=true;recoveryChoicesInFlight.current--; }},acknowledgeDescription:(before:EntryVersion|null,confirmed:EntryVersion)=>before&&recoveryAccount.current===account?descriptionDrafts?.acknowledgeEntryDescription?.(confirmed.id,before.description,confirmed.description):undefined,start:()=>{if(recoveryAccount.current===account)finish("syncing");},rollback:()=>{
       if(recoveryAccount.current===account){
         if(descriptionBasesRef.current.get(row.entryId)===value.description){if(previousDescriptionBase===undefined)descriptionBasesRef.current.delete(row.entryId);else descriptionBasesRef.current.set(row.entryId,previousDescriptionBase);}
         setTimeEntries(entries=>settleRecovery(entries,originals,proposals,null));finish("error");}
@@ -2996,9 +3001,11 @@ export function TimeTrackerTable({
       apiCall: () => Promise<void>,
       onCommit?: () => void,
       onFailure?: () => void,
-      relatedEntryIds: number[] = []
+      relatedEntryIds: number[] = [],
+      kind: "edit" | "start" | "stop" | "delete" = "edit"
     ) => {
       const ids = [...new Set([entryId, ...relatedEntryIds])].filter(id=>id!==CURRENT_TIMER_RESOURCE);
+      const undoOwned = protectRollback(ids, undoAction);
       const owned = new Map(ids.map(id => {
         const version = (entryMutationVersionsRef.current.get(id) ?? 0) + 1;
         entryMutationVersionsRef.current.set(id, version);
@@ -3050,7 +3057,7 @@ export function TimeTrackerTable({
             // Clear retry function since user is undoing
             for (const id of ids) if (entryRetryFunctions.current.get(id) === retry) entryRetryFunctions.current.delete(id);
             setStatus(null, "pending");
-            undoAction();
+            undoOwned();
             for (const id of ids) clearSaveFeedback(id);
           },
         },
@@ -3119,8 +3126,16 @@ export function TimeTrackerTable({
         }
       };
 
-      const operation = entryMutations.reserve([entryId, ...relatedEntryIds], submitOperation);
-      void operation.completion.catch(() => {
+      const operation = entryMutations.reserve([entryId, ...relatedEntryIds], submitOperation, undefined, {
+        kind, ...(kind === "start" ? { creates: [entryId], requires: [] } : {}), rebaseAfterRejection: browserTrackingBackend() === "deeplog" && (kind === "start" || kind === "stop"),
+        onRejected: (error, dependency) => {
+          if (!dependency) return;
+          if (isDefinitiveRejection(error)) { undoOwned(); setStatus(null); for (const id of ids) clearSaveFeedback(id); }
+          else setStatus("error");
+        },
+      });
+      void operation.completion.catch((error) => {
+        if (error instanceof EntryDependencyError) { toast.info("The earlier change did not save. The dependent action was not sent."); return; }
         onFailure?.();
         if (toastId !== undefined) toast.dismiss(toastId);
         setStatus("error");
@@ -3139,7 +3154,7 @@ export function TimeTrackerTable({
       };
       return { submit: submitNow, cancel };
     },
-    [toastDuration]
+    [toastDuration, protectRollback]
   );
 
   const queueEntryMutation = React.useCallback(
@@ -3189,7 +3204,7 @@ export function TimeTrackerTable({
         return next;
       }));
 
-      const armToast = () => {
+      const armToast = (force = false) => {
         const currentTransaction = pendingEntryMutationsRef.current.get(entryId);
         if (!currentTransaction) {
           recordToastDiagnostic({ event: "toast.arm", entryId, reason: "no-transaction" });
@@ -3201,7 +3216,7 @@ export function TimeTrackerTable({
         ).some((entryIds) => entryIds.has(entryId));
         recordToastDiagnostic({ event: "toast.arm", entryId, active: entryHasOpenEditor,
           reason: entryHasOpenEditor ? "active-editor" : "ready" });
-        if (entryHasOpenEditor) return;
+        if (entryHasOpenEditor && !force) return;
 
         pendingEntryToastControllersRef.current.get(entryId)?.cancel();
 
@@ -3215,7 +3230,7 @@ export function TimeTrackerTable({
           }
         };
 
-        const controller = showUpdateToast(
+        const controller = entryMutations.withoutPreparation(() => showUpdateToast(
           currentTransaction.message,
           entryId,
           () => {
@@ -3237,8 +3252,9 @@ export function TimeTrackerTable({
           },
           undefined,
           undefined,
-          [...currentTransaction.relatedEntryIds]
-        );
+          [...currentTransaction.relatedEntryIds],
+          operationKey === "create" ? "start" : operationKey === "stop" ? "stop" : "edit"
+        ));
 
         pendingEntryToastControllersRef.current.set(entryId, controller);
       };
@@ -3248,6 +3264,12 @@ export function TimeTrackerTable({
     },
     [showUpdateToast,timeEntriesRef]
   );
+
+  React.useEffect(() => entryMutations.prepareWith(ids => {
+    for (const id of ids) {
+      if (pendingEntryMutationsRef.current.has(id) && !pendingEntryToastControllersRef.current.has(id)) pendingEntryToastFactoriesRef.current.get(id)?.(true);
+    }
+  }), []);
 
   // Reusable helper to fold edits into an unsubmitted create transaction or
   // queue them until an older create request finishes resolving its real ID.
@@ -4656,6 +4678,8 @@ export function TimeTrackerTable({
         return updatedEntries;
       });
 
+      const rollbackCombine = protectRollback(entries.map(entry => entry.id), () => setTimeEntries(originalEntries));
+
       // Clear selected rows
       setSelectedRows(new Set());
       lastSelectionDirectionRef.current = null;
@@ -4680,7 +4704,7 @@ export function TimeTrackerTable({
             if (undone || state.apiCallStarted || !operation.cancel()) return;
             undone = true;
             clearTimeout(timeoutId);
-            setTimeEntries(originalEntries);
+            rollbackCombine();
             releaseCombine();
             toast.dismiss(toastId);
             toast("Combine undone", { duration: 2000 });
@@ -4697,6 +4721,15 @@ export function TimeTrackerTable({
         const errors: string[] = [];
 
         try {
+          if (browserTrackingBackend() === "deeplog") {
+            const entryIds=entries.map(entry=>syncQueueRef.current.getRealId(entry.id)??entry.id);
+            const response=await apiFetch("/api/time-entries/combine", {method:"POST",headers:{"Content-Type":"application/json","x-toggl-session-token":sessionToken||""},body:JSON.stringify({entryIds,reverse})});
+            if(!response.ok)throw saveResponseError(response);
+            const data=await response.json();
+            for(const id of data.deletedEntryIds??[]) { syncQueueRef.current.registerIdMapping(id,data.updatedEntry.id); entryMutations.redirect(id,data.updatedEntry.id); }
+            toast.success(`Combined ${entries.length} entries successfully`);
+            return;
+          }
           // Step 1: Delete all entries except the earliest, with rate limiting
           for (let i = 0; i < entriesToDelete.length; i++) {
             const entry = entriesToDelete[i];
@@ -4782,7 +4815,7 @@ export function TimeTrackerTable({
           console.error("Failed to combine entries:", error);
           toast.dismiss(toastId);
           if (!(error instanceof TogglRateLimitError)) toast.error("Failed to combine entries. Reverting changes.");
-          setTimeEntries(originalEntries);
+          rollbackCombine();
           throw error;
         } finally {
           releaseCombine();
@@ -4790,7 +4823,7 @@ export function TimeTrackerTable({
       };
 
       for (const entry of entries) descriptionDrafts?.commit(entry.id);
-      const operation = entryMutations.reserve(entries.map(entry => entry.id), submitOperation);
+      const operation = entryMutations.reserve(entries.map(entry => entry.id), submitOperation, undefined, { kind: "combine", onRejected: () => rollbackCombine() });
       void operation.completion.catch((error) => {
         releaseCombine();
         toast.dismiss(toastId);
@@ -4798,7 +4831,7 @@ export function TimeTrackerTable({
       });
       const timeoutId = setTimeout(submitNow, toastDuration);
     },
-    [toastDuration, timeZone, protectEntryTransition, getCurrentEntries, descriptionDrafts, setTimeEntries]
+    [toastDuration, timeZone, protectEntryTransition, protectRollback, getCurrentEntries, descriptionDrafts, setTimeEntries]
   );
 
   const handleConfirmCombineMultiple = React.useCallback(() => {
@@ -4826,6 +4859,9 @@ export function TimeTrackerTable({
       const startTime = new Date(splitSnapshot.start);
       const endTime = isRunning ? new Date() : new Date(splitSnapshot.stop!);
       const offsetMs = offsetMinutes * 60 * 1000;
+      if (!Number.isFinite(offsetMs) || (offsetMinutes >= 0 && offsetMs > endTime.getTime() - startTime.getTime())) {
+        toast.error("The split must fall inside this entry. Adjust the offset."); return;
+      }
 
       // Check if this is a negative split (extending beyond the end)
       const isNegativeSplit = offsetMinutes < 0;
@@ -4924,28 +4960,12 @@ export function TimeTrackerTable({
       // Set initial sync status for the temp entry
       setEntrySyncStatus((prev) => new Map(prev).set(tempId, "pending"));
 
-      const restoreSplit = () => {
-        const sourceId = syncQueueRef.current.getRealId(splitSnapshot.id) ?? splitSnapshot.id;
-        setTimeEntries(entries => entries.filter(entry => entry.id !== tempId).map(entry =>
-          entry.id === sourceId ? { ...splitSnapshot, id: sourceId } : entry
-        ));
-        setEntrySyncStatus(previous => {
-          const next = new Map(previous);
-          next.delete(tempId);
-          return next;
-        });
-        if (shouldTransferSelectedCell && selectedCellEntryIdRef.current === tempId) {
-          selectedCellEntryIdRef.current = sourceId;
-        }
-      };
-
+      const rollbackSplit = protectRollback([splitSnapshot.id, tempId], () => setTimeEntries(originalEntries));
       const sessionToken = localStorage.getItem("toggl_session_token");
 
       const releaseSplit = protectEntryTransition([splitSnapshot.id, tempId]);
-      let splitStarted = false;
       descriptionDrafts?.commit(splitSnapshot.id);
       const operation = entryMutations.reserve([splitSnapshot.id, tempId], async () => {
-        splitStarted = true;
         const sourceId = syncQueueRef.current.getRealId(splitSnapshot.id) ?? splitSnapshot.id;
         if (sourceId < 0) throw new Error("Wait for this entry to finish creating before splitting");
         return apiFetch("/api/time-entries/split", {
@@ -4956,8 +4976,10 @@ export function TimeTrackerTable({
           },
           body: JSON.stringify({
             entryId: sourceId,
+            clientEntryId: tempId,
             offsetMinutes,
             isReverse,
+            at: endTime.toISOString(),
           }),
         })
           .then(async (response) => {
@@ -5060,7 +5082,18 @@ export function TimeTrackerTable({
       }, () => {
         clearTimeout(timeoutId);
         toast.dismiss(toastId);
-      });
+      }, { kind: "split", creates: [tempId], requires: [splitSnapshot.id], onRejected: (error) => {
+        // Preserve authored changes to the child before removing a rejected
+        // structural projection. Unchanged preview rows are not new conflicts.
+        const account=descriptionDrafts?.account;
+        const child=splitEntries.find(row=>row.id===tempId);
+        if(isDefinitiveRejection(error)&&account&&child) {
+          const namespace=`${browserTrackingBackend()}:${account}`;
+          const pending=localProtections(namespace).find(row=>row.entryId===tempId&&row.state==="active"&&!row.queuedWrite);
+          if(pending?.value&&(pending.value.description!==child.description||pending.value.project_id!==(child.project_id??null)||JSON.stringify(pending.value.tag_ids)!==JSON.stringify(child.tag_ids??[])||pending.value.start!==child.start))forkRecoveryProtection(namespace,pending);
+        }
+        rollbackSplit();
+      } });
       const submitNow = () => { void operation.run().catch(() => {}); };
       const toastId = toast("Entry split", {
         duration: Infinity,
@@ -5070,7 +5103,7 @@ export function TimeTrackerTable({
           onClick: () => {
             if (!operation.cancel()) return;
             clearTimeout(timeoutId);
-            restoreSplit();
+            rollbackSplit();
             releaseSplit();
             toast.dismiss(toastId);
             toast("Split undone", { duration: 2000 });
@@ -5086,11 +5119,13 @@ export function TimeTrackerTable({
           if (selectedCellEntryIdRef.current === tempId) {
             selectedCellEntryIdRef.current = splitSnapshot.id;
           }
-          if (splitStarted) setTimeEntries(originalEntries);
-          else setTimeEntries(entries => entries.filter(entry => entry.id !== tempId));
+          // The queue has already rolled back this operation before waking dependents.
+          if (isDefinitiveRejection(error)) {
+            setEntrySyncStatus(previous => { const next = new Map(previous); next.delete(tempId); return next; });
+          }
         }).finally(releaseSplit);
     },
-    [entryToSplit, getCurrentEntries, descriptionDrafts, toastDuration, encryption, publishActiveEditorState, protectEntryTransition, setTimeEntries]
+    [entryToSplit, getCurrentEntries, descriptionDrafts, toastDuration, encryption, publishActiveEditorState, protectEntryTransition, protectRollback, setTimeEntries]
   );
 
   const handleCombine = React.useCallback(
@@ -5279,6 +5314,8 @@ export function TimeTrackerTable({
       setIsReverseCombineSingle(false);
     };
 
+    const rollbackCombine = protectRollback([currentEntry.id, olderEntry.id], restoreCombine);
+
     const executeCombine = async (finalCurrentId: number, finalOlderId: number) => {
       const response = await apiFetch("/api/time-entries/combine", {
         method: "POST",
@@ -5294,6 +5331,9 @@ export function TimeTrackerTable({
       });
       if (!response.ok) throw saveResponseError(response);
       const data = await response.json();
+      for(const id of data.deletedEntryIds??(data.deletedEntryId?[data.deletedEntryId]:[])) {
+        syncQueue.registerIdMapping(id,data.updatedEntry.id); entryMutations.redirect(id,data.updatedEntry.id);
+      }
       releaseCombine();
       toast.success(data.message || "Entries combined successfully");
       setIsReverseCombineSingle(false);
@@ -5343,7 +5383,7 @@ export function TimeTrackerTable({
     };
     descriptionDrafts?.commit(currentEntry.id);
     descriptionDrafts?.commit(olderEntry.id);
-    const operation = entryMutations.reserve([currentEntry.id, olderEntry.id], performCombine);
+    const operation = entryMutations.reserve([currentEntry.id, olderEntry.id], performCombine, undefined, { kind: "combine", onRejected: () => rollbackCombine() });
     const submitNow = () => {
       if (undone || submitted) return;
       void operation.run().catch(() => {});
@@ -5357,7 +5397,7 @@ export function TimeTrackerTable({
           if (undone || submitted || !operation.cancel()) return;
           undone = true;
           clearTimeout(timeoutId);
-          restoreCombine();
+          rollbackCombine();
           toast.dismiss(toastId);
           toast("Combine undone", { duration: 2000 });
         },
@@ -5368,11 +5408,10 @@ export function TimeTrackerTable({
       clearTimeout(timeoutId);
       toast.dismiss(toastId);
       console.error("Failed to combine time entries:", error);
-      restoreCombine();
       if (!(error instanceof TogglRateLimitError)) toast.error("Combine failed. Dependent changes were stopped; refresh before trying again.");
     });
 
-  }, [entryToCombine, getCurrentEntries, descriptionDrafts, toastDuration, isReverseCombineSingle, protectEntryTransition, setTimeEntries]);
+  }, [entryToCombine, getCurrentEntries, descriptionDrafts, toastDuration, isReverseCombineSingle, protectEntryTransition, protectRollback, setTimeEntries]);
 
   const startNewTimeEntry = React.useCallback(
     (
@@ -7746,7 +7785,7 @@ export function TimeTrackerTable({
             query = `${startFormatted} to ${endFormatted}`;
           }
 
-          window.open(`/pendant?q=${encodeURIComponent(query)}`, '_blank');
+          openPendant(`/pendant?q=${encodeURIComponent(query)}`);
         }
         return;
       }
@@ -9268,7 +9307,7 @@ export function TimeTrackerTable({
             )}
           >
             <PendingTimerVersions onApply={previewTimerRecovery} sync={deviceProtections} liveIds={entrySyncStatus} loadedEntries={decryptedEntries} projects={projects} tags={availableTags} timeZone={timeZone} onRestored={(id) => { releaseDeviceProtection(id); void fetchData(false); }}>
-            {renderLocal => <Table className="md:table-auto table-fixed w-full">
+            {(renderLocal,recoveryVersions,hiddenRecoveryEntries) => <Table className="md:table-auto table-fixed w-full">
               <TableHeader>
                 <MemoizedTableHeaderRow
                   isFullscreen={isFullscreen}
@@ -9279,7 +9318,7 @@ export function TimeTrackerTable({
                 />
               </TableHeader>
               <TableBody>
-                {timerHistoryRows(decryptedEntries, [...deviceProtections.versions,...deviceProtections.remoteVersions], entrySyncStatus, deviceProtections.device).map(historyRow => {
+                {timerHistoryRows(decryptedEntries, recoveryVersions, entrySyncStatus, deviceProtections.device,hiddenRecoveryEntries).map(historyRow => {
                   if (historyRow.kind === "local") {
                     return <React.Fragment key={`local:${historyRow.version.id}`}>{renderLocal(historyRow.version,{fullscreen:isFullscreen})}</React.Fragment>;
                   }
@@ -9296,7 +9335,7 @@ export function TimeTrackerTable({
                     !searchMode && rowIndex > 0 ? decryptedEntries[rowIndex - 1] : null;
 
                   return (
-                    <React.Fragment key={entry.tempId ?? entry.id}><MemoizedTableRow
+                    <React.Fragment key={entry.tempId ?? entry.id}>{descriptionDrafts?.drafts.get(entry.id)?.status!=="conflict"&&<MemoizedTableRow
                       key={entry.tempId ?? entry.id}
                       entry={entry}
                       timeZone={timeZone}
@@ -9359,8 +9398,8 @@ export function TimeTrackerTable({
                       aiSummaryStatus={entryAiSummaryStatus.get(entry.id)}
                       onRetrySync={retryEntry}
                       isFullscreen={isFullscreen}
-                    />
-                    <EntrySaveFeedbackRow entryId={entry.id} onRetry={()=>retryEntry(entry.id)} onRefresh={()=>void fetchData(false)} onReconnect={handleReauthenticate} onReview={async()=>{
+                    />}
+                    <EntrySaveFeedbackRow entry={entry} projects={projects} tags={availableTags} timeZone={timeZone} fullscreen={isFullscreen} entryId={entry.id} onRetry={()=>retryEntry(entry.id)} onRefresh={()=>void fetchData(false)} onReconnect={handleReauthenticate} onReview={async()=>{
                       await deviceProtections.checkSync();
                       requestAnimationFrame(()=>tableRef.current?.querySelector<HTMLElement>(`[data-pending-entry-id="${entry.id}"]`)?.scrollIntoView({block:"center",behavior:"smooth"}));
                     }}/></React.Fragment>

@@ -51,3 +51,23 @@ it("observes the actual synchronous transition once and tolerates diagnostic fai
     expect(state[0]).toEqual([2]);
   } finally { await React.act(async () => root.unmount()); vi.unstubAllGlobals(); }
 });
+
+it("a failed split rollback preserves a newer entry and newer edits through the actual React hook", async () => {
+  type Entry={id:number;start:number;stop:number;description:string};
+  let state!:ReturnType<typeof useOptimisticEntries<Entry>>;
+  function Probe(){state=useOptimisticEntries<Entry>();return null;}
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT",true);
+  const root=createRoot(document.createElement("div"));
+  try {
+    await React.act(async()=>root.render(React.createElement(Probe)));
+    await React.act(async()=>{
+      const original=[{id:41,start:0,stop:10,description:"original"}];
+      state[1](original);
+      state[1]([{...original[0],stop:5},{id:-1,start:5,stop:10,description:"split"}]);
+      const rollback=state[3]([41,-1],()=>state[1](original));
+      state[1](rows=>[...rows.map(row=>row.id===41?{...row,description:"newer description"}:row),{id:-2,start:10,stop:20,description:"new entry"}]);
+      rollback();
+      expect(state[2].current).toEqual([{id:41,start:0,stop:10,description:"newer description"},{id:-2,start:10,stop:20,description:"new entry"}]);
+    });
+  } finally {await React.act(async()=>root.unmount());vi.unstubAllGlobals();}
+});

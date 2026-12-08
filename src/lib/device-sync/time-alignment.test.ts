@@ -73,7 +73,8 @@ it("sends one atomic alignment with a separate protection and ordered writer seq
   const rows = JSON.parse(String(writes[0][1].body)).rows;
   expect(new Set(rows.map((row: Record<string,unknown>) => row._deeplog_protection)).size).toBe(3);
   expect(new Set(rows.map((row: Record<string,unknown>) => row._deeplog_writer)).size).toBe(1);
-  expect(rows[1]._deeplog_sequence).toBeGreaterThan(rows[0]._deeplog_sequence);
+  expect(rows.every((row: Record<string,unknown>) => row._deeplog_sequence === rows[0]._deeplog_sequence)).toBe(true);
+  expect(rows[0]._deeplog_sequence).toBeGreaterThan(0);
   expect(baseline(41)?.stop).toBe(patches[0].stop);
   expect(localProtections(namespace).find(row => row.entryId === 41)?.base?.stop).toBe(patches[0].stop);
 });

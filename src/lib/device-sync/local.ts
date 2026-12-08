@@ -92,18 +92,19 @@ export function acknowledgeEntries(rows: (Partial<EntryVersion> & {id:number; _d
   }).map(row => entryVersion(row));
   const revision = ++acknowledgement;
   for (const row of versions) { acknowledgedAt.set(row.id, revision); baselines.set(row.id, row); }
-  if (!baselineAccount || !versions.length) return;
+  if (!baselineAccount || !versions.length) return versions;
   const confirmed = new Map(versions.map(row => [row.id, row]));
   for (const pending of localProtections(baselineAccount)) {
-    if (pending.state !== "active" || pending.device !== syncDevice() || pending.writer !== syncWriter()) continue;
+    if (pending.state !== "active" || pending.device !== syncDevice()) continue;
     const base = confirmed.get(pending.entryId);
     if (base && JSON.stringify(base) !== JSON.stringify(pending.base))
       putProtection(baselineAccount, { ...pending, base, version: pending.version + 1 });
   }
+  return versions;
 }
-/** Advance only this writer's queued edits after its own successful split.
+/** Advance this device's queued edits after its own successful split.
  * Acknowledgement updates the comparison base, never the pending desired value.
- * Ordinary reads must not use this path: another writer's changes still conflict.
+ * Ordinary network reads cannot use this path: foreign changes still conflict.
  */
 export function acknowledgeSplitEntries(rows: EntryVersion[]) { acknowledgeEntries(rows); }
 

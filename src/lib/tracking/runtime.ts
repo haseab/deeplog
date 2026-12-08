@@ -1,5 +1,6 @@
 import { TRACKING_PUSH_ENABLED } from "@/lib/cross-device-sync";
 import { storageFailure } from "./failures";
+import { recordOperationDecision, traceTrackingOperation } from "./operation-diagnostics";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { createHash, randomUUID } from "node:crypto";
@@ -27,6 +28,9 @@ export class TrackingStore {
     if (error) {
       const failure = storageFailure(error);
       const scope = trackingRequest.getStore();
+      recordOperationDecision({ reason: "storage-rejected", storageOperation: name,
+        status: failure.status, code: failure.code,
+        ...(typeof error.code === "string" && /^[A-Z0-9]{5}$/.test(error.code) ? { databaseCode: error.code } : {}) });
       console.warn("[deeplog-storage-failure]", JSON.stringify({ requestId: scope?.key, operation: name, status: failure.status, code: failure.code,
         ...(typeof error.code === "string" && /^[A-Z0-9]{5}$/.test(error.code) ? { databaseCode: error.code } : {}) }));
       throw new TrackingError(failure.message, failure.status, failure.code, "source" in failure && typeof failure.source === "string" ? failure.source : undefined);
@@ -115,7 +119,7 @@ export function trackingRoute<A extends unknown[]>(handler:(...args:A)=>Promise<
     if(trackingRequest.getStore())return handler(...args);
     const key=request.headers.get("x-deeplog-request-id")??request.headers.get("x-deeplog-sync-request-id");
     const scope:RequestScope={request,key:key&&/^[0-9a-f-]{36}$/i.test(key)?key:randomUUID(),mutation:0};
-    return trackingRequest.run(scope,async()=>{
+    return trackingRequest.run(scope,()=>traceTrackingOperation(request,scope.key,async()=>{
       try {
         const store = options.account === false ? (await trackingConnection(), null) : await trackingStore();
         let baseline: string | undefined;
@@ -137,7 +141,7 @@ export function trackingRoute<A extends unknown[]>(handler:(...args:A)=>Promise<
         const response=Response.json({error:error instanceof TrackingError?error.message:"DeepLog storage is temporarily unavailable.",code:status===401?"DEEPLOG_SIGN_IN_REQUIRED":error instanceof TrackingError?error.code:"DEEPLOG_STORAGE_ERROR",isSessionExpired:false,...(error instanceof TrackingError && error.source ? {source:error.source} : {})},{status,headers:{"Cache-Control":"no-store"}});
         return scope.finish?scope.finish(response):response;
       }
-    });
+    }));
   });
 }
 export async function trackingSession(){

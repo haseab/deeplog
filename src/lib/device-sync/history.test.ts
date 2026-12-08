@@ -7,7 +7,7 @@ const draft=(id:number,start:string):ProtectedVersion=>({id:`draft-${id}`,device
 it("restores locally persisted timers in chronological history after live progress resets",()=>{
  const versions=JSON.parse(JSON.stringify([draft(-1,"2026-01-01T12:00:00Z"),draft(-2,"2026-01-01T10:00:00Z")]));
  const rows=timerHistoryRows([entry(41,"2026-01-01T11:00:00Z")],versions,new Map());
- expect(rows.map(row=>row.kind==="local"?row.version.entryId:row.entry.id)).toEqual([-1,41,-2]);
+ expect(rows.map(row=>row.kind==="local"?row.version.entryId:row.entry.id)).toEqual([-1,41]);
  expect(versions).toHaveLength(2);
 });
 it("shows one recovery row per timer without changing other editor indices",()=>{
@@ -19,9 +19,9 @@ it("does not replace actively saving rows or mutate the live timer data",()=>{
  expect(timerHistoryRows(entries,versions,new Map([[41,"syncing"]]))[0]).toMatchObject({kind:"saved"});
  expect(entries[0].description).toBe("Saved activity");expect(versions[0].value?.stop).toBeNull();
 });
-it("preserves pending deletions and separate local versions of one entry",()=>{
+it("groups pending deletions and local alternatives at one history position",()=>{
  const first=draft(41,"2026-01-01T12:00:00Z"),second={...first,id:"other-draft",base:first.value,value:null};
- expect(timerHistoryRows([entry(41,"2026-01-01T11:00:00Z")],[first,second],new Map()).map(row=>row.kind)).toEqual(["local","local"]);
+ expect(timerHistoryRows([entry(41,"2026-01-01T11:00:00Z")],[first,second],new Map()).map(row=>row.kind)).toEqual(["local"]);
 });
 it("renders one copy of a protection briefly present in both local and shared lists",()=>{
  const row=draft(-41,"2026-01-01T12:00:00Z");
