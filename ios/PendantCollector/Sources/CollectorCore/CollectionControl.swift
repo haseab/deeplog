@@ -27,6 +27,9 @@ public struct CollectionDiagnostics:Codable,Equatable,Sendable {
     public let uploadProblem:String?
     public let issue:String
     public let saveFailure:String?
+    public var captureFaultCode:String?=nil
+    public var captureFaultAt:String?=nil
+    public var latestCapturedAudioAt:String?=nil
     public var savingPages:Int?=nil
     public var peakSavingPages:Int?=nil
     public var lastPageSaveMilliseconds:Double?=nil

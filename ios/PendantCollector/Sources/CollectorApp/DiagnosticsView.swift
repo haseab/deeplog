@@ -52,6 +52,14 @@ struct PendantFeedbackView:View {
                         saving:model.savingPages,devicePages:model.progress.pagesToDownload,serverError:error != nil,serverFresh:fresh,
                         processingEnabled:model.serverProgress?.processingEnabled,workerAvailable:model.serverProgress?.workerAvailable),
                         systemImage:"waveform.path.ecg").font(.headline)
+                    if model.captureHealth.needsAttention {
+                        Label("The Pendant reported an internal audio capture failure. Newer saved microphone audio has not confirmed recovery.",systemImage:"mic.slash")
+                            .foregroundStyle(DeepTheme.warning)
+                        if let at=model.captureHealth.faultAt {
+                            Text("Device error recorded: "+at.formatted(date:.abbreviated,time:.standard))
+                        }
+                        Text("Hold the Pendant side button for about two seconds to stop, release, then hold it again to start. Speak nearby and check that the latest saved audio time advances.")
+                    }
                     if let pages=model.progress.pagesToDownload,pages>0 {
                         Text("Last observed range beyond the saved checkpoint: \(pages.formatted()) pages.")
                             .foregroundStyle(DeepTheme.warning)
@@ -106,6 +114,7 @@ struct PendantDiagnosticsView:View {
                 timestamp("Oldest known server audio pending",ArchiveTime.date(model.serverProgress?.diagnostics?.oldestUnprocessedAudioAt))
                 timestamp("Latest uploaded audio ends",ArchiveTime.date(model.serverProgress?.diagnostics?.latestUploadedAudioAt))
                 timestamp("Latest fully processed source ends",ArchiveTime.date(model.serverProgress?.diagnostics?.latestProcessedAudioAt))
+                timestamp("Latest saved microphone audio recorded",model.captureHealth.audioAt)
                 timestamp("Audio last received on phone",model.lastAudioReceived)
                 timestamp("Last upload confirmed",model.lastUpload)
                 timestamp("Last transcription completed",ArchiveTime.date(model.serverProgress?.lastCompletedAt))

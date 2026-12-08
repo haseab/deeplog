@@ -79,3 +79,25 @@ flash body, preserving the original saved bytes. Changed recording bodies or
 identities remain conflicts. A verified replay clears transient saving errors.
 The connection indicator waits for actual saved audio before showing the green
 recording state; a device-reported recording flag alone is insufficient.
+
+### Capture failure protection
+
+The collector recognizes microphone buffer-allocation and audio-processing errors
+in saved firmware logs. The warning survives app relaunch and clears only after
+audio bytes recorded more than five seconds after the fault are durably saved,
+so residual buffered frames do not prematurely declare recovery. Recording timestamps order this evidence;
+receiving an old recording again cannot confirm current capture. A recent audio
+receipt is not a guarantee of continuous recording, and silence alone is not a
+firmware failure.
+
+Settings includes opt-in local capture alerts. Notification permission is requested
+only from that control. Alerts require a recent error received by the phone and
+are deduplicated across relaunches. iOS suspension or a disconnected Pendant can
+delay detection; notifications cannot guarantee uninterrupted capture. Recovery
+instructions use the Pendant's physical recording controls, followed by verification
+of newer saved audio. The app does not automatically change recording state.
+
+Normal collection also suppresses redundant transfer-mode writes after a successful
+GATT write. Explicit bounded gap replay can still restart a transfer, and reconnects
+reset this suppression. These measures reduce avoidable transfer resets; they do
+not establish or fix the firmware cause of microphone buffer exhaustion.
