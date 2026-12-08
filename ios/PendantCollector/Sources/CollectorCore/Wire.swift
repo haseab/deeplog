@@ -182,12 +182,16 @@ public enum Wire {
         return index
     }
 
-    /// Request envelope metadata may change on retransmission; flash bytes may not.
+    /// Transfer sequence and ingest metadata may change on replay. Recording
+    /// identity and the complete flash body must still match byte for byte.
     public static func sameStoragePage(_ a:Data,_ b:Data)->Bool {
         guard let first=fields(a),let second=fields(b),
-              let left=blob(2,first),let right=blob(2,second),
-              storagePageIndex(a) != nil,storagePageIndex(a)==storagePageIndex(b) else{return false}
-        return left==right
+              let left=blob(2,first).flatMap(fields),let right=blob(2,second).flatMap(fields),
+              let index=storagePageIndex(a),index==storagePageIndex(b),
+              (value(7,left) ?? 0)==0,(value(7,right) ?? 0)==0,
+              let body=blob(6,left),let otherBody=blob(6,right) else{return false}
+        return body==otherBody && (value(2,left) ?? 0)==(value(2,right) ?? 0)
+            && (value(3,left) ?? 0)==(value(3,right) ?? 0)
     }
 
     public static func pageComparison(_ a:Data,_ b:Data)->[String:String] {
