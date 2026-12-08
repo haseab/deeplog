@@ -4,7 +4,8 @@ import {createRoot,type Root} from "react-dom/client";
 import {afterEach,beforeEach,expect,it,vi} from "vitest";
 import {useDeviceProtections} from "./use-device-protections";
 import {captureProtection,localProtections,observeEntries,selectBaselineAccount,syncDevice} from "@/lib/device-sync/local";
-import {entryVersion} from "@/lib/device-sync/model";
+import {entryVersion,sharedMetadata,type SharedProtection} from "@/lib/device-sync/model";
+import {pendingSnapshot} from "@/lib/device-sync/snapshot";
 import {exchangeProtections} from "@/lib/device-sync/transport";
 import {publishSaveFeedback,entrySaveFeedback,setSaveFeedbackScope} from "@/lib/save-feedback";
 import type {TimeEntry} from "@/types";
@@ -41,6 +42,28 @@ it("does not clear a recovered pending version when a reopened page has no in-me
   await act(async()=>root.render(<Host entries={[]} statuses={new Map()}/>));
   expect(output.versions.some(d=>d.entryId===-41&&d.state==="active")).toBe(true);
   expect(localProtections(namespace)[0].state).toBe("active");
+});
+it("suppresses settled shared echoes before and after local tombstone removal, while preserving newer edits",async()=>{
+ vi.spyOn(document,"visibilityState","get").mockReturnValue("hidden");
+ await act(async()=>root.render(<Host entries={[]} statuses={new Map()}/>));
+ const row=captureProtection(namespace,-41,{...entryVersion(value),id:-41},null);
+ let echo=pendingSnapshot(row),ledgerRows:SharedProtection[]=[sharedMetadata(row)];
+ vi.stubGlobal("fetch",vi.fn(async(url:string,init:RequestInit)=>{
+  if(url.endsWith("pending-versions"))return Response.json({account:"17:31",versions:[echo],claimed:null});
+  if(init.body)ledgerRows=JSON.parse(String(init.body)).rows??ledgerRows;
+  return Response.json({account:"17:31",ledger:"00000000-0000-4000-8000-000000000099",sequence:0,devices:[{id:syncDevice(),acknowledged:true}],versions:ledgerRows});
+ }));
+ await act(async()=>{await output.checkSync();});
+ expect(output.remoteVersions).toEqual([]);
+ await act(async()=>{await output.resolve(row);});
+ expect(output.remoteVersions).toEqual([]);
+ expect(localProtections(namespace).find(copy=>copy.id===row.id)?.state).toBe("resolved");
+ await act(async()=>{await output.checkSync();});
+ expect(localProtections(namespace).some(copy=>copy.id===row.id)).toBe(false);
+ expect(output.remoteVersions).toEqual([]);
+ echo={...echo,version:row.version+2,value:{...echo.value!,description:"A later edit"}};
+ await act(async()=>{await output.checkSync();});
+ expect(output.remoteVersions).toEqual([echo]);
 });
 it("persists encoded text and surfaces encryption failure without a plaintext fallback",async()=>{
   await act(async()=>root.render(<Host entries={[value]} statuses={new Map()}/>));observeEntries([value]);
