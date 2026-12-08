@@ -1,3 +1,4 @@
+import { activityFilter } from '../../src/lib/task-extraction/activity-filter';
 import { mkdir } from 'node:fs/promises';
 import { setTimeout as wait } from 'node:timers/promises';
 import { atomicJson, Ledger, LedgerBusyError, ledgerDirectory } from '../../src/lib/task-extraction/ledger';
@@ -21,6 +22,8 @@ function publish() {
 }
 await publish();
 const heartbeat = setInterval(() => { void publish().catch(() => stop.abort()); }, 10_000);
+const archive = extractionArchive();
+const prepare = activityFilter(archive.client, archive.owner);
 const providers = createProviders({ limitless: '', openai: process.env.OPENAI_API_KEY!, todoist: process.env.TODOIST_API_KEY || '' }, stop.signal);
 const staged = <T>(stage: NonNullable<ExtractionWorkerState['active']>['stage'], action: () => Promise<T>) => async () => {
   if (progress.active) { progress.active.stage = stage; progress.active.stageStartedAt = new Date().toISOString(); }
@@ -29,6 +32,7 @@ const staged = <T>(stage: NonNullable<ExtractionWorkerState['active']>['stage'],
   return action();
 };
 const monitored = { ...providers,
+  prepare: prepare ? (transcript: Parameters<typeof prepare>[0]) => staged('prepare', () => prepare(transcript))() : undefined,
   extract: (text: string) => staged('extract', () => providers.extract(text))(),
   review: (input: Parameters<typeof providers.review>[0]) => staged('review', () => providers.review(input))(),
   project: () => staged('deliver', () => providers.project())(),

@@ -1,3 +1,4 @@
+import { activityFilter } from "@/lib/task-extraction/activity-filter";
 import { readWorkerState } from "@/lib/task-extraction/worker-state";
 import { BacklogConflictError, skipBacklog } from "@/lib/task-extraction/backlog";
 import { hasUnfinishedAnalysis } from "@/lib/task-extraction/quality";
@@ -85,6 +86,7 @@ export async function POST(request: NextRequest) {
       const draftOnly = body.draftOnly === true || deliveryPaused();
       if ((!body.discoveryOnly && !keys.openai) || (!body.discoveryOnly && !draftOnly && !keys.todoist)) return json({ error: "Missing required API keys" }, 400);
       const archive = extractionArchive();
+      providers.prepare = activityFilter(archive.client, archive.owner);
       const deadline = Date.now() + 30_000;
       let discoveryError: string | undefined;
       try { await discoverArchive(ledger, archive.client, archive.owner, { startDate: body.startDate, endDate: body.endDate, deadline: Date.now() + 15_000 }); }

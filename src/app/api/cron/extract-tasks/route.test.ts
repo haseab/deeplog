@@ -8,7 +8,7 @@ import { GET, POST } from './route';
 import { ingest } from '@/lib/task-extraction/pipeline';
 import { Ledger, ledgerDirectory } from '@/lib/task-extraction/ledger';
 
-const envNames = ['TASK_EXTRACTION_WORKER_ENABLED', 'CRON_SECRET', 'TASK_EXTRACTION_DATA_DIR', 'LIMITLESS_API_KEY', 'OPENAI_API_KEY', 'TODOIST_API_KEY', 'VERCEL', 'RAILWAY_ENVIRONMENT_ID', 'RAILWAY_VOLUME_MOUNT_PATH', 'SUPABASE_URL', 'SUPABASE_SECRET_KEY', 'APP_OWNER_ID', 'TASK_EXTRACTION_DELIVERY_PAUSED'];
+const envNames = ['TASK_EXTRACTION_EXCLUDED_PROJECT_IDS', 'TASK_EXTRACTION_WORKER_ENABLED', 'CRON_SECRET', 'TASK_EXTRACTION_DATA_DIR', 'LIMITLESS_API_KEY', 'OPENAI_API_KEY', 'TODOIST_API_KEY', 'VERCEL', 'RAILWAY_ENVIRONMENT_ID', 'RAILWAY_VOLUME_MOUNT_PATH', 'SUPABASE_URL', 'SUPABASE_SECRET_KEY', 'APP_OWNER_ID', 'TASK_EXTRACTION_DELIVERY_PAUSED'];
 async function fixture(action: (directory: string) => Promise<void>) {
   const directory = await mkdtemp(join(tmpdir(), 'deeplog-route-'));
   const saved = Object.fromEntries(envNames.map(name => [name, process.env[name]]));
@@ -208,4 +208,28 @@ test('worker-managed scheduler and status remain readable during an active recor
     const status = await GET(request()); assert.equal(status.status, 200);
     assert.equal((await status.json()).counts.pending, 1);
   });
+}));
+
+
+test('cron excludes configured project activity before analysis and delivery', () => fixture(async () => {
+  process.env.TASK_EXTRACTION_EXCLUDED_PROJECT_IDS = '11';
+  mockProviders(async url => {
+    const target = new URL(String(url));
+    if (target.pathname.endsWith('/list_task_extraction_sources')) return Response.json({ recordings: [{
+      id: 'excluded-activity', startTime: '2026-01-01T12:00:00Z', endTime: '2026-01-01T12:10:00Z',
+      contents: [{ type: 'blockquote', content: 'Run the development command.' }],
+    }] });
+    if (target.pathname.endsWith('/time_entries')) {
+      assert.equal(target.searchParams.get('project_source_id'), 'in.(11)');
+      assert.equal(target.searchParams.get('owner_id'), 'eq.example-owner');
+      return Response.json([{ legacy_id: 1, start_time: '2026-01-01T11:00:00Z', stop_time: '2026-01-01T13:00:00Z' }]);
+    }
+    assert.fail('excluded speech must not reach AI or Todoist');
+  });
+  const response = await POST(request({ startDate: '2026-01-01T00:00:00Z', endDate: '2026-01-02T00:00:00Z' }));
+  assert.equal(response.status, 200);
+  const record = await (await GET(request(undefined, true, '?recordingId=excluded-activity'))).json();
+  assert.equal(record.status, 'completed'); assert.equal(record.tasks.length, 0);
+  const version = record.versions.find((v: { hash: string }) => v.hash === record.currentVersion);
+  assert.equal(version.analysisTranscript.contents.length, 0);
 }));

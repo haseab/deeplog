@@ -94,7 +94,7 @@ function validReview(version: Version) {
   try {
     if (!version.qualityReview || version.qualityReview.model !== REVIEW_MODEL ||
       !Number.isFinite(Date.parse(version.qualityReview.completedAt)) || version.chunks.some(chunk => chunk.tasks === undefined)) return false;
-    validateQualityDecisions(version.qualityReview.decisions, { text: transcriptText(version.transcript), candidates: enumeratedCandidates(version) });
+    validateQualityDecisions(version.qualityReview.decisions, { text: transcriptText(version.analysisTranscript ?? version.transcript), candidates: enumeratedCandidates(version) });
     return true;
   } catch { return false; }
 }
@@ -142,6 +142,8 @@ export interface Version {
   hash: string;
   sourceHash: string;
   transcript: Transcript;
+  analysisTranscript?: Transcript;
+  activityFingerprint?: string;
   discoveredAt: string;
   chunks: Array<{ text: string; tasks?: string[]; attempts: number; model?: string; error?: string }>;
   qualityReview?: QualityReview;
