@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import {afterEach,expect,it,vi} from "vitest";
-vi.mock("./device-sync/transport",()=>({reserveProtectedWrite:()=>({prepare:async()=>undefined,complete:async()=>{},uncertain:()=>{}})}));
+vi.mock("./device-sync/transport",()=>({protectionNamespace:()=>"test-account",reserveProtectedWrite:()=>({prepare:async()=>undefined,complete:async()=>{},uncertain:()=>{}})}));
 vi.mock("./sync-diagnostics",()=>({recordSyncDiagnostic:vi.fn()}));
 import {apiFetch} from "./api-fetch";
 import {entrySaveFeedback,publishSaveFeedback,responseFailure,saveResponseError,setSaveFeedbackScope} from "./save-feedback";

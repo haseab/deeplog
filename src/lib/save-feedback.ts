@@ -29,7 +29,7 @@ export function responseFailure(status:number,data:unknown){
   DEEPLOG_OLDER_EDIT:"A newer edit from this editing session is already saved. Refresh to see it.",
   DEEPLOG_PENDING_VERSION:"Another device has an unsaved version of this timer. Compare the versions in history before applying this change.",
   DEEPLOG_STALE_ENTRY:"This timer changed since you loaded it. Your local edit is kept. Compare it with the saved version.",
-  DEEPLOG_PROTECTION_RELEASED:"This pending version was already settled or replaced. Check the latest versions before applying it again.",
+  DEEPLOG_PROTECTION_RELEASED:"The entries changed. Choose the entry to keep in the outlined group.",
   DEEPLOG_INVALID_TIME:"The end time is before the start time. Adjust the times and try again.",
   DEEPLOG_ENTRY_MISSING:"This timer was deleted or replaced. Your local edit is kept for recovery.",
   DEEPLOG_INVALID_PROJECT:"The selected project is no longer available in this workspace. Choose another project.",
@@ -44,6 +44,15 @@ export function responseFailure(status:number,data:unknown){
  const message=messages[code]??(status===401?"Reconnect your tracking account. Your local edit is kept.":status===403?"The server did not allow this edit. Check the workspace permissions.":status===409?"The saved entry or pending version changed. Compare it with your local edit before applying it.":status===400||status===422?"The server rejected the entry values. Check the description, times, project and tags.":status===429?"The server is limiting requests. Your local edit is kept; wait before retrying.":status===402?"The server rejected this request because of a quota or payment restriction. Your local edit is kept.":status>=500?"The save service is unavailable. Your local edit is kept. Try again when the connection recovers.":`The save was rejected (HTTP ${status}). Your local edit is kept.`);
  return {code,message};
 }
-export function rememberResponseFailure(response:Response,message:string){failures.set(response,new Error(message));}
+export class EntrySaveError extends Error {
+ readonly definitive: boolean;
+ constructor(message: string, readonly status: number, readonly code: string) {
+  super(message);
+  this.definitive = [400,401,403,404,422].includes(status) || ["DEEPLOG_CREATE_NOT_APPLIED","DEEPLOG_PENDING_VERSION","DEEPLOG_PROTECTION_RELEASED","DEEPLOG_STALE_ENTRY","DEEPLOG_INVALID_TIME","DEEPLOG_ENTRY_MISSING"].includes(code);
+ }
+}
+export function rememberResponseFailure(response:Response,message:string,data?:unknown){
+ failures.set(response,new EntrySaveError(message,response.status,responseFailure(response.status,data).code));
+}
 /** Preserve the failure captured at the network boundary instead of generic handlers. */
 export function saveResponseError(response:Response,fallback="The change was not saved."){return failures.get(response)??new Error(responseFailure(response.status,null).message||fallback);}

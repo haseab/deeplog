@@ -1,4 +1,5 @@
 "use client";
+import { openPendant } from "@/lib/frontend-runtime";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -727,7 +728,7 @@ export function TimeEditor({
     e.preventDefault();
 
     if (hasLimitlessKey && pendantUrl) {
-      window.open(pendantUrl, '_blank');
+      openPendant(pendantUrl);
     }
   };
 

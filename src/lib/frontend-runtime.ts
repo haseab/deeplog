@@ -28,6 +28,7 @@ export type DeepLogFrontendHost = {
   saveTogglSession?: (token: string) => Promise<string>;
   useTogglConnection?: (enabled: boolean) => FrontendConnection;
   openAnalytics?: (entry: AnalyticsEntry) => Promise<void>;
+  openPendant?: (url: string) => void;
   renderAnalyticsSettings?: () => ReactNode;
   reportSyncDiagnostic?: (value: SyncDiagnostic) => void;
   reportRefreshTiming?: (value: RefreshTimingReport) => void;
@@ -42,6 +43,11 @@ export function configureDeepLogFrontend(value: DeepLogFrontendHost) {
   host = Object.freeze({ ...value });
 }
 export function deepLogFrontendHost() { return host; }
+/** Let embedded hosts translate the standalone Pendant route before opening it. */
+export function openPendant(url: string) {
+  if (host.openPendant) return host.openPendant(url);
+  window.open(url, "_blank");
+}
 export function useFrontendConnection(enabled: boolean): FrontendConnection {
   return host.useTogglConnection?.(enabled) ?? {
     active: false, openSettings: false, status: "idle", message: "", reconnect: async () => {},

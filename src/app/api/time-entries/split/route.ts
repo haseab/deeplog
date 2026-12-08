@@ -1,4 +1,5 @@
 import { protectEntryWrite } from "@/lib/device-sync/guard";
+import { applyEntryTransform } from "@/lib/device-sync/structural-action";
 import { trackingRoute, TrackingError } from "@/lib/tracking/runtime";
 import { TogglRateLimitError } from "@/lib/toggl-rate-limit";
 import { togglFetch } from "@/lib/toggl-fetch";
@@ -15,6 +16,8 @@ async function handlePOST(request: NextRequest) {
     if (!entryId || offsetMinutes === undefined) {
       return createErrorResponse("entryId and offsetMinutes are required", 400);
     }
+    const native = await applyEntryTransform(request, session, "split", body);
+    if (native) return Response.json(native);
 
     // Get the time entry
     const getEntryResponse = await togglFetch(
@@ -43,7 +46,7 @@ async function handlePOST(request: NextRequest) {
     const isRunning = !entry.stop || entry.duration < 0;
     // Check both segments before saving either one. A blocked running create
     // must not leave the original shortened and then retry a changed split.
-    await protectEntryWrite(request, session, entryId, isRunning && offsetMinutes >= 0);
+    await protectEntryWrite(request, session, entryId);
     const startTime = new Date(entry.start);
     const endTime = isRunning ? new Date() : new Date(entry.stop);
     const duration = endTime.getTime() - startTime.getTime();

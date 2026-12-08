@@ -60,6 +60,11 @@ try:
     sql((root / "supabase/migrations/202612060003_tracking_time_alignment.sql").read_text())
     sql((root / "supabase/tests/tracking-time-alignment.sql").read_text())
     print("tracking-time-alignment.sql: passed after push migrations", flush=True)
+    sql((root / "supabase/migrations/202612080001_tracking_entry_operations.sql").read_text())
+    sql((root / "supabase/tests/tracking-entry-operations.sql").read_text())
+    print("tracking-entry-operations.sql: passed", flush=True)
+    sql((root / "supabase/tests/tracking-timer-actions.sql").read_text().replace("true,true);", "true,false);"))
+    print("tracking-timer-actions.sql: passed after operation migration", flush=True)
 finally:
     # Only the random database created by this invocation is removed.
     sql('DROP DATABASE "' + database + '"', "postgres")

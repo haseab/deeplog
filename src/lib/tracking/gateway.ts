@@ -39,6 +39,9 @@ export async function trackingFetch(input:string|URL|Request,init?:RequestInit):
    const protection=scope.request.headers.get("x-deeplog-protection-id");
    if(device)body._deeplog_device=device;
    if(protection)body._deeplog_protection=protection;
+   const writer=scope.request.headers.get("x-deeplog-writer-id");
+   const sequence=Number(scope.request.headers.get("x-deeplog-operation-sequence"));
+   if(writer&&/^[0-9a-f-]{36}$/i.test(writer)&&Number.isSafeInteger(sequence)&&sequence>0){body._deeplog_writer=writer;body._deeplog_sequence=sequence;}
   }
   const kind=entry?"entry":metadata![2]==="projects"?"project":"tag";
   const operation=entry?.[3]?"stop":method==="POST"?"create":method==="DELETE"?"delete":"update";

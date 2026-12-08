@@ -1,7 +1,10 @@
 import { TRACKING_PUSH_ENABLED } from "./cross-device-sync";
 import { traceSaveStage } from "./save-trace";
 import {publishSaveFeedback,responseFailure,rememberResponseFailure,setSaveFeedbackScope} from "./save-feedback";
-import { reserveProtectedWrite } from "./device-sync/transport";
+import { reserveProtectedWrite, protectionNamespace } from "./device-sync/transport";
+import { entryWriteOrder, nextEntryOperationSequence } from "./entry-operation-order";
+import { deviceAcknowledgements, observeDeviceAcknowledgements, publishDeviceAcknowledgements } from "./device-sync/acknowledged-writes";
+import { baseline } from "./device-sync/local";
 import { acknowledgeEntries, baselineReadVersion, observeEntries, observeCurrent, syncDevice, syncWriter } from "./device-sync/local";
 import { connectedWrite } from "./offline-writes";
 import { browserTrackingBackend, TRACKING_BACKEND_HEADER } from "./tracking-backend";
@@ -69,15 +72,25 @@ async function performApiFetch(input: string | URL | Request, init?: RequestInit
     if(data?.code==="DEEPLOG_SIGN_IN_REQUIRED")toast.error("Sign in to DeepLog to access your saved history.",{id:"deeplog-sign-in"});
   }
   if (response.ok && browserTrackingBackend() === backend && (typeof localStorage === "undefined" || localStorage.getItem("toggl_session_token") === queuedToken) && /\/api\/time-entries(?:[/?]|$)/.test(url)) {
+    // A write from a different tab can finish during this read. Apply its
+    // acknowledgement first so readVersion cannot replace it with older data.
+    if (typeof window !== "undefined" && backend === "deeplog") observeDeviceAcknowledgements(protectionNamespace());
     const data = await response.clone().json().catch(() => null);
-    const entries = data?.timeEntries ?? (data?.entry ? [data.entry] : data?.createdEntry ? [data.createdEntry] : data?.id ? [data] : []);
+    const entries = data?.timeEntries ?? [data?.entry, data?.updatedEntry, data?.createdEntry, data?.stoppedEntry, ...(data?.id ? [data] : [])].filter(Boolean);
     if (/\/current(?:\?|$)/.test(url) && data && "entry" in data) observeCurrent(data.entry, readVersion);
-    if (method !== "GET" && data?.updatedEntry && data?.createdEntry) acknowledgeEntries([data.updatedEntry, data.createdEntry]);
-    if (data?.stoppedEntry) acknowledgeEntries([data.stoppedEntry]);
     if (Array.isArray(entries)) {
       const valid = entries.filter(entry => Number.isSafeInteger(entry?.id) && typeof entry.start === "string");
       if (method === "GET") observeEntries(valid, readVersion);
-      else acknowledgeEntries(valid);
+      else {
+        const accepted=acknowledgeEntries(valid);
+        publishDeviceAcknowledgements(protectionNamespace(), accepted, data?.deletedEntryIds ?? (data?.deletedEntryId ? [data.deletedEntryId] : []));
+      }
+    }
+    const descriptionId = method !== "GET" && url.match(/\/time-entries\/(\d+)\/description(?:\?|$)/)?.[1];
+    const saved = descriptionId ? baseline(Number(descriptionId)) : null;
+    if (saved && typeof data?.description === "string") {
+      const acknowledged = { ...saved, description: data.description };
+      acknowledgeEntries([acknowledged]); publishDeviceAcknowledgements(protectionNamespace(), [acknowledged]);
     }
   }
   if (response.status !== 429 && response.status !== 402) return response;
@@ -104,7 +117,7 @@ async function performApiFetch(input: string | URL | Request, init?: RequestInit
 }
 
 /** Save feedback observes requests without changing response or retry semantics. */
-export async function apiFetch(input:string|URL|Request,init?:RequestInit):Promise<Response> {
+async function observedApiFetch(input:string|URL|Request,init?:RequestInit):Promise<Response> {
  const url=input instanceof Request?input.url:String(input),method=(init?.method??(input instanceof Request?input.method:"GET")).toUpperCase();
  if(typeof window!=="undefined")setSaveFeedbackScope(`${browserTrackingBackend()}:${localStorage.getItem("toggl_session_token")??""}`);
  const match=url.match(/\/api\/time-entries\/(\d+)(?:\/description)?(?:\?|$)/);
@@ -112,7 +125,10 @@ export async function apiFetch(input:string|URL|Request,init?:RequestInit):Promi
  try{reviewOnly=typeof init?.body==="string"&&JSON.parse(init.body).reviewOnly===true;}catch{/* Malformed input remains the server's responsibility. */}
  if(!match||["GET","HEAD","OPTIONS"].includes(method)||reviewOnly){
   const response=await performApiFetch(input,init);
-  if(!response.ok&&!["GET","HEAD","OPTIONS"].includes(method)&&url.includes("/api/time-entries"))rememberResponseFailure(response,responseFailure(response.status,await response.clone().json().catch(()=>null)).message);
+  if(!response.ok&&!["GET","HEAD","OPTIONS"].includes(method)&&url.includes("/api/time-entries")){
+   const data=await response.clone().json().catch(()=>null);
+   rememberResponseFailure(response,responseFailure(response.status,data).message,data);
+  }
   return response;
  }
  const entryId=Number(match[1]),headers=new Headers(init?.headers??(input instanceof Request?input.headers:undefined));
@@ -131,7 +147,7 @@ export async function apiFetch(input:string|URL|Request,init?:RequestInit):Promi
    const data=await response.clone().json().catch(()=>null);
    const conflict=response.status===409&&url.includes("/description")&&(typeof data?.description==="string"||data?.deleted===true);
    const failure=conflict?{code:"DEEPLOG_DESCRIPTION_CONFLICT",message:"The saved description differs from your draft. Your draft is kept; compare the versions before applying it."}:responseFailure(response.status,data);
-   rememberResponseFailure(response,failure.message);update(conflict?"conflict":"failed",failure.message,{status:response.status,code:failure.code});
+   rememberResponseFailure(response,failure.message,data);update(conflict?"conflict":"failed",failure.message,{status:response.status,code:failure.code});
   }
   return response;
  }catch(error){
@@ -142,4 +158,44 @@ export async function apiFetch(input:string|URL|Request,init?:RequestInit):Promi
   }
   throw error;
  }
+}
+
+/** All entry writers share ordering, even outside the tracker/Undo queue. */
+export function apiFetch(input:string|URL|Request,init?:RequestInit):Promise<Response> {
+ const url=input instanceof Request?input.url:String(input);
+ const method=(init?.method??(input instanceof Request?input.method:"GET")).toUpperCase();
+ const write=!["GET","HEAD","OPTIONS"].includes(method)&&/^(?:https?:\/\/[^/]+)?\/api\/time-entries(?:[/?]|$)/.test(url);
+ if(!write)return observedApiFetch(input,init);
+ const namespace=protectionNamespace();
+ const token=typeof localStorage==="undefined"?null:localStorage.getItem("toggl_session_token");
+ return entryWriteOrder.run(namespace,()=>{
+  if(protectionNamespace()!==namespace||(typeof localStorage!=="undefined"&&localStorage.getItem("toggl_session_token")!==token))throw new Error("Your tracking account changed before the operation started. Your draft is retained.");
+  const headers=new Headers(init?.headers??(input instanceof Request?input.headers:undefined));
+  headers.set("x-deeplog-operation-sequence",String(nextEntryOperationSequence(namespace)));
+  init={...init,headers};
+  if(typeof window!=="undefined"&&browserTrackingBackend()==="deeplog") {
+   const confirmed=deviceAcknowledgements(namespace);
+   observeDeviceAcknowledgements(namespace);
+   const descriptionId=url.match(/\/time-entries\/(\d+)\/description(?:\?|$)/)?.[1];
+   if(descriptionId&&typeof init?.body==="string") {
+    try { const body=JSON.parse(init.body), saved=confirmed.find(row=>row.id===Number(descriptionId));
+     if(saved&&baseline(saved.id)?.description===saved.description&&!body.reviewOnly&&typeof body.base==="string")init={...init,body:JSON.stringify({...body,base:saved.description})};
+    }catch{/* The server validates malformed inputs. */}
+   }
+   if(typeof init?.body==="string"&&/\/time-entries\/(align|bulk)(?:\?|$)/.test(url)) {
+    try {
+     const body=JSON.parse(init.body);
+     const acknowledged=(id:number)=>{const saved=confirmed.find(row=>row.id===id);return saved&&JSON.stringify(baseline(id))===JSON.stringify(saved)?saved:null;};
+     if(url.includes("/align")&&Array.isArray(body.rows)) {
+      body.rows=body.rows.map((row:Record<string,unknown>)=>{const saved=acknowledged(Number(row.id));return {...row,_deeplog_sequence:Number(headers.get("x-deeplog-operation-sequence")),...(saved?{_deeplog_expected:{start:saved.start,stop:saved.stop}}:{})};});
+     } else if(!body.reviewOnly&&body.expected&&typeof body.expected==="object") {
+      const saved=acknowledged(Number(body.id));
+      if(saved)for(const field of Object.keys(body.expected))if(field in saved)body.expected[field]=saved[field as keyof typeof saved];
+     }
+     init={...init,body:JSON.stringify(body)};
+    } catch {/* The server validates malformed inputs. */}
+   }
+  }
+  return observedApiFetch(input,init);
+ },init?.signal??(input instanceof Request?input.signal:undefined));
 }

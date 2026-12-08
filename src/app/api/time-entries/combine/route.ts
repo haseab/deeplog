@@ -1,4 +1,5 @@
-import { trackingRoute } from "@/lib/tracking/runtime";
+import { trackingRoute, TrackingError } from "@/lib/tracking/runtime";
+import { applyEntryTransform } from "@/lib/device-sync/structural-action";
 import { TogglRateLimitError } from "@/lib/toggl-rate-limit";
 import { togglFetch } from "@/lib/toggl-fetch";
 import { type NextRequest } from "next/server";
@@ -6,13 +7,16 @@ import { createErrorResponse, setupSessionApi } from "../session-utils";
 
 async function handlePOST(request: NextRequest) {
   try {
-    const { sessionToken, workspaceId } = await setupSessionApi(request);
+    const session = await setupSessionApi(request);
+    const { sessionToken, workspaceId } = session;
     const body = await request.json();
     const { currentEntryId, olderEntryId, reverse = false } = body;
 
-    if (!currentEntryId || !olderEntryId) {
+    if ((!currentEntryId || !olderEntryId) && !Array.isArray(body.entryIds)) {
       return createErrorResponse("currentEntryId and olderEntryId are required", 400);
     }
+    const native = await applyEntryTransform(request, session, "combine", body);
+    if (native) return Response.json(native);
 
     // In reverse mode, keep current entry's metadata instead of older entry's
     const entryToKeepId = reverse ? currentEntryId : olderEntryId;
@@ -155,6 +159,7 @@ async function handlePOST(request: NextRequest) {
       }
     );
   } catch (error) {
+    if (error instanceof TrackingError) throw error;
     if (error instanceof TogglRateLimitError) return error.response();
     console.error("Error combining time entries:", error);
 

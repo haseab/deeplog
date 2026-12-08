@@ -1,6 +1,7 @@
 "use client";
 import * as React from "react";
 import type { TimeEntry } from "@/types";
+import { entrySaveFeedback, clearSaveFeedback } from "@/lib/save-feedback";
 import { matchesSavedVersion } from "@/lib/device-sync/saved-version";
 import { browserTrackingBackend } from "@/lib/tracking-backend";
 import { baseline, captureProtection, localProtections, resolveLocal, syncDevice, syncWriter, selectBaselineAccount, PROTECTIONS_DIRTY } from "@/lib/device-sync/local";
@@ -61,10 +62,14 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
       // in-memory owner. Only a full saved-content match can retire that copy.
       // Pending and failed writes, deletions and uncertain creations stay kept.
       for (const row of localProtections(namespace)) {
+        const released=entrySaveFeedback(row.entryId)?.code==="DEEPLOG_PROTECTION_RELEASED";
         if (row.queuedWrite || row.state !== "active" || row.device !== syncDevice() ||
-            ["pending", "syncing", "error"].includes(statuses.get(row.entryId) ?? "")) continue;
+            ["pending", "syncing", ...(released?[]:["error"])].includes(statuses.get(row.entryId) ?? "")) continue;
         const saved = baseline(row.entryId);
-        if (saved && matchesSavedVersion(row.value, saved)) resolveLocal(namespace, row);
+        if (saved && matchesSavedVersion(row.value, saved)) {
+          resolveLocal(namespace, row);
+          if(released){clearSaveFeedback(row.entryId);seen.current.delete(row.entryId);live.current.release?.(row.entryId);}
+        }
       }
       refresh();
     }catch(e){setError("Pending timer could not be saved locally. Keep this page open. "+(e instanceof Error?e.message:""));}
@@ -98,7 +103,9 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
       // Discard is local and immediate, including offline. Only a content-free
       // release message remains until the server acknowledges it.
       resolveLocal(namespace,current);seen.current.delete(row.entryId);live.current.release?.(row.entryId);refresh();setError("");
-      try{await synchronizeProtections();}catch{setError("Local changes discarded. Other devices will stay protected until the discard can sync.");}
+      // resolveLocal wakes the existing, coalescing sync worker. Do not run
+      // another full ledger exchange for every alternative in one choice.
+      // The durable release record remains available if the worker is offline.
     }catch(e){setError(e instanceof Error?e.message:"Could not discard this local timer.");throw e;}
     finally{setBusy(false);}
   };

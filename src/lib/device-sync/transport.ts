@@ -4,6 +4,8 @@ import { browserTrackingBackend, TRACKING_BACKEND_HEADER } from "@/lib/tracking-
 import { baseline, captureProtection, localProtections, putProtection, removeLocalProtection, syncDevice, syncWriter, baselineReadVersion, observeEntries, observeCurrent, resolveLocal } from "./local";
 import { entryVersion, sharedMetadata, validLedger, type ProtectionLedger, type SharedProtection, type ProtectedVersion, validVersion } from "./model";
 import { readTimerResponse } from "./response";
+import { selectDeviceAcknowledgements } from "./acknowledged-writes";
+import { EntryWriteOrder } from "../entry-operation-order";
 export const PROTECTIONS_CHANGED = "deeplog-protections-changed";
 let writeSequence = 0;
 let context: {account:string;token:string|null;backend:string} | undefined;
@@ -11,11 +13,13 @@ let shared: SharedProtection[] = [];
 let copies:ProtectedVersion[]=[];
 export const sharedPendingVersions=()=>copies;
 let ledger:ProtectionLedger|undefined;
+export function protectionNamespace() { return context ? `${context.backend}:${context.account}` : "unverified"; }
 export function setProtectionAccount(account: string) {
   const token = localStorage.getItem("toggl_session_token"), backend = browserTrackingBackend();
   if (context?.account === account && context.token === token && context.backend === backend) return;
   shared = []; copies=[]; ledger=undefined;
   context = account ? {account,token,backend} : undefined;
+  if (context) selectDeviceAcknowledgements(`${context.backend}:${context.account}`);
 }
 export function sharedProtections() { return shared.filter(row=>row.state==="active"); }
 export function protectionLedger() { return ledger; }
@@ -73,6 +77,7 @@ async function performExchange(operation: "list" | "publish" | "resolve" | "ack"
 // Keep page-local sync requests ordered. Server watermarks also reject reordered
 // messages from other tabs and requests delayed across a disconnect/reload.
 let exchangeQueue:Promise<unknown>=Promise.resolve();
+const deviceExchanges = new EntryWriteOrder();
 export function exchangeProtections(operation: "list" | "publish" | "resolve" | "ack", rows:ProtectedVersion[]=[], acknowledgedLedger?:string) {
   const selected=context;
   const finishQueue=traceSaveStage(`protection.queue.${operation}`,{entryId:rows.length===1?rows[0].entryId??undefined:undefined,count:rows.length});
@@ -81,7 +86,7 @@ export function exchangeProtections(operation: "list" | "publish" | "resolve" | 
     if(context!==selected)throw new Error("The timer account changed.");
     if(operation==="ack"&&selected&&localProtections(`${selected.backend}:${selected.account}`).length)throw new Error("Reconcile pending timers before confirming sync.");
     const finish=traceSaveStage(`protection.exchange.${operation}`,{entryId:rows.length===1?rows[0].entryId??undefined:undefined,count:rows.length});
-    return performExchange(operation,rows,acknowledgedLedger).then(value=>{finish();return value;},error=>{finish("failed");throw error;});
+    return deviceExchanges.run(`protection:${selected?.backend}:${selected?.account}`,()=>performExchange(operation,rows,acknowledgedLedger)).then(value=>{finish();return value;},error=>{finish("failed");throw error;});
   });
   exchangeQueue=result;return result;
 }
@@ -163,6 +168,40 @@ export async function synchronizeProtections() {
 }
 /** Called at the network boundary, including immediate actions without an Undo delay. */
 export function reserveProtectedWrite(url: string, init: RequestInit) {
+  if (/^https?:\/\//.test(url)) {
+    const target = new URL(url);
+    if (typeof window === "undefined" || target.origin !== window.location.origin) return {prepare:async()=>init,complete:async(_response?:Response)=>{void _response;},uncertain:()=>{}};
+    url = target.pathname + target.search;
+  }
+  const structural = url.match(/^\/api\/time-entries\/(split|combine)$/);
+  if (structural && init.method?.toUpperCase() === "POST") {
+    const selected = context;
+    if (!selected) throw new Error("Verify your timer account before saving.");
+    const body = JSON.parse(String(init.body ?? "{}"));
+    const ids: number[] = structural[1] === "split" ? [body.entryId] : body.entryIds ?? [body.currentEntryId, body.olderEntryId];
+    const namespace=`${selected.backend}:${selected.account}`;
+    const requestId=new Headers(init.headers).get("x-deeplog-request-id");
+    const output=()=>localProtections(namespace).find(row=>row.state==="active"&&row.device===syncDevice()&&row.writer===syncWriter()&&row.entryId===body.clientEntryId);
+    const mark=(uncertain:boolean)=>{const row=output();if(row)putProtection(namespace,{...row,...(requestId?{createRequestId:requestId}:{}),dispatched:true,creationUncertain:row.creationUncertain||uncertain,version:row.version+1});};
+    let dispatched: RequestInit | undefined;
+    return { prepare: async () => {
+      if (context !== selected || selected.token !== localStorage.getItem("toggl_session_token") || selected.backend !== browserTrackingBackend()) throw new Error("The timer account changed. Your draft is retained.");
+      if (!dispatched) {
+        const expected = Object.fromEntries(ids.flatMap(id => { const saved = baseline(id); return saved ? [[id, { start: saved.start, stop: saved.stop }]] : []; }));
+        dispatched = { ...init, body: JSON.stringify({ ...body, expected, at: body.at ?? new Date().toISOString() }) };
+      }
+      mark(false);
+      return dispatched;
+    }, complete: async (response?: Response) => {
+      const row=output();if(!row||!response)return;
+      if(response.ok){
+        const data=await response.clone().json().catch(()=>null);
+        if(data?.createdEntry&&validVersion(entryVersion(data.createdEntry)))putProtection(namespace,{...row,base:entryVersion(data.createdEntry),creationUncertain:false,version:row.version+1});
+      } else if(response.status>=400&&response.status<500&&![408,429].includes(response.status)&&!row.creationUncertain) {
+        putProtection(namespace,{...row,dispatched:false,creationUncertain:false,version:row.version+1});
+      } else mark(true);
+    }, uncertain: () => mark(true) };
+  }
   const match = url.match(/^\/api\/time-entries(?:\/(\d+)|\/(reconcile))?$/);
   const method = (init.method ?? "GET").toUpperCase();
   if (!match || !["POST","PATCH","DELETE"].includes(method)) return {prepare:async()=>init, complete:async(_response?:Response)=>{void _response;},uncertain:()=>{}};
@@ -172,7 +211,8 @@ export function reserveProtectedWrite(url: string, init: RequestInit) {
   const body = typeof init.body === "string" ? JSON.parse(init.body) : {};
   if (method === "PATCH" && !body._deeplog_action) {
     body._deeplog_writer = syncWriter();
-    body._deeplog_sequence = ++writeSequence;
+    const sequence=Number(new Headers(init.headers).get("x-deeplog-operation-sequence"));
+    body._deeplog_sequence = Number.isSafeInteger(sequence)&&sequence>0 ? sequence : ++writeSequence;
   }
   const entryId = match[1] ? Number(match[1]) : match[2] ? body.entry_id??null : null;
   const base = entryId ? baseline(entryId) : null;
