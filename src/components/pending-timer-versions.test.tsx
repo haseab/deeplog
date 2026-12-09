@@ -11,9 +11,9 @@ const api=vi.hoisted(()=>vi.fn());vi.mock("@/lib/api-fetch",()=>({apiFetch:api})
 const saved=entryVersion({id:41,description:"Saved activity",start:"2026-01-01T10:00:00Z",stop:"2026-01-01T11:00:00Z",duration:3600});
 const value={...saved,description:"Local activity"};
 const current={...saved,id:90,stop:null,duration:-1,description:"Current activity"};
-const namespace="toggl:17:31";
+let namespace="toggl:17:31";
 let root:Root,node:HTMLDivElement;
-beforeEach(()=>{Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});node=document.createElement("div");document.body.append(node);root=createRoot(node);api.mockReset();api.mockImplementation(async(url,init)=>Response.json(init?.method?value:url.endsWith("/current")?{entry:current}:saved));});
+beforeEach(()=>{namespace="toggl:17:31";Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});node=document.createElement("div");document.body.append(node);root=createRoot(node);api.mockReset();api.mockImplementation(async(url,init)=>Response.json(init?.method?value:url.endsWith("/current")?{entry:current}:saved));});
 afterEach(async()=>{await act(async()=>root.unmount());node.remove();localStorage.clear();selectBaselineAccount(crypto.randomUUID());setSaveFeedbackScope(crypto.randomUUID());});
 function state(){return {account:"17:31",versions:[] as ProtectedVersion[],remoteVersions:[] as ProtectedVersion[],claim:vi.fn(async(row:ProtectedVersion)=>row),resolveRemote:vi.fn(async()=>{}),remote:[] as ReturnType<typeof sharedMetadata>[],waitingFor:0,error:"",busy:false,device:"",checking:false,checkSync:vi.fn(async()=>{}),resolve:vi.fn(async(row:ProtectedVersion)=>resolveLocal(namespace,row)),discardSaved:vi.fn(async(id:string)=>{const row=localProtections(namespace).find(row=>row.id===id);if(row)resolveLocal(namespace,row);})};}
 function draft(local=value,base:typeof saved|null=saved){return captureProtection(namespace,local.id,local,base);}
@@ -100,8 +100,8 @@ it.each([["toggl","invented-session"], ["deeplog","deeplog-storage"]])("authenti
   }
  }
 });
-it("authenticates uncertain creation checks before inspecting and restoring the saved entry",async()=>{
- const token="invented-session";localStorage.setItem("toggl_session_token",token);
+it("authenticates private uncertain creation checks before inspecting and restoring the saved entry",async()=>{
+ namespace="deeplog:17:31";const token="deeplog-storage";localStorage.setItem("toggl_session_token",token);
  const row={...draft({...value,id:-41},null),dispatched:true,creationUncertain:true,createRequestId:crypto.randomUUID()};putProtection(namespace,row);
  api.mockImplementation(async(url,init)=>{
   if(new Headers(init?.headers).get("x-toggl-session-token")!==token)return Response.json({error:"Missing session credential"},{status:503});
@@ -172,7 +172,8 @@ it.each([404,503])("does not recreate an entry after an unverified HTTP %i read"
 it("recovers a confirmed deleted saved entry only by explicit choice",async()=>{
  api.mockImplementation(async(_url,init)=>init?.method?Response.json({...value,id:43}):Response.json({code:"DEEPLOG_ENTRY_MISSING",error:"Deleted"},{status:404}));await mount();expect(writes()).toHaveLength(0);await choose();expect(writes()[0][0]).toBe("/api/time-entries");expect(JSON.parse(writes()[0][1].body).id).toBeLessThan(0);
 });
-it("verifies an uncertain creation before showing the choices and never duplicates it",async()=>{
+it("verifies an uncertain private creation before showing the choices and never duplicates it",async()=>{
+ namespace="deeplog:17:31";localStorage.setItem("toggl_session_token","deeplog-storage");
  const row={...draft({...value,id:-41},null),dispatched:true,creationUncertain:true,createRequestId:crypto.randomUUID()};putProtection(namespace,row);
  api.mockImplementation(async(url,init)=>Response.json(init?.method?{...value,id:41}:url.includes('/requests?')?{entry:saved}:saved));await mount([row]);expect(api.mock.calls[0][0]).toContain('/requests?');await choose();expect(writes()[0][0]).toBe('/api/time-entries/41');expect(writes()[0][1].method).toBe('PATCH');
 });
@@ -293,4 +294,48 @@ it.each([["pending","success"],["pending","failure"],["saved","success"],["saved
   expect(node.querySelector(`[data-ordinary-entry="${choice==="pending"?143:current.id}"]`)).toBe(selected);
   expect(node.textContent).not.toContain("Loading entries");expect(node.textContent).not.toContain("Other activity");
  }
+});
+
+it("lets a session-key user keep the current Toggl timer without private receipts",async()=>{
+ localStorage.setItem("toggl_session_token","invented-session");
+ const row={...draft({...value,id:-41,stop:null,duration:-1},null),dispatched:true,creationUncertain:true,createRequestId:crypto.randomUUID()};putProtection(namespace,row);
+ const {sync}=await mount([row]);
+ expect(node.textContent).not.toContain("requires DeepLog storage");
+ expect(api.mock.calls.some(([url])=>url.includes("/requests?"))).toBe(false);
+ expect(desktop()).toHaveLength(2);await choose(1);
+ expect(writes()).toHaveLength(0);expect(sync.resolve).toHaveBeenCalled();
+});
+it("requires explicit confirmation to recreate an uncertain Toggl timer and permits canceling",async()=>{
+ localStorage.setItem("toggl_session_token","invented-session");
+ const row={...draft({...value,id:-41,stop:null,duration:-1},null),dispatched:true,creationUncertain:true,createRequestId:crypto.randomUUID()};putProtection(namespace,row);
+ api.mockImplementation(async(url,init)=>Response.json(init?.method?{createdEntry:{...value,id:43,stop:null,duration:-1},stoppedEntry:current}:url.endsWith("/current")?{entry:current}:saved));
+ await mount([row]);await choose();
+ expect(writes()).toHaveLength(0);expect(document.body.textContent).toContain("may duplicate that earlier save");
+ await act(async()=>[...document.querySelectorAll('button')].find(button=>button.textContent==="Cancel")!.click());
+ expect(writes()).toHaveLength(0);expect(localProtections(namespace).find(copy=>copy.id===row.id)?.state).toBe("active");
+ await choose();await act(async()=>[...document.querySelectorAll('button')].find(button=>button.textContent==="Create another timer")!.click());
+ expect(writes()).toHaveLength(1);expect(writes()[0][0]).toBe("/api/time-entries/reconcile");
+ expect(api.mock.calls.some(([url])=>url.includes("/requests?"))).toBe(false);
+});
+it("uses an acknowledged Toggl creation identity without a private receipt or another creation",async()=>{
+ localStorage.setItem("toggl_session_token","invented-session");
+ const row={...draft({...value,id:-41},null),base:saved,dispatched:true,creationUncertain:true,createRequestId:crypto.randomUUID()};putProtection(namespace,row);
+ await mount([row]);expect(desktop()).toHaveLength(2);await choose();
+ expect(writes()).toHaveLength(1);expect(writes()[0][0]).toBe("/api/time-entries/41");
+ expect(api.mock.calls.some(([url])=>url.includes("/requests?"))).toBe(false);
+});
+
+it("rejects an account switch while recreation confirmation is open",async()=>{
+ localStorage.setItem("toggl_session_token","invented-session");
+ const row={...draft({...value,id:-41,stop:null,duration:-1},null),dispatched:true,creationUncertain:true};putProtection(namespace,row);
+ await mount([row]);await choose();localStorage.setItem("toggl_session_token","different-session");
+ await act(async()=>[...document.querySelectorAll('button')].find(button=>button.textContent==="Create another timer")!.click());
+ expect(writes()).toHaveLength(0);expect(node.textContent).toContain("tracking account changed");
+});
+it("rechecks an acknowledged Toggl identity before keeping its saved version",async()=>{
+ localStorage.setItem("toggl_session_token","invented-session");
+ const row={...draft({...value,id:-41},null),base:saved,dispatched:true};putProtection(namespace,row);
+ await mount([row]);api.mockResolvedValue(Response.json({...saved,description:"Changed after review"}));await choose(1);
+ expect(writes()).toHaveLength(0);expect(localProtections(namespace).find(copy=>copy.id===row.id)?.state).toBe("active");
+ expect(node.textContent).toContain("entry changed");
 });

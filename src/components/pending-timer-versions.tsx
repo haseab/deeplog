@@ -26,10 +26,16 @@ function readRecoveryTimer(url:string) {
   },cache:"no-store"});
 }
 
+// Direct Toggl writes have no durable DeepLog receipt. A confirmed identity is
+// usable, but entry text or timestamps cannot prove that an uncertain save ran.
+const unverifiedTogglCreation=(row:ProtectedVersion)=>browserTrackingBackend()==="toggl"&&row.entryId<0&&!!row.dispatched&&!(row.base&&row.base.id>0);
+
 type Props={sync:ReturnType<typeof useDeviceProtections>;liveIds:Map<number,string>;onRestored:(entryId:number)=>void;onApply?:(row:ProtectedVersion,at:string,choice?:"local"|"saved")=>{acknowledgeDescription?:(before:EntryVersion|null,confirmed:EntryVersion)=>Promise<void>|void;start?:()=>void;rollback:()=>void;dispose?:()=>void;commit:(saved:EntryVersion|null,stopped:EntryVersion|null)=>void|Promise<void>};projects?:Project[];tags?:Tag[];loadedEntries?:TimeEntry[];timeZone?:string;children?:(renderRow:(row:ProtectedVersion,layout?:{fullscreen:boolean})=>React.ReactNode,versions:ProtectedVersion[],hiddenEntries:ReadonlySet<number>)=>React.ReactNode};
 export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[],loadedEntries=[],children,onApply,timeZone=Intl.DateTimeFormat().resolvedOptions().timeZone}:Props) {
   const reviewControls=React.useContext(ReviewControlsContext);
   type RowState={phase?:"queued"|"saving";busy?:boolean;reviewing?:boolean;error?:string;saved?:EntryVersion|null;current?:EntryVersion|null};
+  const [confirmCreation,setConfirmCreation]=React.useState<((confirmed:boolean)=>void)|null>(null);
+  React.useEffect(()=>()=>confirmCreation?.(false),[confirmCreation]);
   const [open,setOpen]=React.useState(false),[selected,setSelected]=React.useState<ProtectedVersion|null>(null);
   const [rowStates,setRowStates]=React.useState<Map<string,RowState>>(()=>new Map());
   const comparisonCache=React.useRef(new Map<string,{saved:EntryVersion|null;current:EntryVersion|null}>());
@@ -130,7 +136,7 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
         if(isRemote(row)){const claimed=await sync.claim(row);sourceId=claimed.id;attempted=forkRecoveryProtection(namespace,claimed);}
         const activeRow=attempted;
         let verified:EntryVersion|null=activeRow.base&&activeRow.base.id>0?activeRow.base:null;
-        if(activeRow.entryId<0&&activeRow.dispatched&&activeRow.createRequestId){
+        if(backend==="deeplog"&&activeRow.entryId<0&&activeRow.dispatched&&activeRow.createRequestId){
           const response=await readRecoveryTimer(`/api/time-entries/requests?requestId=${activeRow.createRequestId}`);
           const result=await readTimerResponse(response,"Earlier timer save") as {entry?:EntryVersion|null;error?:string};
           if(!response.ok||!("entry" in result))throw Error(result.error??"Could not check the earlier save. Your local copy is retained. Try Use local again.");
@@ -192,7 +198,10 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
     const operation=entryMutations.reserve([...peers.map(peer=>peer.entryId),...(snapshot.current?[CURRENT_TIMER_RESOURCE]:[])],async()=>{
       if(localStorage.getItem("toggl_session_token")!==token||browserTrackingBackend()!==backend)throw Error("The tracking account changed. Your choices are kept.");
       const reads=new Map<string,Promise<Response>>();
-      for(const peer of peers)assertSnapshot(await compare(peer,peer.id,reads),peer,snapshot);
+      for(const peer of peers){
+        const inspected=peer.entryId<0&&peer.base&&peer.base.id>0?{...peer,entryId:peer.base.id}:peer;
+        assertSnapshot(await compare(inspected,peer.id,reads),inspected,snapshot);
+      }
       await settle(peers);
       if(optimistic)await optimistic.commit(saved,null);else onRestored(row.entryId);
     },undefined,{kind:"recover",requires:[]});
@@ -217,8 +226,8 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
       inspect={async()=>{
         const saved=new Map<number,EntryVersion>();let current:EntryVersion|null=null;const reads=new Map<string,Promise<Response>>();
         for(const peer of peers){
-          let inspected=peer;
-          if(peer.entryId<0&&peer.dispatched&&peer.createRequestId){
+          let inspected=peer.entryId<0&&peer.base&&peer.base.id>0?{...peer,entryId:peer.base.id}:peer;
+          if(browserTrackingBackend()==="deeplog"&&peer.entryId<0&&peer.dispatched&&peer.createRequestId){
             const response=await readRecoveryTimer(`/api/time-entries/requests?requestId=${peer.createRequestId}`);
             const result=await readTimerResponse(response,"Earlier timer save") as {entry?:EntryVersion|null;error?:string};
             if(!response.ok||!("entry" in result))throw Error(result.error??"Could not check the earlier save.");
@@ -233,6 +242,13 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
         return {saved:[...saved.values()],current};
       }}
       choose={async(choice,snapshot)=>{
+        if(choice&&unverifiedTogglCreation(choice)){
+          const token=localStorage.getItem("toggl_session_token"),backend=browserTrackingBackend();
+          const confirmed=await new Promise<boolean>(resolve=>setConfirmCreation(()=>resolve));
+          setConfirmCreation(null);
+          if(!confirmed)return false;
+          if(localStorage.getItem("toggl_session_token")!==token||browserTrackingBackend()!==backend){updateRow(choice.id,{error:"The tracking account changed. Your choices are kept."});return false;}
+        }
         // History and the review view must dismiss the same entire group. A
         // journal handoff can change IDs while this promise is still pending.
         const key=peers.map(peer=>peer.id).join(":");
@@ -257,6 +273,14 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
   return <>
     {children&&children(renderRow,historyVersions,hiddenEntries)}
     {children ? ((remoteGroups.length>0||sync.error)&&<div className="flex flex-wrap items-center gap-2 border-b px-4 py-3 text-sm text-muted-foreground" data-timer-sync-notice>{missingRemote>0&&<span>{missingRemote} unsaved {missingRemote===1?"timer":"timers"} on other browsers</span>}{sync.error&&<span role="status">{sync.error}</span>}<Button variant="ghost" size="sm" onClick={()=>setOpen(true)}>View sync details</Button></div>) : reviewControls?createPortal(control,reviewControls):control&&<div className={`${count===0&&!sync.error?"hidden sm:block ":""}fixed bottom-[calc(max(0.5rem,env(safe-area-inset-bottom))+7rem)] md:bottom-16 right-4 z-40 rounded-md border bg-background p-2 shadow-sm`} data-pending-timer-fallback>{control}</div>}
+    <Dialog open={!!confirmCreation} onOpenChange={value=>{if(!value){confirmCreation?.(false);setConfirmCreation(null);}}}>
+      <DialogContent><DialogHeader><DialogTitle>Create another timer?</DialogTitle>
+        <DialogDescription>Toggl could not confirm whether the earlier timer was saved. Check Toggl before continuing. Creating this timer may duplicate that earlier save. Choosing a running timer also stops the current timer and keeps its recorded time in history.</DialogDescription>
+      </DialogHeader><div className="flex justify-end gap-2">
+        <Button variant="outline" onClick={()=>confirmCreation?.(false)}>Cancel</Button>
+        <Button onClick={()=>confirmCreation?.(true)}>Create another timer</Button>
+      </div></DialogContent>
+    </Dialog>
     <Dialog open={open} onOpenChange={setOpen}><DialogContent className="max-h-[90dvh] overflow-y-auto p-0 sm:w-[calc(100%-3rem)] sm:max-w-3xl lg:max-w-5xl">
       <DialogHeader className="px-5 pt-6"><DialogTitle>{localCount>0?"Conflicts":"Device sync"}</DialogTitle><DialogDescription>{localCount>0?"Choose the entry to keep in each outlined group. Choosing a running timer stops the current timer; its recorded time stays in history.":sync.remote.length>0?"This browser has no local changes to review. Unsaved timers are still stored in the browsers where they were edited.":"Your changes are saved. Check sync to refresh this browser."}</DialogDescription></DialogHeader>
       {sync.error&&<p role="status" className="px-5 text-sm text-amber-700">{sync.error}</p>}
