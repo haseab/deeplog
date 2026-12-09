@@ -64,6 +64,58 @@ it("suggestions: removes a hovered context without selecting it and closes an em
   }
 });
 
+it.each(["editor", "popover"])("description: Escape dismisses %s suggestions before unfocusing the editor", async (path) => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const storage = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value),
+  });
+  const { rememberDescriptionItems } = await import("./src/lib/description-item-cache");
+  rememberDescriptionItems(["Building - Review navigation"]);
+  const scroll = HTMLElement.prototype.scrollIntoView;
+  HTMLElement.prototype.scrollIntoView = vi.fn();
+  vi.useFakeTimers();
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const onSave = vi.fn();
+  try {
+    await React.act(async () => root.render(React.createElement(ExpandableDescription, {
+      description: "Building - Rev", "data-testid": "escape-editor", onSave,
+    })));
+    await React.act(async () => host.querySelector('[data-testid="escape-editor"]')!.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    await React.act(async () => { vi.advanceTimersByTime(200); });
+    const editor = (host.querySelector(".tiptap") as HTMLElement & { editor: Editor }).editor;
+    await React.act(async () => { editor.commands.insertContent("i"); });
+    expect(document.querySelector('[data-slot="popover-content"]')).not.toBeNull();
+    const editedText = editor.getText();
+    await React.act(async () => {
+      const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+      if (path === "editor") editor.view.dispatchEvent(event);
+      else editor.view.dom.dispatchEvent(event);
+    });
+    await React.act(async () => { vi.advanceTimersByTime(200); });
+    expect(document.querySelector('[data-slot="popover-content"]')).toBeNull();
+    expect(host.querySelector(".tiptap")).toBe(editor.view.dom);
+    expect(document.activeElement).toBe(editor.view.dom);
+    expect(editor.getText()).toBe(editedText);
+    expect(onSave).not.toHaveBeenCalled();
+    await React.act(async () => {
+      editor.view.dom.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(host.querySelector(".tiptap")).toBeNull();
+    expect(host.textContent).toContain("Building - Rev");
+  } finally {
+    await React.act(async () => root.unmount());
+    await React.act(async () => { vi.runOnlyPendingTimers(); });
+    host.remove();
+    HTMLElement.prototype.scrollIntoView = scroll;
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("description: resumes the caret during its pending toast, then opens at the end after submission", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("localStorage", { getItem: () => null, setItem: vi.fn() });
