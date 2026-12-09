@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import subprocess
 import uuid
+import sys
 
 root = Path(__file__).resolve().parents[1]
 database = "deeplog_device_sync_test_" + uuid.uuid4().hex
@@ -65,6 +66,11 @@ try:
     print("tracking-entry-operations.sql: passed", flush=True)
     sql((root / "supabase/tests/tracking-timer-actions.sql").read_text().replace("true,true);", "true,false);"))
     print("tracking-timer-actions.sql: passed after operation migration", flush=True)
+    if "--frontend" in sys.argv:
+        frontend_env = {**env, "DEEPLOG_TEST_DATABASE": database}
+        subprocess.run([str(root / "node_modules/.bin/vitest"), "run", "--config", "vitest.device-sync.config.mts",
+                        "src/lib/device-sync/ledger-integration.test.ts"],
+                       cwd=root, env=frontend_env, check=True)
 finally:
     # Only the random database created by this invocation is removed.
     sql('DROP DATABASE "' + database + '"', "postgres")

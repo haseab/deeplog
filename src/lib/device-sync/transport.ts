@@ -78,17 +78,23 @@ async function performExchange(operation: "list" | "publish" | "resolve" | "ack"
 // messages from other tabs and requests delayed across a disconnect/reload.
 let exchangeQueue:Promise<unknown>=Promise.resolve();
 const deviceExchanges = new EntryWriteOrder();
+function queueProtectionWork<T>(selected: typeof context, run: () => Promise<T>) {
+  const result=exchangeQueue.catch(()=>{}).then(()=>{
+    if(context!==selected)throw new Error("The timer account changed.");
+    return deviceExchanges.run(`protection:${selected?.backend}:${selected?.account}`,run);
+  });
+  exchangeQueue=result;return result;
+}
 export function exchangeProtections(operation: "list" | "publish" | "resolve" | "ack", rows:ProtectedVersion[]=[], acknowledgedLedger?:string) {
   const selected=context;
   const finishQueue=traceSaveStage(`protection.queue.${operation}`,{entryId:rows.length===1?rows[0].entryId??undefined:undefined,count:rows.length});
-  const result=exchangeQueue.catch(()=>{}).then(()=>{
+  return queueProtectionWork(selected,()=>{
     finishQueue();
     if(context!==selected)throw new Error("The timer account changed.");
     if(operation==="ack"&&selected&&localProtections(`${selected.backend}:${selected.account}`).length)throw new Error("Reconcile pending timers before confirming sync.");
     const finish=traceSaveStage(`protection.exchange.${operation}`,{entryId:rows.length===1?rows[0].entryId??undefined:undefined,count:rows.length});
-    return deviceExchanges.run(`protection:${selected?.backend}:${selected?.account}`,()=>performExchange(operation,rows,acknowledgedLedger)).then(value=>{finish();return value;},error=>{finish("failed");throw error;});
+    return performExchange(operation,rows,acknowledgedLedger).then(value=>{finish();return value;},error=>{finish("failed");throw error;});
   });
-  exchangeQueue=result;return result;
 }
 /** Fetch settled timer state before confirming the exact ledger revision.
  * A concurrent edit changes the revision, so the server refuses the old ack.
@@ -153,18 +159,31 @@ export async function discardPendingVersion(row:ProtectedVersion) {
 }
 export async function synchronizeProtections() {
   if(!context)return;
-  const namespace=`${context.backend}:${context.account}`;
+  const selected=context,namespace=`${selected.backend}:${selected.account}`;
   await exchangeProtections("list");
-  const rows=localProtections(namespace).filter(row=>row.device===syncDevice());
-  const releases=rows.filter(row=>row.state==="resolved");
-  for(let i=0;i<releases.length;i+=100)await exchangeProtections("resolve",releases.slice(i,i+100));
-  const active=localProtections(namespace).filter(row=>row.state==="active"&&row.device===syncDevice()&&!row.protectionInvalid);
-  for(let i=0;i<active.length;i+=100)await exchangeProtections("publish",active.slice(i,i+100));
-  // Publish full, account-private copies separately from the compatible ledger.
-  const current=localProtections(namespace).filter(row=>row.state==="active"&&row.device===syncDevice()&&!row.protectionInvalid);
-  for(let i=0;i<current.length;i+=20)await pendingExchange("publish",current.slice(i,i+20));
-  if(!current.length)await pendingExchange("list");
-  await acknowledgeLedger();
+  const rows=()=>localProtections(namespace).filter(row=>row.device===syncDevice());
+  const signature=()=>JSON.stringify(rows().map(pendingSnapshot));
+  // UI edits and save acknowledgements can change the journal while network
+  // requests await responses. Reconcile those changes before declaring this
+  // pass finished, without keeping an actively edited page in an endless loop.
+  for(let pass=0;pass<4;pass++) {
+    if(context!==selected)throw new Error("The timer account changed.");
+    const before=signature();
+    const releases=rows().filter(row=>row.state==="resolved");
+    for(let i=0;i<releases.length;i+=100)await exchangeProtections("resolve",releases.slice(i,i+100));
+    const active=rows().filter(row=>row.state==="active"&&!row.protectionInvalid);
+    for(let i=0;i<active.length;i+=100)await exchangeProtections("publish",active.slice(i,i+100));
+    // Snapshot upload shares the metadata lock, including across browser tabs.
+    // Only send a copy of the exact revision accepted by the ledger. If typing
+    // advanced it during publication, the next pass publishes that revision.
+    await queueProtectionWork(selected,async()=>{
+      const current=rows().filter(row=>row.state==="active"&&!row.protectionInvalid&&
+        shared.some(record=>record.id===row.id&&record.state==="active"&&record.version===row.version));
+      for(let i=0;i<current.length;i+=20)await pendingExchange("publish",current.slice(i,i+20));
+      if(!active.length)await pendingExchange("list");
+    });
+    if(signature()===before){await acknowledgeLedger();return;}
+  }
 }
 /** Called at the network boundary, including immediate actions without an Undo delay. */
 export function reserveProtectedWrite(url: string, init: RequestInit) {
