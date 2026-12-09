@@ -5514,40 +5514,42 @@ export function TimeTrackerTable({
 
       const apiCall = async () => {
         try {
-          const latestEntry =
-            timeEntriesRef.current.find((entry) => entry.id === tempId) ??
-            newEntry;
-          if (!latestEntry) {
-            throw new Error("Pending time entry is no longer available");
-          }
+          const executeStartRequest = async () => {
+            // Read the draft only when the queued POST can begin. A later
+            // timer or description edit may have changed it while waiting.
+            const latestEntry =
+              timeEntriesRef.current.find((entry) => entry.id === tempId) ??
+              newEntry;
+            if (!latestEntry) {
+              throw new Error("Pending time entry is no longer available");
+            }
 
-          pendingCreateEntryIdsRef.current.delete(tempId);
+            pendingCreateEntryIdsRef.current.delete(tempId);
 
-          // Encrypt description if E2EE is enabled and unlocked
-          let finalDescription = latestEntry.description;
+            // Encrypt description if E2EE is enabled and unlocked
+            let finalDescription = latestEntry.description;
 
-          if (
-            encryption.isE2EEEnabled &&
-            encryption.isUnlocked &&
-            !encryption.isEntryEncrypted(tempId)
-          ) {
-            const sessionKey = encryption.getSessionKey();
-            if (sessionKey) {
-              try {
-                finalDescription = encryptDescription(
-                  latestEntry.description,
-                  sessionKey,
-                  tempId
-                );
-                encryption.markEntryEncrypted(tempId);
-              } catch (error) {
-                console.error("[E2EE] Failed to encrypt description:", error);
-                // Continue with unencrypted description if encryption fails
+            if (
+              encryption.isE2EEEnabled &&
+              encryption.isUnlocked &&
+              !encryption.isEntryEncrypted(tempId)
+            ) {
+              const sessionKey = encryption.getSessionKey();
+              if (sessionKey) {
+                try {
+                  finalDescription = encryptDescription(
+                    latestEntry.description,
+                    sessionKey,
+                    tempId
+                  );
+                  encryption.markEntryEncrypted(tempId);
+                } catch (error) {
+                  console.error("[E2EE] Failed to encrypt description:", error);
+                  // Continue with unencrypted description if encryption fails
+                }
               }
             }
-          }
 
-          const executeStartRequest = async () => {
             const previousId = runningEntry
               ? syncQueueRef.current.getRealId(runningEntry.id) ?? runningEntry.id : undefined;
             if (browserTrackingBackend() !== "deeplog" && previousId !== undefined && previousId <= 0)
@@ -5587,7 +5589,7 @@ export function TimeTrackerTable({
             const created = await response.json();
             recordSyncDiagnostic({ event: "timeline.create-response", entryId: created.id,
               fields: { temporaryId: tempId, status: response.status, running: isRunningTimeEntry(created) } });
-            return created;
+            return { createResult: created, latestEntry };
           };
 
           // Multiple Undo toasts may expire together. Serialize their starts
@@ -5602,7 +5604,7 @@ export function TimeTrackerTable({
             () => undefined
           );
 
-          const createResult = await queuedStart;
+          const { createResult, latestEntry } = await queuedStart;
           const createdEntry = createResult.createdEntry ?? createResult;
           const stoppedEntry = createResult.stoppedEntry ?? null;
           createdEntryId = createdEntry.id;
