@@ -343,6 +343,15 @@ export function ExpandableDescription({
           });
         }
 
+        // Dismiss suggestions before a later Escape cancels the edit session.
+        if (event.key === "Escape" && showRecentTimers && completionContext && recentTimersRef.current.length > 0) {
+          event.preventDefault();
+          event.stopPropagation();
+          setShowRecentTimers(false);
+          setHighlightedIndex(0);
+          return true;
+        }
+
         // Handle arrow keys when recent timers popover is open
         if (showRecentTimers) {
           // Handle Cmd/Ctrl + Enter to save and exit even when popover is open
@@ -813,7 +822,8 @@ export function ExpandableDescription({
             }
           );
           event.stopPropagation();
-          cancelEditing();
+          setShowRecentTimers(false);
+          setHighlightedIndex(0);
         }}
       >
         <div
