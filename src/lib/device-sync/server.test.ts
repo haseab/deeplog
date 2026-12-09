@@ -26,7 +26,7 @@ it("groups different session credentials by the same verified user and workspace
   expect(JSON.stringify(mock.rpc.mock.calls)).not.toContain("invented-session");
 });
 it("does not accept another device's identity or a browser-supplied account",async()=>{
-  const response=await publish(request("tracking/protections",laptop,"invented-session-a",{operation:"publish",sequence:1,account:"18:32",rows:[row]}));
+  const response=await publish(request("tracking/protections",laptop,"invented-session-a",{operation:"publish-pending",sequence:1,account:"18:32",snapshots:[{id,device:phone,entryId:41,version:1,state:"active",value,base:value,updatedAt:1}]}));
   expect(response.status).toBe(403);expect(mock.rpc).not.toHaveBeenCalled();
 });
 it("refuses a laptop write when the phone has a published pending version",async()=>{
@@ -50,7 +50,7 @@ it("fails closed when shared protection storage is unavailable",async()=>{
 });
 
 it("rejects snapshot contents rather than persisting unexpected metadata fields",async()=>{
-  const response=await publish(request("tracking/protections",phone,"invented-session-a",{operation:"publish",sequence:1,rows:[{...row,value,base:value,description:"Private draft"}]}));
+  const response=await publish(request("tracking/protections",phone,"invented-session-a",{operation:"publish-pending",sequence:1,snapshots:[{id,device:phone,entryId:41,version:1,state:"active",value,base:value,updatedAt:1,sessionToken:"invented-secret"}]}));
   expect(response.status).toBe(400);expect(mock.rpc).not.toHaveBeenCalled();
 });
 it("does not let a resolved protection authorize a delayed timer write",async()=>{
@@ -183,4 +183,29 @@ it("retains copies if authoritative saved entries cannot be checked",async()=>{
  const entries=savedCleanup([snapshot],[value]);entries.mockRejectedValue(Error("Storage unavailable"));
  await expect(pendingList(request("tracking/pending-versions",laptop))).rejects.toThrow("Storage unavailable");
  expect(mock.rpc.mock.calls.some(([,args])=>args.p_operation==="discard")).toBe(false);
+});
+
+it.each([false,true])("publishes the draft and its protection with one account-scoped transaction (native %s)",async native=>{
+ const snapshot={id,device:phone,entryId:41,version:1,state:"active",value,base:value,updatedAt:1};
+ if(native)mock.native.mockResolvedValue({config:{ownerId:"00000000-0000-4000-8000-000000000096"},client:{rpc:mock.rpc}});
+ mock.rpc.mockResolvedValue({data:{ledger:id,sequence:1,devices:[],versions:[row],pendingVersions:[snapshot]},error:null});
+ const response=await publish(request("tracking/protections",phone,"invented-session-a",{operation:"publish-pending",sequence:1,snapshots:[snapshot],account:"untrusted-account"}));
+ expect(response.status).toBe(200);expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+ expect(mock.rpc).toHaveBeenCalledExactlyOnceWith("tracking_publish_pending",{p_account:native?"deeplog:00000000-0000-4000-8000-000000000096:17:31":"toggl:17:31",p_device:phone,p_rows:[snapshot],p_sequence:1});
+ expect((await response.json()).pendingVersions).toEqual([snapshot]);
+});
+it("refuses old metadata-only clients without creating a blocking record",async()=>{
+ const response=await publish(request("tracking/protections",phone,"invented-session-a",{operation:"publish",sequence:1,rows:[row]}));
+ expect(response.status).toBe(426);expect((await response.json()).code).toBe("DEEPLOG_ATOMIC_PUBLISH_REQUIRED");expect(mock.rpc).not.toHaveBeenCalled();
+});
+it("does not fall back to a separate metadata write when atomic draft storage fails",async()=>{
+ const snapshot={id,device:phone,entryId:41,version:1,state:"active",value,base:value,updatedAt:1};
+ mock.rpc.mockResolvedValue({data:null,error:{code:"XX000"}});
+ const response=await publish(request("tracking/protections",phone,"invented-session-a",{operation:"publish-pending",sequence:1,snapshots:[snapshot]}));
+ expect(response.status).toBe(503);expect(mock.rpc).toHaveBeenCalledOnce();expect(mock.upstream).not.toHaveBeenCalled();
+});
+it("validates the actual snapshot batch byte limit before any transaction",async()=>{
+ const snapshot={id,device:phone,entryId:41,version:1,state:"active",value:{...value,description:"x".repeat(700000)},base:value,updatedAt:1};
+ const response=await publish(request("tracking/protections",phone,"invented-session-a",{operation:"publish-pending",sequence:1,snapshots:[snapshot,snapshot]}));
+ expect(response.status).toBe(413);expect(mock.rpc).not.toHaveBeenCalled();
 });

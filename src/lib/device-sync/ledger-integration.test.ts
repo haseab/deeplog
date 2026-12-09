@@ -71,7 +71,7 @@ beforeEach(()=>{
   if(url.endsWith("/protections")){
    const body=init.body?JSON.parse(String(init.body)):{};
    const response=await (init.method==="POST"?protections:protectionList)(request);
-   if(body.operation==="publish"){const hook=metadataHook;metadataHook=undefined;hook?.();}
+   if(body.operation==="publish-pending"){const hook=metadataHook;metadataHook=undefined;hook?.();}
    return response;
   }
   if(url.endsWith("/pending-versions"))return (init.method==="POST"?pending:pendingList)(request);
@@ -89,7 +89,7 @@ beforeEach(()=>{
 
 test("retains an atomic alignment and blocks its dependent combine for a real foreign protection",async()=>{
  const foreign=crypto.randomUUID(),id=crypto.randomUUID();
- sql(`SELECT tracking_protections(${quote(`deeplog:${owner}:27:37`)},${quote(foreign)},'publish',${quote([{id,device:foreign,entryId:entries[0].id,version:1,scope:"entry",state:"active"}])},1);`);
+ sql(`SELECT tracking_publish_pending(${quote(`deeplog:${owner}:27:37`)},${quote(foreign)},${quote([{id,device:foreign,entryId:entries[0].id,version:1,state:"active",value:entries[0],base:entries[0],updatedAt:1}])},1);`);
  const queue=new EntryMutations(),send=vi.fn();
  const alignment=queue.reserve(entries.map(row=>row.id),()=>saveTimeAlignment(entries.map(row=>({id:row.id,start:row.start,stop:row.stop})),"deeplog-storage"));
  const next=queue.reserve([entries[0].id,entries[1].id],send,undefined,{kind:"combine"});

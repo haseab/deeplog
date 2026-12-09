@@ -20,6 +20,19 @@ export async function protectionStore(session: SessionApiSetup) {
     if (!validLedger(data)) throw new TrackingError("Invalid timer protection response.");
     return data as ProtectionLedger;
   };
+  const publish = async (device: string, rows: ProtectedVersion[], sequence: number) => {
+    const {data,error} = await client.rpc("tracking_publish_pending", {
+      p_account:account,p_device:device,p_rows:rows,p_sequence:sequence,
+    });
+    if(error) throw new TrackingError(error.code === "P0001" || error.code === "40001"
+      ? "The pending timer changed. Refresh the comparison and try again."
+      : "Could not publish the pending timer. Your local copy is retained.",
+      error.code === "P0001" || error.code === "40001" ? 409 : 503);
+    const pendingVersions:unknown=data?.pendingVersions;
+    if(!validLedger(data) || !Array.isArray(pendingVersions) || !pendingVersions.every(validSnapshot))
+      throw new TrackingError("Invalid atomic pending timer response.");
+    return data as ProtectionLedger & {pendingVersions:ProtectedVersion[]};
+  };
   const pending=async(operation:string,device:string,rows:unknown[]=[],choice:{id?:string;version?:number;newId?:string;entryId?:number}={})=>{
     const {data,error}=await client.rpc("tracking_pending_versions",{p_account:account,p_device:device,p_operation:operation,p_rows:rows,p_id:choice.id??null,p_version:choice.version??null,p_new_id:choice.newId??null,p_entry_id:choice.entryId??null});
     if(error)throw new TrackingError(error.code==="P0001"?"This pending version changed. Refresh the comparison and try again.":"Shared pending timers are temporarily unavailable.",error.code==="P0001"?409:503);
@@ -52,5 +65,5 @@ export async function protectionStore(session: SessionApiSetup) {
     }
     return data;
   };
-  return { call,pending };
+  return { call,pending,publish };
 }

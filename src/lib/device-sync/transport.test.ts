@@ -7,8 +7,8 @@ const account="17:31",namespace="toggl:"+account;
 const value=entryVersion({id:41,description:"Example private work",start:"2026-01-01T10:00:00Z",stop:null,duration:-1});
 beforeEach(()=>{localStorage.setItem("toggl_session_token","invented-session-a");setProtectionAccount(account);selectBaselineAccount(namespace);observeEntries([value]);});
 afterEach(()=>{setProtectionAccount("");localStorage.clear();selectBaselineAccount("");vi.unstubAllGlobals();vi.restoreAllMocks();});
-function cloud(){const fetch=vi.fn(async(_url,init:RequestInit)=>{const body=init.body?JSON.parse(String(init.body)):{};return Response.json({account,ledger:"00000000-0000-4000-8000-000000000099",sequence:0,devices:[],versions:body.operation==="publish"?body.rows:[]});});vi.stubGlobal("fetch",fetch);return fetch;}
-it("stores the timer locally but transmits only an explicit metadata allowlist",async()=>{
+function cloud(){const fetch=vi.fn(async(_url,init:RequestInit)=>{const body=init.body?JSON.parse(String(init.body)):{};return Response.json({account,ledger:"00000000-0000-4000-8000-000000000099",sequence:0,devices:[],versions:body.operation==="publish-pending"?body.rows:[]});});vi.stubGlobal("fetch",fetch);return fetch;}
+it("keeps protection metadata content-free within an atomic draft publication",async()=>{
   const fetch=cloud();
   const operation=reserveProtectedWrite("/api/time-entries/41",{method:"PATCH",body:JSON.stringify({start:"2026-01-01T09:00:00Z",stop:null})});
   expect(fetch).not.toHaveBeenCalled();expect(localProtections(namespace)[0].value?.description).toBe(value.description);
@@ -209,4 +209,21 @@ it("advances a queued edit after this tab starts a timer that stops its previous
   expect(pending.base).toEqual(stopped);expect(pending.value?.description).toBe("Edited activity");
   const next=reserveProtectedWrite("/api/time-entries/41",{method:"PATCH",body:JSON.stringify({stop:"2026-01-01T10:59:00Z"})});
   expect(JSON.parse(String((await next.prepare()).body))._deeplog_expected.stop).toBe(stopped.stop);
+});
+
+it("publishes the allowlisted draft in the same request that establishes its protection",async()=>{
+ const fetch=cloud(),row=captureProtection(namespace,41,{...value,description:"Synthetic pending draft"},value);
+ await exchangeProtections("publish",[row]);
+ expect(fetch).toHaveBeenCalledOnce();
+ const body=JSON.parse(String(fetch.mock.calls[0][1].body));
+ expect(body.operation).toBe("publish-pending");expect(body.snapshots).toHaveLength(1);
+ expect(body.snapshots[0]).toMatchObject({id:body.rows[0].id,version:body.rows[0].version,value:{description:"Synthetic pending draft"}});
+ expect(body.snapshots[0]).not.toHaveProperty("writer");expect(body.snapshots[0]).not.toHaveProperty("sharedContent");
+ expect(String(fetch.mock.calls[0][1].body)).not.toContain("invented-session-a");
+});
+it("keeps the draft and sends no timer write if the backend still requires an update",async()=>{
+ const op=reserveProtectedWrite("/api/time-entries/41",{method:"PATCH",body:JSON.stringify({start:value.start})});
+ const fetch=vi.fn(async()=>Response.json({error:"Update or reload DeepLog. Your local copy is retained."},{status:426}));vi.stubGlobal("fetch",fetch);
+ await expect(op.prepare()).rejects.toThrow("reload DeepLog");expect(fetch).toHaveBeenCalledOnce();
+ expect(localProtections(namespace)[0].value).toEqual(value);expect(localProtections(namespace)[0].protectionInvalid).toBeUndefined();
 });

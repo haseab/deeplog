@@ -30,27 +30,42 @@ function nextSequence(namespace:string) {
   localStorage.setItem(key,String(sequence));return sequence;
 }
 async function performExchange(operation: "list" | "publish" | "resolve" | "ack", rows: ProtectedVersion[] = [], acknowledgedLedger?:string) {
+  if(operation==="publish"&&rows.length>20) {
+    let result:SharedProtection[]=[];
+    for(let i=0;i<rows.length;i+=20)result=await performExchange(operation,rows.slice(i,i+20));
+    return result;
+  }
   const selected=context;
   if(!selected)throw new Error("Connect once to verify the timer account before syncing.");
   const namespace=`${selected.backend}:${selected.account}`;
   const wire:SharedProtection[]=[];
+  const snapshots:ProtectedVersion[]=[];
   for(const snapshot of rows) {
     const row=localProtections(namespace).find(d=>d.id===snapshot.id);
     if(!row)throw new Error("This pending timer was already saved or discarded.");
     if(operation==="publish"&&(row.state!=="active"||row.protectionInvalid))throw new Error("Timer protection was released. Recheck the saved timer before saving your local changes.");
     wire.push(sharedMetadata(row));
+    if(operation==="publish")snapshots.push(pendingSnapshot(row));
   }
   const headers=new Headers({"x-toggl-session-token":selected.token??"",[TRACKING_BACKEND_HEADER]:selected.backend,"x-deeplog-device-id":syncDevice()});
   if(operation!=="list")headers.set("Content-Type","application/json");
   const response=await fetch("/api/tracking/protections",{method:operation==="list"?"GET":"POST",headers,
-    ...(operation!=="list"?{body:JSON.stringify({operation,rows:wire,sequence:nextSequence(namespace),...(acknowledgedLedger?{ledger:acknowledgedLedger}:{})})}:{}),cache:"no-store",signal:AbortSignal.timeout(20000)});
+    ...(operation!=="list"?{body:JSON.stringify({operation:operation==="publish"?"publish-pending":operation,rows:wire,...(operation==="publish"?{snapshots}:{}),sequence:nextSequence(namespace),...(acknowledgedLedger?{ledger:acknowledgedLedger}:{})})}:{}),cache:"no-store",signal:AbortSignal.timeout(20000)});
   if(selected!==context||selected.token!==localStorage.getItem("toggl_session_token")||selected.backend!==browserTrackingBackend())throw new Error("The timer account changed. Reopen this view.");
-  const data=await readTimerResponse(response,"Pending timer sync") as ProtectionLedger & {account:string;error?:string};
+  const data=await readTimerResponse(response,"Pending timer sync") as ProtectionLedger & {account:string;error?:string;pendingVersions?:ProtectedVersion[]};
   if(!response.ok) {
     if(response.status===409&&operation==="publish")for(const item of wire){const local=localProtections(namespace).find(d=>d.id===item.id);if(local?.state==="active")putProtection(namespace,{...local,protectionInvalid:true});}
     throw new Error(data.error??"Could not sync timer protection.");
   }
   if(data.account!==selected.account||!validLedger(data))throw new Error("Timer sync returned a different account or invalid ledger metadata.");
+  if(data.pendingVersions!==undefined) {
+    if(!Array.isArray(data.pendingVersions)||!data.pendingVersions.every(validSnapshot))throw new Error("Invalid shared timer copies.");
+    copies=data.pendingVersions;
+  }
+  for(const sent of snapshots) {
+    const local=localProtections(namespace).find(row=>row.id===sent.id&&row.state==="active");
+    if(local)putProtection(namespace,{...local,sharedContent:snapshotContent(sent)});
+  }
   const key=sequenceKey(namespace);localStorage.setItem(key,String(Math.max(data.sequence,Number(localStorage.getItem(key)??0))));
   shared=data.versions;ledger=data;
   if(operation==="resolve")for(const item of wire){const local=localProtections(namespace).find(d=>d.id===item.id);if(local?.state==="resolved"&&local.version===item.version)removeLocalProtection(namespace,item.id);}
@@ -85,12 +100,19 @@ function queueProtectionWork<T>(selected: typeof context, run: () => Promise<T>)
   });
   exchangeQueue=result;return result;
 }
-export function exchangeProtections(operation: "list" | "publish" | "resolve" | "ack", rows:ProtectedVersion[]=[], acknowledgedLedger?:string) {
+export function exchangeProtections(operation: "list" | "publish" | "resolve" | "ack", rows:ProtectedVersion[]=[], acknowledgedLedger?:string, skipSettled=false) {
   const selected=context;
   const finishQueue=traceSaveStage(`protection.queue.${operation}`,{entryId:rows.length===1?rows[0].entryId??undefined:undefined,count:rows.length});
   return queueProtectionWork(selected,()=>{
     finishQueue();
     if(context!==selected)throw new Error("The timer account changed.");
+    // A background batch can wait behind a save that resolves one of its rows.
+    // Explicit timer writes keep the stricter released-protection failure.
+    if(skipSettled&&selected) {
+      const current=localProtections(`${selected.backend}:${selected.account}`);
+      rows=rows.filter(row=>current.some(local=>local.id===row.id&&local.state==="active"&&!local.protectionInvalid));
+      if(!rows.length)return Promise.resolve(sharedProtections());
+    }
     if(operation==="ack"&&selected&&localProtections(`${selected.backend}:${selected.account}`).length)throw new Error("Reconcile pending timers before confirming sync.");
     const finish=traceSaveStage(`protection.exchange.${operation}`,{entryId:rows.length===1?rows[0].entryId??undefined:undefined,count:rows.length});
     return performExchange(operation,rows,acknowledgedLedger).then(value=>{finish();return value;},error=>{finish("failed");throw error;});
@@ -129,19 +151,15 @@ export async function acknowledgeLedger() {
   observeCurrent(running, readVersion);observeEntries(entries, readVersion);
   window.dispatchEvent(new Event("deeplog-timers-reconciled"));
 }
-async function pendingExchange(operation:"list"|"publish"|"claim"|"discard",rows:ProtectedVersion[]=[],choice:Record<string,unknown>={}) {
+async function pendingExchange(operation:"list"|"claim"|"discard",choice:Record<string,unknown>={}) {
  const selected=context;if(!selected)throw new Error("Connect your timer account first.");
  const headers=new Headers({"x-toggl-session-token":selected.token??"",[TRACKING_BACKEND_HEADER]:selected.backend,"x-deeplog-device-id":syncDevice()});
  if(operation!=="list")headers.set("Content-Type","application/json");
- const response=await fetch("/api/tracking/pending-versions",{method:operation==="list"?"GET":"POST",headers,cache:"no-store",signal:AbortSignal.timeout(20000),...(operation!=="list"?{body:JSON.stringify({operation,...choice,...(operation==="publish"?{rows:rows.map(pendingSnapshot)}:{})})}:{})});
+ const response=await fetch("/api/tracking/pending-versions",{method:operation==="list"?"GET":"POST",headers,cache:"no-store",signal:AbortSignal.timeout(20000),...(operation!=="list"?{body:JSON.stringify({operation,...choice})}:{})});
  if(context!==selected||selected.token!==localStorage.getItem("toggl_session_token")||selected.backend!==browserTrackingBackend())throw new Error("The timer account changed.");
  const data=await readTimerResponse(response,"Shared timer versions") as {account:string;versions:ProtectedVersion[];claimed:ProtectedVersion|null;error?:string};
  if(!response.ok)throw new Error(data.error??"Could not sync pending timer copies. Your local copies are retained.");
  if(data.account!==selected.account||!Array.isArray(data.versions)||!data.versions.every(validSnapshot)||(data.claimed!==null&&!validSnapshot(data.claimed)))throw new Error("Invalid shared timer copies.");
- if(operation==="publish")for(const sent of rows){
-  const namespace=`${selected.backend}:${selected.account}`,local=localProtections(namespace).find(row=>row.id===sent.id&&row.state==="active");
-  if(local)putProtection(namespace,{...local,sharedContent:snapshotContent(sent)});
- }
  copies=data.versions;window.dispatchEvent(new Event(PROTECTIONS_CHANGED));return data;
 }
 export async function claimPendingVersion(row:ProtectedVersion):Promise<ProtectedVersion> {
@@ -149,13 +167,13 @@ export async function claimPendingVersion(row:ProtectedVersion):Promise<Protecte
  const namespace=`${selected.backend}:${selected.account}`;
  let entryId=row.entryId;
  if(entryId<0){entryId=-Date.now();while(localProtections(namespace).some(local=>local.entryId===entryId))entryId--;}
- const result=await pendingExchange("claim",[],{id:row.id,version:row.version,newId:crypto.randomUUID(),entryId});
+ const result=await pendingExchange("claim",{id:row.id,version:row.version,newId:crypto.randomUUID(),entryId});
  if(!result.claimed||result.claimed.device!==syncDevice())throw new Error("The pending timer could not be handed off.");
  const local={...result.claimed,writer:syncWriter()};putProtection(namespace,local);
  await exchangeProtections("list");return local;
 }
 export async function discardPendingVersion(row:ProtectedVersion) {
- await pendingExchange("discard",[],{id:row.id,version:row.version});await exchangeProtections("list");
+ await pendingExchange("discard",{id:row.id,version:row.version});await exchangeProtections("list");
 }
 export async function synchronizeProtections() {
   if(!context)return;
@@ -172,16 +190,10 @@ export async function synchronizeProtections() {
     const releases=rows().filter(row=>row.state==="resolved");
     for(let i=0;i<releases.length;i+=100)await exchangeProtections("resolve",releases.slice(i,i+100));
     const active=rows().filter(row=>row.state==="active"&&!row.protectionInvalid);
-    for(let i=0;i<active.length;i+=100)await exchangeProtections("publish",active.slice(i,i+100));
-    // Snapshot upload shares the metadata lock, including across browser tabs.
-    // Only send a copy of the exact revision accepted by the ledger. If typing
-    // advanced it during publication, the next pass publishes that revision.
-    await queueProtectionWork(selected,async()=>{
-      const current=rows().filter(row=>row.state==="active"&&!row.protectionInvalid&&
-        shared.some(record=>record.id===row.id&&record.state==="active"&&record.version===row.version));
-      for(let i=0;i<current.length;i+=20)await pendingExchange("publish",current.slice(i,i+20));
-      if(!active.length)await pendingExchange("list");
-    });
+    for(let i=0;i<active.length;i+=20)await exchangeProtections("publish",active.slice(i,i+20),undefined,true);
+    // Publication is already complete. This read discovers other browsers'
+    // copies and retains authoritative cleanup of drafts that are already saved.
+    await queueProtectionWork(selected,()=>pendingExchange("list"));
     if(signature()===before){await acknowledgeLedger();return;}
   }
 }
