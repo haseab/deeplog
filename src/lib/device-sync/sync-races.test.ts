@@ -10,27 +10,29 @@ const value=entryVersion({id:41,description:"Synthetic activity",start:"2026-01-
 beforeEach(()=>{localStorage.setItem("toggl_session_token","invented-session");setProtectionAccount(account);});
 afterEach(()=>{setProtectionAccount("");localStorage.clear();vi.unstubAllGlobals();});
 
-/** Enforce the real pending-copy RPC's exact ledger-version contract. */
-function cloud(afterMetadata?:()=>void,afterCopy?:()=>void){
+/** Model atomic publication and inject browser edits around its response. */
+function cloud(afterCommit?:()=>void,afterResponse?:()=>void,beforeCommit?:()=>void){
  const records=new Map<string,SharedProtection>(),copies=new Map<string,ProtectedVersion>();
  let intercepted=false;
  vi.stubGlobal("fetch",vi.fn(async(url:string,init:RequestInit)=>{
   const body=init.body?JSON.parse(String(init.body)):{};
   if(url.endsWith("/protections")){
-   if(body.operation==="publish"||body.operation==="resolve")for(const row of body.rows){records.set(row.id,row);if(row.state==="resolved")copies.delete(row.id);}
-   const result=Response.json({account,ledger:"00000000-0000-4000-8000-000000000079",sequence:body.sequence??0,devices:[{id:syncDevice(),acknowledged:true}],versions:[...records.values()]});
-   if(body.operation==="publish"&&!intercepted){intercepted=true;afterMetadata?.();}
-   return result;
-  }
-  if(body.operation==="publish"){
-   for(const row of body.rows){
-    const record=records.get(row.id);
-    if(!record||record.state!=="active"||record.version!==row.version)return Response.json({error:"Pending version changed"},{status:409});
-    const previous=copies.get(row.id);
-    if(previous?.version===row.version&&!isDeepStrictEqual(previous,row))return Response.json({error:"Pending version contents changed"},{status:409});
+   if(body.operation==="publish-pending"){
+    beforeCommit?.();
+    for(const row of body.snapshots){
+     const record=records.get(row.id),previous=copies.get(row.id);
+     if(record&&(record.state!=="active"||record.version>row.version)||previous?.version===row.version&&!isDeepStrictEqual(previous,row))return Response.json({error:"Pending version changed"},{status:409});
+    }
+    for(const row of body.rows)records.set(row.id,row);
+    for(const row of body.snapshots)copies.set(row.id,row);
    }
-   for(const row of body.rows)copies.set(row.id,row);
-   afterCopy?.();
+   if(body.operation==="resolve")for(const row of body.rows){records.set(row.id,row);copies.delete(row.id);}
+   const result=Response.json({account,ledger:"00000000-0000-4000-8000-000000000079",sequence:body.sequence??0,devices:[{id:syncDevice(),acknowledged:true}],versions:[...records.values()],pendingVersions:[...copies.values()]});
+   if(body.operation==="publish-pending"){
+    if(!intercepted){intercepted=true;afterCommit?.();}
+    afterResponse?.();
+   }
+   return result;
   }
   return Response.json({account,versions:[...copies.values()],claimed:null});
  }));return {records,copies};
@@ -68,13 +70,15 @@ it("orders a queued metadata update after the matching recovery copy",async()=>{
  expect(backend.copies.get(row.id)?.value?.duration).toBe(240);
 });
 
-it.each(["metadata","copy"])("recovers after the %s acknowledgement is lost without deleting the local draft",async stage=>{
+it.each(["before commit","after commit"])("retains the local draft when publication fails %s",async stage=>{
  const row=captureProtection(namespace,41,{...value,description:"Synthetic retained draft"},value);
  let interrupted=false;
  const loseResponse=()=>{if(!interrupted){interrupted=true;throw new TypeError("Synthetic lost response");}};
- const backend=cloud(stage==="metadata"?loseResponse:undefined,stage==="copy"?loseResponse:undefined);
+ const backend=cloud(stage==="after commit"?loseResponse:undefined,undefined,stage==="before commit"?loseResponse:undefined);
  await expect(synchronizeProtections()).rejects.toThrow("Synthetic lost response");
  expect(localProtections(namespace).find(copy=>copy.id===row.id)?.value?.description).toBe("Synthetic retained draft");
+ expect(backend.records.has(row.id)).toBe(stage==="after commit");
+ expect(backend.copies.has(row.id)).toBe(stage==="after commit");
  await synchronizeProtections();
  expect(backend.copies.get(row.id)?.value?.description).toBe("Synthetic retained draft");
  expect(backend.copies.get(row.id)?.version).toBe(backend.records.get(row.id)?.version);

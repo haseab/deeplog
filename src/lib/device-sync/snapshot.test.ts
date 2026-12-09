@@ -13,9 +13,12 @@ function cloud(){
  const fetcher=vi.fn(async(url:string,init:RequestInit)=>{
   const body=init.body?JSON.parse(String(init.body)):{};
   if(url.endsWith("/protections")){
-   if(body.operation==="publish")for(const row of body.rows)ledger=[...ledger.filter(item=>item.id!==row.id),row];
+   if(body.operation==="publish-pending") {
+    for(const row of body.rows)ledger=[...ledger.filter(item=>item.id!==row.id),row];
+    for(const row of body.snapshots)copies=[...copies.filter(item=>item.id!==row.id),row];
+   }
    if(body.operation==="resolve")for(const row of body.rows){ledger=[...ledger.filter(item=>item.id!==row.id),row];copies=copies.filter(item=>item.id!==row.id);}
-   return Response.json({account:"17:31",ledger:"00000000-0000-4000-8000-000000000079",sequence:body.sequence??0,devices:[{id:syncDevice(),acknowledged:true}],versions:ledger});
+   return Response.json({account:"17:31",ledger:"00000000-0000-4000-8000-000000000079",sequence:body.sequence??0,devices:[{id:syncDevice(),acknowledged:true}],versions:ledger,pendingVersions:copies});
   }
   let claimed:ProtectedVersion|null=null;
   if(body.operation==="publish")for(const row of body.rows)copies=[...copies.filter(item=>item.id!==row.id),row];
@@ -35,7 +38,7 @@ it("shares an explicit content allowlist, excluding credentials and browser book
 it("publishes an account-private copy that another device can claim without losing its save identity",async()=>{
  const {fetcher}=cloud();const row={...captureProtection(namespace,-41,value,null),createRequestId:crypto.randomUUID()};putProtection(namespace,row);
  await synchronizeProtections();expect(sharedPendingVersions()[0].value).toEqual(value);
- const upload=fetcher.mock.calls.find(([url,init])=>url.endsWith("pending-versions")&&JSON.parse(String(init.body??"{}")).operation==="publish")!;
+ const upload=fetcher.mock.calls.find(([url,init])=>url.endsWith("protections")&&JSON.parse(String(init.body??"{}")).operation==="publish-pending")!;
  expect(String(upload[1].body)).not.toContain("invented-session");expect(String(upload[1].body)).not.toContain('"writer"');
  removeLocalProtection(namespace,row.id);localStorage.setItem("deeplog.sync-device.v1",desktop);
  const claimed=await claimPendingVersion(row);

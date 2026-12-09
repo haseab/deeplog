@@ -484,3 +484,27 @@ Browser modules are published through `@deeplog/frontend`. BB supplies its API,
 credentials, theme, retained-view lifecycle, notification transport and diagnostic
 sinks through host adapters; it does not maintain a separate application control
 tree. Package both hosts from the same clean released source commit.
+
+## Atomic pending timer publication
+
+Pending timer contents and their blocking protection are published together through
+`publish-pending` on `/api/tracking/protections`. The server derives the protection
+metadata from the allowlisted draft and commits both through
+`tracking_publish_pending`. A failed snapshot write rolls back the protection,
+ledger revision and device sequence. A lost response leaves a complete,
+recoverable draft. Drafts remain local before the request succeeds.
+
+The database contract is in
+`supabase/migrations/202612090001_tracking_atomic_pending.sql`. Apply that
+compatibility stage first, deploy the API and browser update (including embedded
+hosts' API adapters and shared frontend), then apply
+`supabase/migrations/202612090002_tracking_require_pending_contents.sql` to disable
+legacy metadata-only publication. New clients use an operation that older
+servers reject before publishing anything. Metadata-only publications from old
+clients require an update/reload; their local drafts are retained. List, resolve,
+acknowledge and existing recovery-copy reads retain their previous contracts.
+The migration does not expire protections or delete pre-existing legacy records.
+
+Run `npm run test:device-sync` and `npm run test:device-sync:db -- --frontend`
+for interrupted publication, rollback, replay, immutable versions and browser
+race coverage. The database runner uses a disposable local database.

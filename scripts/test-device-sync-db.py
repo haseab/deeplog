@@ -66,6 +66,12 @@ try:
     print("tracking-entry-operations.sql: passed", flush=True)
     sql((root / "supabase/tests/tracking-timer-actions.sql").read_text().replace("true,true);", "true,false);"))
     print("tracking-timer-actions.sql: passed after operation migration", flush=True)
+    sql((root / "supabase/migrations/202612090001_tracking_atomic_pending.sql").read_text())
+    sql((root / "supabase/tests/tracking-atomic-rollout.sql").read_text())
+    print("tracking-atomic-rollout.sql: passed", flush=True)
+    sql((root / "supabase/migrations/202612090002_tracking_require_pending_contents.sql").read_text())
+    sql((root / "supabase/tests/tracking-atomic-pending.sql").read_text())
+    print("tracking-atomic-pending.sql: passed", flush=True)
     if "--frontend" in sys.argv:
         frontend_env = {**env, "DEEPLOG_TEST_DATABASE": database}
         subprocess.run([str(root / "node_modules/.bin/vitest"), "run", "--config", "vitest.device-sync.config.mts",
