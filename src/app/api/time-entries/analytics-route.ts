@@ -1,3 +1,4 @@
+import { serializeTimerStart } from "@/lib/serialize-timer-start";
 import { TRACKING_PUSH_ENABLED } from "@/lib/cross-device-sync";
 import { applyTimerAction } from "@/lib/device-sync/timer-action";
 import { protectEntryWrite } from "@/lib/device-sync/guard";
@@ -35,34 +36,6 @@ type Tag = {
   id: number;
   name: string;
 };
-
-// A single app process may receive several start requests when multiple Undo
-// toasts expire together. Keep each user's stop-then-create transaction in
-// order so two requests cannot both observe the same current timer.
-const startQueues = new Map<number, Promise<void>>();
-
-async function serializeTimerStart<T>(
-  userId: number,
-  operation: () => Promise<T>
-): Promise<T> {
-  const previous = startQueues.get(userId) ?? Promise.resolve();
-  let releaseCurrent!: () => void;
-  const currentGate = new Promise<void>((resolve) => {
-    releaseCurrent = resolve;
-  });
-  const queuedGate = previous.catch(() => undefined).then(() => currentGate);
-  startQueues.set(userId, queuedGate);
-
-  await previous.catch(() => undefined);
-  try {
-    return await operation();
-  } finally {
-    releaseCurrent();
-    if (startQueues.get(userId) === queuedGate) {
-      startQueues.delete(userId);
-    }
-  }
-}
 
 async function handleGET(request: NextRequest) {
   try {
