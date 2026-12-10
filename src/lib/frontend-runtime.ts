@@ -16,6 +16,7 @@ export type FrontendConnection = {
 };
 export type DeepLogFrontendHost = {
   hideAppTitle?: boolean;
+  verifyAutomationAccess?: () => Promise<boolean>;
   diagnosticBuild?: string;
   reportTrackerPerformance?: (value:TrackerPerformanceReport)=>void;
   viewport?: "window" | "container";
