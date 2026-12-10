@@ -275,6 +275,8 @@ const MemoizedActionsMenu = React.memo(ActionsMenu, (prevProps, nextProps) => {
 });
 
 // Memoized TableCell wrappers to prevent cell re-renders when only selectedCell changes for other cells
+// Row positions must invalidate every cell: click handlers capture rowIndex even
+// when the entry data and selection appearance stay unchanged after a reorder.
 const MemoizedProjectCell = React.memo(
   function MemoizedProjectCell({
     entry,
@@ -337,6 +339,7 @@ const MemoizedProjectCell = React.memo(
       nextProps.selectedCell?.cellIndex === nextCellIndex;
 
     return (
+      prevProps.rowIndex === nextProps.rowIndex &&
       prevProps.entry.id === nextProps.entry.id &&
       prevProps.entry.project_name === nextProps.entry.project_name &&
       prevProps.entry.project_color === nextProps.entry.project_color &&
@@ -406,6 +409,7 @@ const MemoizedTagCell = React.memo(
       );
 
     return (
+      prevProps.rowIndex === nextProps.rowIndex &&
       prevProps.entry.id === nextProps.entry.id &&
       tagsEqual &&
       prevProps.availableTags === nextProps.availableTags &&
@@ -495,6 +499,7 @@ const MemoizedDescriptionCell = React.memo(
       nextProps.selectedCell?.cellIndex === nextCellIndex;
 
     return (
+      prevProps.rowIndex === nextProps.rowIndex &&
       prevProps.entry.id === nextProps.entry.id &&
       prevProps.entry.description === nextProps.entry.description &&
       prevProps.projects === nextProps.projects &&
@@ -567,6 +572,7 @@ const MemoizedCheckboxCell = React.memo(
     );
 
     const shouldRerender =
+      prevProps.rowIndex !== nextProps.rowIndex ||
       prevIsSelected !== nextIsSelected ||
       prevIsInSelectedRange !== nextIsInSelectedRange ||
       prevProps.shouldShowCheckbox !== nextProps.shouldShowCheckbox;
@@ -611,6 +617,7 @@ const MemoizedDateCell = React.memo(
       nextProps.selectedCell?.cellIndex === cellIndex;
 
     return (
+      prevProps.rowIndex === nextProps.rowIndex &&
       prevProps.entry.id === nextProps.entry.id &&
       prevProps.entry.start === nextProps.entry.start &&
       prevProps.timeZone === nextProps.timeZone &&
@@ -680,6 +687,7 @@ const MemoizedTimeCell = React.memo(
       nextProps.selectedCell?.cellIndex === cellIndex;
 
     return (
+      prevProps.rowIndex === nextProps.rowIndex &&
       prevProps.entry.id === nextProps.entry.id &&
       prevProps.entry.start === nextProps.entry.start &&
       prevProps.entry.stop === nextProps.entry.stop &&
@@ -756,6 +764,7 @@ const MemoizedDurationCell = React.memo(
       nextProps.selectedCell?.cellIndex === cellIndex;
 
     return (
+      prevProps.rowIndex === nextProps.rowIndex &&
       prevProps.entry.id === nextProps.entry.id &&
       prevProps.entry.duration === nextProps.entry.duration &&
       prevProps.entry.start === nextProps.entry.start &&
@@ -832,6 +841,7 @@ const MemoizedActionsCell = React.memo(
       nextProps.selectedCell?.cellIndex === cellIndex;
 
     return (
+      prevProps.rowIndex === nextProps.rowIndex &&
       prevProps.entry.id === nextProps.entry.id &&
       prevProps.entry.stop === nextProps.entry.stop &&
       prevProps.entry.duration === nextProps.entry.duration &&

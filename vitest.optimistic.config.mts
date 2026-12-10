@@ -5,6 +5,7 @@ export default defineConfig({
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
   test: {
     include: [
+      "time-entry-cell-selection.test.tsx",
       "src/lib/automation-access.test.ts",
       "timer-start-race.test.ts",
       "src/lib/tracking-changes.test.ts",
