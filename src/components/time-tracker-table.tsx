@@ -7753,20 +7753,18 @@ export function TimeTrackerTable({
         return;
       }
 
-      // Only Pendant requires a Limitless API key; Retrace opens a local app.
-      const hasLimitlessKey = !!localStorage.getItem("limitless_api_key");
-
       // Cmd+P: Open Limitless pendant page in new tab with selected entry's time range
       if (
-        e.key.toLowerCase() === "p" &&
+        e.code === "KeyP" &&
         (e.metaKey || e.ctrlKey) &&
         !e.shiftKey &&
+        !e.altKey &&
         !isInInput &&
-        selectedCell &&
-        hasLimitlessKey
+        selectedCell
       ) {
         e.preventDefault();
-        const entry = decryptedEntries[selectedCell.rowIndex];
+        e.stopPropagation();
+        const entry = getSelectedCellEntry();
         if (entry) {
           const endDateObj = entry.stop ? new Date(entry.stop) : new Date();
 

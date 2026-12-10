@@ -36,6 +36,7 @@ import { toast } from "@/lib/toast";
 import { useTheme } from "next-themes";
 import { useEncryptionContext } from "@/contexts/encryption-context";
 import { PinDialog } from "@/components/pin-dialog";
+import { verifyAutomationAccess } from "@/lib/automation-access";
 import { useFrontendConnection } from "@/lib/frontend-runtime";
 import { useTimezonePreference } from "@/hooks/use-timezone-preference";
 
@@ -134,14 +135,12 @@ export function AppSettings({
   const [togglSessionToken, setTogglSessionToken] = useState("");
   const [todoistApiKey, setTodoistApiKey] = useState("");
   const [openaiApiKey, setOpenaiApiKey] = useState("");
-  const [adminPassword, setAdminPassword] = useState("");
-  const [isAdminAuthenticated, setIsAdminAuthenticated] = useState(false);
+  const [isAdminAuthenticated, setIsAdminAuthenticated] = useState<boolean | null>(null);
 
   const [showLimitlessApiKey, setShowLimitlessApiKey] = useState(false);
   const [showTogglToken, setShowTogglToken] = useState(false);
   const [showTodoistKey, setShowTodoistKey] = useState(false);
   const [showOpenaiKey, setShowOpenaiKey] = useState(false);
-  const [showAdminPassword, setShowAdminPassword] = useState(false);
 
   // Toast duration setting
   const [toastDuration, setToastDuration] = useState(4000);
@@ -166,23 +165,6 @@ export function AppSettings({
       setTodoistApiKey(localStorage.getItem("todoist_api_key") || "");
       setOpenaiApiKey(localStorage.getItem("openai_api_key") || "");
 
-      // Load and verify admin password
-      const savedPassword = localStorage.getItem("admin_password");
-      if (savedPassword) {
-        setAdminPassword(savedPassword);
-        // Verify the password hash
-        (async () => {
-          const encoder = new TextEncoder();
-          const data = encoder.encode(savedPassword);
-          const hashBuffer = await crypto.subtle.digest('SHA-256', data);
-          const hashArray = Array.from(new Uint8Array(hashBuffer));
-          const hashHex = hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
-
-          const expectedHash = "a2ca63c171e9ef37a617b746e1fab6c1e90ba0089b92bccd7b7884a2e57fc68c";
-          setIsAdminAuthenticated(hashHex === expectedHash);
-        })();
-      }
-
       // Load toast duration setting (default 4000ms)
       const savedDuration = localStorage.getItem("toast_duration");
       if (savedDuration) {
@@ -203,6 +185,16 @@ export function AppSettings({
       document.removeEventListener("keydown", handleKeyDown);
     };
   }, [showLimitlessKey, showTogglKey]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let disposed = false;
+    setIsAdminAuthenticated(null);
+    void verifyAutomationAccess().then(allowed => {
+      if (!disposed) setIsAdminAuthenticated(allowed);
+    });
+    return () => { disposed = true; };
+  }, [isOpen]);
 
   const handleThemeChange = (checked: boolean) => {
     const newTheme = checked ? "dark" : "light";
@@ -762,76 +754,24 @@ export function AppSettings({
                       <div>
                         <h4 className="text-sm font-semibold mb-1 flex items-center gap-2">
                           <Shield className="h-4 w-4" />
-                          Task Automation (Admin Only)
+                          Task Automation
                         </h4>
                         <p className="text-xs text-muted-foreground">
-                          Enter admin password to access API keys for task extraction and transcriptions
+                          API keys for task extraction and transcriptions
                         </p>
                       </div>
 
-                      {/* Admin Password */}
-                      <div className="space-y-3 p-3 rounded-lg border bg-card">
-                        <div>
-                          <Label htmlFor="admin-password" className="text-base font-medium">
-                            Admin Password
-                          </Label>
-                          <p className="text-xs text-muted-foreground mt-1">
-                            Required to view and edit automation API keys
-                          </p>
-                        </div>
-                        <div className="relative">
-                          <Input
-                            id="admin-password"
-                            type={showAdminPassword ? "text" : "password"}
-                            value={adminPassword}
-                            onChange={(e) => {
-                              const value = e.target.value;
-                              setAdminPassword(value);
-
-                              // Hash the password and compare
-                              if (value) {
-                                (async () => {
-                                  const encoder = new TextEncoder();
-                                  const data = encoder.encode(value);
-                                  const hashBuffer = await crypto.subtle.digest('SHA-256', data);
-                                  const hashArray = Array.from(new Uint8Array(hashBuffer));
-                                  const hashHex = hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
-
-                                  console.log('Password hash:', hashHex);
-                                  const expectedHash = "a2ca63c171e9ef37a617b746e1fab6c1e90ba0089b92bccd7b7884a2e57fc68c";
-                                  const isValid = hashHex === expectedHash;
-                                  console.log('Is valid:', isValid);
-                                  setIsAdminAuthenticated(isValid);
-
-                                  if (isValid) {
-                                    localStorage.setItem("admin_password", value);
-                                  } else {
-                                    localStorage.removeItem("admin_password");
-                                  }
-                                })();
-                              } else {
-                                setIsAdminAuthenticated(false);
-                                localStorage.removeItem("admin_password");
-                              }
-                            }}
-                            placeholder="Enter admin password"
-                            className="pr-10"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => setShowAdminPassword(!showAdminPassword)}
-                            className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                          >
-                            {showAdminPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                          </button>
-                        </div>
-                      </div>
+                      {!isAdminAuthenticated && (
+                        <p className="text-xs text-muted-foreground" role="status">
+                          {isAdminAuthenticated === null ? "Checking your session…" : "Sign in to access task automation settings. If you are already signed in, close and reopen Settings to retry verification."}
+                        </p>
+                      )}
 
                       {isAdminAuthenticated && (
                         <div className="space-y-4">
                           <div className="text-xs text-green-600 dark:text-green-400 flex items-center gap-1">
                             <Shield className="h-3 w-3" />
-                            Admin authenticated - API keys visible
+                            Signed in - API keys visible
                           </div>
 
                       {/* Todoist API Key */}
