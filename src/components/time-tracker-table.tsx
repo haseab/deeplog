@@ -7509,7 +7509,9 @@ export function TimeTrackerTable({
       const nativeTarget = e.target instanceof HTMLElement ? e.target : null;
       if (nativeTarget?.closest('[role="dialog"], [role="menu"]') ||
           (nativeTarget?.closest('button, a, summary, [role="button"]') && !nativeTarget.closest('tr[data-entry-id]'))) return;
-      if (e.defaultPrevented || e.isComposing || e.repeat) return;
+      // Held arrows must keep moving the selector and cancel native scrolling.
+      // Continue suppressing repeats for actions such as deleting or starting timers.
+      if (e.repeat && !["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"].includes(e.key)) return;
       // Mobile drawers may have focus on a button or heading, rather than an input.
       if (window.matchMedia("(max-width: 767px)").matches &&
           document.querySelector('[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]')) return;
