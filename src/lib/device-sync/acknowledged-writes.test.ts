@@ -43,3 +43,21 @@ it("does not resurrect a stopped timer when another tab writes an unrelated entr
   expect(baseline(41)).toEqual(stopped);
   expect(localProtections(namespace)[0].base).toEqual(stopped);
 });
+
+it("distinguishes deletion from cache eviction and fences reads started before deletion",async()=>{
+ const {baselineReadVersion,runningBaseline}=await import("./local");
+ const ticket=baselineReadVersion();
+ localStorage.setItem(key,JSON.stringify({device:syncDevice(),revision:2,deleted:[[41,1]],entries:[]}));
+ observeDeviceAcknowledgements(namespace);
+ observeEntries([original],ticket);
+ expect(baseline(41)).toBeNull();
+ expect(runningBaseline()).toBeNull();
+});
+
+it("does not let the receiving tab overwrite a sibling's conflicting interval",()=>{
+ const own=captureProtection(namespace,41,{...original,start:"2026-01-01T09:00:00Z"},original);
+ const stopped={...original,stop:"2026-01-01T11:00:00Z",duration:3600};
+ localStorage.setItem(key,JSON.stringify({device:syncDevice(),revision:1,entries:[stopped]}));
+ observeDeviceAcknowledgements(namespace);
+ expect(localProtections(namespace).find(row=>row.id===own.id)?.base).toEqual(original);
+});

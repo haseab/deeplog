@@ -60,14 +60,14 @@ it("keeps a newer own acknowledgement when an older list response arrives later"
   expect(localProtections(account).find(row => row.id === pending.id)?.value?.start).toBe("2026-01-01T08:00:00Z");
 });
 
-it("advances a different same-device writer's baseline without changing its desired values", async () => {
+it("advances untouched fields with a sibling write", async () => {
   selectBaselineAccount(account); observeEntries([value]);
   const own = captureProtection(account, 41, value, value);
   const other = { ...own, id: crypto.randomUUID(), writer: crypto.randomUUID() };
   putProtection(account, other);
   acknowledgeEntries([{ ...value, start: "2026-01-01T09:00:00Z" }]);
   expect(localProtections(account).find(row => row.id === other.id)?.base).toEqual({ ...value, start: "2026-01-01T09:00:00Z" });
-  expect(localProtections(account).find(row => row.id === other.id)?.value).toEqual(value);
+  expect(localProtections(account).find(row => row.id === other.id)?.value).toEqual({...value,start:"2026-01-01T09:00:00Z"});
 });
 
 
@@ -120,4 +120,19 @@ it("does not resurrect a deletion from an older read",async()=>{
  local.acknowledgeDeletions([value.id]);
  local.observeEntries([value],before);
  expect(local.baseline(value.id)).toBeNull();
+});
+it("does not release a newer edit from a stale review",()=>{
+ const prior=captureProtection(account,41,value,value);
+ const latest=captureProtection(account,41,{...value,description:"Later"},value);
+ expect(()=>resolveLocal(account,prior)).toThrow("newer timer edit");
+ expect(localProtections(account)).toEqual([latest]);
+});
+it("rejects stale cross-tab updates and reactivation of a resolved journal",()=>{
+ const first=captureProtection(account,41,value,value);
+ const next=captureProtection(account,41,{...value,description:"Later"},value);
+ expect(()=>putProtection(account,{...first,sharedAcknowledged:true})).toThrow();
+ expect(()=>putProtection(account,{...first,version:next.version})).toThrow();
+ resolveLocal(account,next);
+ expect(()=>putProtection(account,{...next,version:next.version+2})).toThrow();
+ expect(localProtections(account)[0].state).toBe("resolved");
 });

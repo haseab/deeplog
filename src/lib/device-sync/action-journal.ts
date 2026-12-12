@@ -9,7 +9,7 @@ import {
   type SubmittedAction,
   type ProtectedVersion,
 } from "./model";
-import { matchesSavedVersion } from "./saved-version";
+import { matchesCreationReceipt, matchesSavedVersion } from "./saved-version";
 
 function eligible(row: ProtectedVersion, action: SubmittedAction) {
   const value = row.value,
@@ -58,7 +58,7 @@ export function forgetAction(namespace: string, protection: string, id: string) 
   if (row?.action?.id === id) putProtection(namespace, { ...row, action: undefined });
 }
 
-export async function resumeActions(namespace: string, stillCurrent: () => boolean) {
+export async function resumeActions(namespace: string, stillCurrent: () => boolean, confirmed: (row: ProtectedVersion) => boolean = () => true) {
   if (!namespace.startsWith("deeplog:") || !navigator.onLine) return;
   const token = localStorage.getItem("toggl_session_token");
   const ready = () =>
@@ -69,6 +69,7 @@ export async function resumeActions(namespace: string, stillCurrent: () => boole
   const pending = localProtections(namespace)
     .filter((row) => row.action && row.device === syncDevice())
     .sort((a, b) => a.action!.sequence - b.action!.sequence);
+  let failure: unknown;
   for (const candidate of pending) {
     if (!ready()) return;
     await entryWriteOrder.run(namespace, async () => {
@@ -77,7 +78,7 @@ export async function resumeActions(namespace: string, stillCurrent: () => boole
         !ready() ||
         !row?.action ||
         row.action.id !== candidate.action?.id ||
-        !eligible(row, row.action)
+        !confirmed(row) || !eligible(row, row.action)
       )
         return;
       const { id, writer, sequence, body } = row.action;
@@ -121,14 +122,13 @@ export async function resumeActions(namespace: string, stillCurrent: () => boole
       if (
         eligible(latest, latest.action) &&
         latest.value &&
-        matchesSavedVersion(
-          { ...latest.value, id: start ? entry.id : latest.entryId },
-          entryVersion(entry),
-        )
+        (start ? matchesCreationReceipt(latest.value,entryVersion(entry),!body.stop)
+          : matchesSavedVersion(latest.value,entryVersion(entry)))
       )
         resolveLocal(namespace, latest);
       else forgetAction(namespace, row.id, id);
       window.dispatchEvent(new Event("deeplog-timers-reconciled"));
-    });
+    }).catch(error=>{failure??=error;});
   }
+  if(failure)throw failure;
 }

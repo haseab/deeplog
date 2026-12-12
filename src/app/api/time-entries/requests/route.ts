@@ -10,5 +10,13 @@ export const GET=trackingRoute(async(request:NextRequest)=>{
   if(!store)return Response.json({error:"Save verification requires DeepLog storage."},{status:501});
   const receipt=await store.rpc("tracking_creation_receipt",{p_key:requestId}) as {entry_id:number|null};
   const entry=receipt.entry_id?(await store.entries(q=>q.eq("legacy_id",receipt.entry_id!).limit(1)))[0]??null:null;
-  return Response.json({entry},{headers:{"Cache-Control":"no-store"}});
+  // A draft may have changed after its first send. Recover its actual initial
+  // values separately from the current saved row, which may already be stopped.
+  let original;
+  if(entry?.workspace_id){
+    const receipts=await store.rpc("tracking_creation_results",{p_workspace:entry.workspace_id,p_keys:[requestId]}) as Record<string,typeof entry & {boundedStart?:boolean}>;
+    const created=receipts[requestId.toLowerCase()];
+    if(created?.id===entry.id)original=created.boundedStart?{...created,stop:null,duration:-1}:created;
+  }
+  return Response.json({entry,original},{headers:{"Cache-Control":"no-store"}});
 });

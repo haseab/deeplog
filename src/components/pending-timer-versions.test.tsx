@@ -348,3 +348,28 @@ it("automatically clears a creation when the verified saved identity and content
  expect(sync.resolve).toHaveBeenCalledWith(row);
  expect(desktop()).toHaveLength(0);expect(writes()).toHaveLength(0);
 });
+
+it("recovers a description after a lost start response without reactivating the stopped timer",async()=>{
+ namespace="deeplog:17:31";
+ localStorage.setItem("toggl_session_token","deeplog-storage");
+ const original={...saved,stop:null,duration:-1};
+ const row={...draft({...original,id:-41,description:"Updated"},null),dispatched:true,createRequestId:crypto.randomUUID()};
+ putProtection(namespace,row);
+ api.mockImplementation(async(url,init)=>Response.json(init?.method?{...saved,description:"Updated"}:
+   url.includes("/requests?")?{entry:saved,original}:url.endsWith("/current")?{entry:current}:saved));
+ await mount([row]);await choose();
+ expect(writes()).toHaveLength(1);
+ expect(writes()[0][0]).toBe("/api/time-entries/41");
+ expect(JSON.parse(writes()[0][1].body)).toEqual({description:"Updated"});
+});
+
+it("distinguishes cleanup failure from a rejected save and never rolls back a confirmed choice",async()=>{
+ const rollback=vi.fn(),commit=vi.fn();
+ const {sync}=await mount([draft()],true,()=>({rollback,commit}));
+ sync.discardSaved.mockRejectedValueOnce(new Error("Unable to release"));
+ await choose();
+ expect(writes()).toHaveLength(1);
+ expect(commit).toHaveBeenCalledOnce();
+ expect(rollback).not.toHaveBeenCalled();
+ expect(node.textContent).toContain("The timer was saved.");
+});

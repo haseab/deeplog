@@ -67,3 +67,12 @@ it("keeping the saved version does not optimistically stop another current timer
  expect(result.find(row=>row.id===42)?.stop).toBe("");
  expect(result.find(row=>row.id===preview.entry.id)?.recoverySaving).toBe(true);
 });
+
+it("restores an unrelated running timer when recovery confirms only a metadata edit",async()=>{
+ const {settleRecovery}=await import("./recovery-preview");
+ const current=entry(42,"2026-01-01T10:00:00Z");
+ const proposed=previewRecovery([current],[preview]);
+ const confirmed={...preview.entry,id:43,tempId:preview.entry.id,stop:"2026-01-01T11:30:00Z",duration:1800};
+ const result=settleRecovery(proposed,[current],proposed,[confirmed]);
+ expect(result.find(row=>row.id===42)).toMatchObject({stop:"",duration:0,recoverySaving:false});
+});

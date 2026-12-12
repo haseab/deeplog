@@ -1,3 +1,4 @@
+import { applyFields, changedFields } from "./saved-version";
 import { auditProtection, auditTimer } from "../timer-audit";
 import { entryVersion, validVersion, validProtection, type EntryVersion, type ProtectedVersion } from "./model";
 export const PROTECTIONS_DIRTY = "deeplog-protections-dirty";
@@ -43,16 +44,36 @@ export function putProtection(account: string, row: ProtectedVersion) {
   // A storage failure is surfaced; pending versions are never silently evicted.
   const key = prefix + account + ":" + row.id;
   const serialized = JSON.stringify(row);
-  const changed = localStorage.getItem(key) !== serialized;
+  const previous=localStorage.getItem(key);
+  if(previous){
+    const prior:unknown=JSON.parse(previous);
+    if(!validProtection(prior) || prior.version>row.version ||
+       (prior.state==="resolved" && row.state!=="resolved") ||
+       (prior.version===row.version && JSON.stringify(prior.value)!==JSON.stringify(row.value)))
+      throw new Error("A different timer version is already saved locally. Review the latest copy.");
+  }
+  const changed = previous !== serialized;
   localStorage.setItem(key, serialized);
   if (changed) auditProtection(row);
 }
-export function captureProtection(account: string, entryId: number, value: EntryVersion | null, base: EntryVersion | null) {
+export function rebaseProtection(row:ProtectedVersion,base:EntryVersion):ProtectedVersion {
+  if(!row.base || !row.value || row.entryId<=0 || row.value.id!==base.id || row.base.id!==base.id)
+    return {...row,base,version:row.version+1};
+  const edits=row.changedFields??changedFields(row.base,row.value);
+  const value=applyFields(base,row.value,edits);
+  return {...row,base,value,changedFields:changedFields(base,value),version:row.version+1};
+}
+export function captureProtection(account: string, entryId: number, value: EntryVersion | null, base: EntryVersion | null, rendered?:EntryVersion) {
   const device = syncDevice();
   const old = localProtections(account).find(d => d.device === device && d.writer === syncWriter() && d.entryId === entryId && !d.queuedWrite && d.state === "active");
+  // A stale render after a sibling save must not turn untouched fields
+  // back into edits. Apply only changes since the last displayed snapshot.
+  if(old?.value && value && rendered && entryId>0 && rendered.id===entryId)
+    value=applyFields(old.value,value,changedFields(rendered,value));
   if (old && JSON.stringify(old.value) === JSON.stringify(value)) return old;
   const row: ProtectedVersion = { ...old, id: old?.id ?? crypto.randomUUID(), device, writer:syncWriter(), entryId,
     version: (old?.version ?? 0) + 1, state: "active", value, base: old?.base ?? base, runningBase: old?.runningBase ?? runningBaseline(), updatedAt: Date.now() };
+  row.changedFields=row.base && value && entryId>0 ? changedFields(row.base,value) : undefined;
   putProtection(account, row);
   return row;
 }
@@ -67,6 +88,10 @@ export function removeLocalProtection(account:string,id:string) {
   if (row) auditProtection(row, "protection-removed");
 }
 export function resolveLocal(account: string, row: ProtectedVersion) {
+  const current=localProtections(account).find(item=>item.id===row.id);
+  if(!current || current.state==="resolved")return;
+  if(current.version!==row.version || JSON.stringify(current.value)!==JSON.stringify(row.value))
+    throw new Error("A newer timer edit is still pending. Review the latest version.");
   putProtection(account,resolvedMetadata({...row,version:row.version+1,updatedAt:Date.now()}));
   window.dispatchEvent(new Event(PROTECTIONS_DIRTY));
 }
@@ -82,7 +107,8 @@ export function recheckLocalProtection(account:string,row:ProtectedVersion,base:
     state:"active",...(current.queuedWrite?{queuedWrite:true}:{}),value:current.value&&{...current.value,id:entryId},base,runningBase:runningBaseline(),updatedAt:Date.now(),
     // Explicit Use local creates a new attempt after checking the original save.
     // Ordinary reviews preserve a dispatched request identity and uncertainty.
-    ...(renewCreation?{createRequestId:crypto.randomUUID()}:current.dispatched?{dispatched:true,...(current.createRequestId?{createRequestId:current.createRequestId}:{})}:{})};
+    ...(renewCreation?{createRequestId:!recreateMissing && entryId<0 && account.startsWith("deeplog:") && current.createRequestId
+      ?current.createRequestId:crypto.randomUUID()}:current.dispatched?{dispatched:true,...(current.createRequestId?{createRequestId:current.createRequestId}:{})}:{})};
   // Persist the pending contents before removing the superseded local copy.
   putProtection(account,fresh);resolveLocal(account,current);return fresh;
 }
@@ -125,7 +151,7 @@ export function observeEntries(rows: (Partial<EntryVersion> & {id:number;revisio
   }
 }
 /** Only our confirmed writes may advance a pending edit's base. Reads cannot rebase it. */
-export function acknowledgeEntries(rows: (Partial<EntryVersion> & {id:number; revision?:unknown; _deeplog_write?: {writer?:string;sequence?:number}})[]) {
+export function acknowledgeEntries(rows: (Partial<EntryVersion> & {id:number; revision?:unknown; _deeplog_write?: {writer?:string;sequence?:number}})[], fromSibling=false) {
   const versions = rows.filter(row => {
     if (!validVersion(entryVersion(row)) || olderRevision(row)) return false;
     const origin = row._deeplog_write;
@@ -148,20 +174,26 @@ export function acknowledgeEntries(rows: (Partial<EntryVersion> & {id:number; re
     const base = confirmed.get(pending.entryId);
     // An acknowledgement from a sibling tab cannot authorize overwriting
     // another edit of that field. Leave its comparison base intact.
-    if(base && pending.base && pending.writer!==syncWriter()){
-      const prior=pending.base, intent=pending.value;
-      if(!intent || (["description","project_id","tag_ids","start","stop"] as const).some(field=>
-        JSON.stringify(prior[field])!==JSON.stringify(intent[field]) &&
-        JSON.stringify(prior[field])!==JSON.stringify(base[field]) &&
-        JSON.stringify(intent[field])!==JSON.stringify(base[field])))continue;
+    if(base && pending.base && (fromSibling || pending.writer!==syncWriter())){
+      if(!pending.value)continue;
+      const edited=changedFields(pending.base,pending.value);
+      const advanced=changedFields(pending.base,base);
+      const differs=changedFields(pending.value,base);
+      // A queued edit may already incorporate a split boundary. Every
+      // boundary changed by the sibling must match the draft in that case.
+      const intervalCompatible=(Date.parse(pending.base.start)===Date.parse(base.start) ||
+        Date.parse(pending.value.start)===Date.parse(base.start)) &&
+        (pending.base.stop===base.stop || pending.value.stop===base.stop);
+      if(edited.some(field=>advanced.includes(field)&&differs.includes(field) &&
+        (field!=="time" || !intervalCompatible)))continue;
     }
     if (base && JSON.stringify(base) !== JSON.stringify(pending.base))
-      putProtection(baselineAccount, { ...pending, base, version: pending.version + 1 });
+      putProtection(baselineAccount, rebaseProtection(pending,base));
   }
   return versions;
 }
 /** Advance this device's queued edits after its own successful split.
- * Acknowledgement updates the comparison base, never the pending desired value.
+ * Acknowledgements preserve edited fields and advance untouched fields.
  * Ordinary network reads cannot use this path: foreign changes still conflict.
  */
 export function acknowledgeSplitEntries(rows: EntryVersion[]) { acknowledgeEntries(rows); }
