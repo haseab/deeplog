@@ -3,7 +3,16 @@ export type EntryVersion = {
   id: number; description: string; start: string; stop: string | null;
   duration: number; project_id: number | null; tag_ids: number[];
 };
+// Local only. Never persist a session, arbitrary URL, request headers or a
+// callback. Reissue only native, explicitly submitted actions with a receipt key.
+export type SubmittedAction = {
+  id:string; writer:string; sequence:number; protection:string;
+  body: { _deeplog_action:"start"|"stop"; start?:string; stop?:string; description?:string;
+    project_id?:number|null; tag_ids?:number[] };
+};
+
 export type ProtectedVersion = {
+  action?:SubmittedAction;
   id: string; device: string; writer?: string; createRequestId?: string; dispatched?: boolean; creationUncertain?: boolean; entryId: number; version: number;
   queuedWrite?: boolean; state: "active" | "resolved"; value: EntryVersion | null;
   base: EntryVersion | null; runningBase?: EntryVersion | null; updatedAt: number;

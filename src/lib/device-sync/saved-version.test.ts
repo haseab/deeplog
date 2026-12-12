@@ -20,3 +20,20 @@ it("does not infer deletion or uncertain creation success from another saved tim
  expect(matchesSavedVersion(null,saved)).toBe(false);
  expect(matchesSavedVersion({...saved,id:-41},saved)).toBe(false);
 });
+
+it("keeps a remote stop and a different project when recovering a description",async()=>{
+ const {mergeEntryIntent}=await import("./saved-version");
+ const base={...saved,stop:null,duration:-1,project_id:null};
+ expect(mergeEntryIntent(base,{...base,description:"Updated"},saved)).toEqual({...saved,description:"Updated"});
+ expect(mergeEntryIntent(base,{...base,description:"Updated",project_id:9},saved).project_id).toBe(9);
+});
+
+it("settles a confirmed description even after a later stop without losing a different edit",async()=>{
+ const {savedIntent}=await import("./saved-version");
+ const base={...saved,description:"Before",stop:null,duration:-1};
+ const desired={...base,description:saved.description};
+ expect(savedIntent(base,desired,saved)).toBe(true);
+ expect(savedIntent(base,{...desired,project_id:12},saved)).toBe(false);
+ expect(savedIntent(base,base,saved)).toBe(false);
+ expect(savedIntent(null,desired,saved)).toBe(false);
+});

@@ -31,3 +31,15 @@ it("bounds the shared cache and refuses another logical device's acknowledgement
   const value=JSON.parse(localStorage.getItem(key)!);value.device=crypto.randomUUID();localStorage.setItem(key,JSON.stringify(value));
   expect(deviceAcknowledgements(namespace)).toEqual([]);
 });
+
+it("does not resurrect a stopped timer when another tab writes an unrelated entry",()=>{
+  publishDeviceAcknowledgements(namespace,[original]);
+  const stopped={...original,stop:"2026-01-01T10:01:00Z",duration:60};
+  observeEntries([stopped]);
+  captureProtection(namespace,41,{...stopped,description:"Pending"},stopped);
+  const cache=JSON.parse(localStorage.getItem(key)!);
+  localStorage.setItem(key,JSON.stringify({...cache,revision:2,entries:[original,{...stopped,id:42}]}));
+  observeDeviceAcknowledgements(namespace);
+  expect(baseline(41)).toEqual(stopped);
+  expect(localProtections(namespace)[0].base).toEqual(stopped);
+});

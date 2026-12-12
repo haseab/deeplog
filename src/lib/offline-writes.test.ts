@@ -67,3 +67,10 @@ it("does not retry temporary direct Toggl failures",async()=>{
   const send=vi.fn(async()=>new Response("",{status:503}));
   expect((await connectedWrite(send,{native:false,validate:()=>{}})).status).toBe(503);expect(send).toHaveBeenCalledOnce();
 });
+it("releases the queue after repeated online transport failures",async()=>{
+ vi.useFakeTimers();
+ const send=vi.fn(async()=>{throw new TypeError("Disconnected");});
+ const rejected=expect(connectedWrite(send,{native:true,validate:()=>{}})).rejects.toThrow("Disconnected");
+ await vi.advanceTimersByTimeAsync(16000);await rejected;
+ expect(send).toHaveBeenCalledTimes(4);expect(offlineWriteCount()).toBe(0);
+});

@@ -1,13 +1,14 @@
 "use client";
 import * as React from "react";
+import { resumeActions } from "@/lib/device-sync/action-journal";
 import { auditTimer } from "@/lib/timer-audit";
 import type { TimeEntry } from "@/types";
 import { entrySaveFeedback, clearSaveFeedback } from "@/lib/save-feedback";
-import { matchesSavedVersion } from "@/lib/device-sync/saved-version";
+import { savedIntent } from "@/lib/device-sync/saved-version";
 import { browserTrackingBackend } from "@/lib/tracking-backend";
-import { baseline, captureProtection, localProtections, resolveLocal, syncDevice, syncWriter, selectBaselineAccount, PROTECTIONS_DIRTY } from "@/lib/device-sync/local";
+import { journalDamaged, baseline, captureProtection, localProtections, resolveLocal, syncDevice, syncWriter, selectBaselineAccount, PROTECTIONS_DIRTY } from "@/lib/device-sync/local";
 import { entryVersion, type ProtectedVersion, type SharedProtection } from "@/lib/device-sync/model";
-import { synchronizeProtections, sharedPendingVersions, claimPendingVersion, discardPendingVersion, PROTECTIONS_CHANGED, setProtectionAccount, sharedProtections, protectionLedger } from "@/lib/device-sync/transport";
+import { choosePendingBatch, synchronizeProtections, sharedPendingVersions, claimPendingVersion, discardPendingVersion, PROTECTIONS_CHANGED, setProtectionAccount, sharedProtections, protectionLedger } from "@/lib/device-sync/transport";
 
 export function useDeviceProtections(account: string, entries: TimeEntry[], statuses: Map<number,string>, encode: (entry: TimeEntry) => string, release?: (id:number) => void) {
   const [versions,setVersions]=React.useState<ProtectedVersion[]>([]);
@@ -33,6 +34,7 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
         published.current.set(key,signature);set(value);
       };
       const local=localProtections(namespace);
+      if(journalDamaged(namespace))setError("A damaged pending timer was retained for recovery. Other timers can still sync.");
       const ledger=protectionLedger();
       publish("local",local.filter(row=>row.state==="active"),setVersions);
       // A stale full-copy response can outlive local settlement and its later
@@ -72,7 +74,7 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
         if (row.queuedWrite || row.state !== "active" || row.device !== syncDevice() ||
             ["pending", "syncing", ...(released?[]:["error"])].includes(statuses.get(row.entryId) ?? "")) continue;
         const saved = baseline(row.entryId);
-        if (saved && matchesSavedVersion(row.value, saved)) {
+        if (saved && savedIntent(row.base,row.value, saved)) {
           auditTimer("reconciled", row.entryId, { protectionId: row.id, protectionVersion: row.version, reason: "saved-match" });
           resolveLocal(namespace, row);
           if(released){clearSaveFeedback(row.entryId);seen.current.delete(row.entryId);live.current.release?.(row.entryId);}
@@ -92,7 +94,11 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
       if(disposed||!navigator.onLine||document.visibilityState==="hidden")return;
       if(inflight){queued=true;return;}
       inflight=true;
-      try{await synchronizeProtections();if(!disposed){setError("");refresh();}}
+      try{
+        await synchronizeProtections();
+        if(!disposed)await resumeActions(namespace,()=>!disposed && live.current.account===account);
+        if(!disposed){setError("");refresh();}
+      }
       catch(e){if(!disposed)setError(e instanceof Error?e.message:"Timer protection could not sync.");}
       finally{inflight=false;if(queued&&!disposed){queued=false;queueMicrotask(()=>void run());}}
     };
@@ -105,7 +111,7 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
     window.addEventListener("online",visible);window.addEventListener("focus",visible);window.addEventListener("storage",changed);
     document.addEventListener("visibilitychange",visible);refresh();void run();
     return()=>{ auditTimer("lifecycle", undefined, { reason: "disposed" }); for (const event of ["online","offline","focus"]) window.removeEventListener(event,lifecycle); document.removeEventListener("visibilitychange",lifecycle); disposed=true;clearInterval(timer);window.removeEventListener("deeplog-protection-settled",settled);window.removeEventListener(PROTECTIONS_CHANGED,changed);window.removeEventListener(PROTECTIONS_DIRTY,localChanged);window.removeEventListener("online",visible);window.removeEventListener("focus",visible);window.removeEventListener("storage",changed);document.removeEventListener("visibilitychange",visible);};
-  },[account,refresh]);
+  },[account,namespace,refresh]);
   const resolve=async(row:ProtectedVersion)=>{
     setBusy(true);
     try {
@@ -135,5 +141,5 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
     catch(e){setError(e instanceof Error?e.message:"Could not check device sync.");}
     finally{checkingRef.current=false;setChecking(false);}
   };
-  return {account,versions,remote,remoteVersions,claim:claimPendingVersion,resolveRemote:discardPendingVersion,waitingFor,error,busy,resolve,discardSaved,checkSync,checking,device:account?syncDevice():""};
+  return {account,versions,remote,remoteVersions,chooseBatch:choosePendingBatch,claim:claimPendingVersion,resolveRemote:discardPendingVersion,waitingFor,error,busy,resolve,discardSaved,checkSync,checking,device:account?syncDevice():""};
 }

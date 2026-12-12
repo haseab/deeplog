@@ -3,11 +3,15 @@ import { entryVersion, validVersion, type EntryVersion } from "./model";
 
 const prefix = "deeplog.confirmed-entry-writes.v1:";
 const observed = new Map<string, number>();
+const seen = new Map<string,Map<number,string>>();
+function remember(namespace:string, rows:EntryVersion[]) {
+  seen.set(namespace,new Map(rows.map(row=>[row.id,JSON.stringify(row)])));
+}
 function revision(namespace: string) {
   try { const value=JSON.parse(localStorage.getItem(prefix+namespace)??"null"); return Number.isSafeInteger(value?.revision) ? value.revision as number : 0; }
   catch { return 0; }
 }
-export function selectDeviceAcknowledgements(namespace: string) { observed.set(namespace, revision(namespace)); }
+export function selectDeviceAcknowledgements(namespace: string) { observed.set(namespace, revision(namespace));remember(namespace,deviceAcknowledgements(namespace)); }
 /** Shared only inside this device's account storage; never a network baseline. */
 export function deviceAcknowledgements(namespace: string): EntryVersion[] {
   try {
@@ -20,18 +24,21 @@ export function observeDeviceAcknowledgements(namespace: string) {
   const current=revision(namespace);
   if (observed.get(namespace) === current) return [];
   observed.set(namespace,current);
-  const rows = deviceAcknowledgements(namespace);
+  const all=deviceAcknowledgements(namespace);
+  const previous=seen.get(namespace);
+  const rows=all.filter(row=>previous?.get(row.id)!==JSON.stringify(row));
+  remember(namespace,all);
   if (rows.length) acknowledgeEntries(rows);
   return rows;
 }
-export function publishDeviceAcknowledgements(namespace: string, rows: EntryVersion[], deletedIds: number[] = []) {
+export function publishDeviceAcknowledgements(namespace: string, rows: (EntryVersion & {revision?:string})[], deletedIds: number[] = []) {
   if (typeof localStorage === "undefined" || !rows.length && !deletedIds.length) return;
   try {
     const all = new Map(deviceAcknowledgements(namespace).map(row => [row.id, row]));
     for (const id of deletedIds) all.delete(id);
-    for (const row of rows) if (validVersion(row)) { all.delete(row.id); all.set(row.id, entryVersion(row)); }
+    for (const row of rows) if (validVersion(row)) { all.delete(row.id); all.set(row.id, {...entryVersion(row),...(row.revision?{revision:row.revision}:{})}); }
     const next=revision(namespace)+1;
     localStorage.setItem(prefix + namespace, JSON.stringify({ device: syncDevice(), revision: next, entries: [...all.values()].slice(-256) }));
-    observed.set(namespace,next);
+    observed.set(namespace,next);remember(namespace,[...all.values()].slice(-256));
   } catch { /* A committed write must not fail because an acknowledgement cache is full. */ }
 }

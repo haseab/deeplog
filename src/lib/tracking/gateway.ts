@@ -1,6 +1,6 @@
 import { trackingStore, trackingRequest } from "./runtime";
 /** Compatibility transport for existing route handlers; private storage remains authoritative. */
-export async function trackingFetch(input:string|URL|Request,init?:RequestInit):Promise<Response|null>{
+export async function trackingFetch(input:string|URL|Request,init?:RequestInit,expectedFields?:object):Promise<Response|null>{
  const url=new URL(input instanceof Request?input.url:String(input));
  if(!["track.toggl.com","api.track.toggl.com"].includes(url.hostname))return null;
  const store=await trackingStore();if(!store)return null;
@@ -35,6 +35,7 @@ export async function trackingFetch(input:string|URL|Request,init?:RequestInit):
  if(["POST","PUT","PATCH","DELETE"].includes(method)&&(entry||metadata)){
   const scope=trackingRequest.getStore()!;const body=method==="DELETE"?{}:JSON.parse(String(init?.body??"{}"));
   if(entry){
+   if(expectedFields)body._deeplog_fields=expectedFields;
    const device=scope.request.headers.get("x-deeplog-device-id");
    const protection=scope.request.headers.get("x-deeplog-protection-id");
    if(device)body._deeplog_device=device;

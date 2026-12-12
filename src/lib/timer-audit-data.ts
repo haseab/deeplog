@@ -3,7 +3,7 @@ export const TIMER_AUDIT_EVENTS = ["protection-saved", "protection-removed", "ba
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ids = new Set(["protectionId", "originDevice", "originWriter", "ledgerId", "groupId"]);
 const numbers = new Set(["protectionVersion", "baseEntryId", "runningBaseId", "readVersion", "acknowledgement", "ledgerSequence", "activeCount", "resolvedCount", "deviceCount", "waitingCount", "copyCount", "remoteVersion", "candidateCount", "detailLimit", "currentEntryId", "retryDelay", "attempt", "status"]);
-const booleans = new Set(["queuedWrite", "dispatched", "uncertain", "invalid", "sharedAcknowledged", "running", "deleted", "saved", "accepted", "temporary", "online", "aborted", "native", "startDiffers", "stopDiffers", "durationDiffers", "descriptionDiffers", "projectDiffers", "tagsDiffer", "identityMatches"]);
+const booleans = new Set(["resumed","queuedWrite", "dispatched", "uncertain", "invalid", "sharedAcknowledged", "running", "deleted", "saved", "accepted", "temporary", "online", "aborted", "native", "startDiffers", "stopDiffers", "durationDiffers", "descriptionDiffers", "projectDiffers", "tagsDiffer", "identityMatches"]);
 const enums: Record<string, readonly string[]> = {
   state: ["active", "resolved"], source: ["read", "write"],
   exchange: ["list", "publish", "resolve", "ack"],

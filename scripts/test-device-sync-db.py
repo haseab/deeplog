@@ -72,6 +72,9 @@ try:
     sql((root / "supabase/migrations/202612090002_tracking_require_pending_contents.sql").read_text())
     sql((root / "supabase/tests/tracking-atomic-pending.sql").read_text())
     print("tracking-atomic-pending.sql: passed", flush=True)
+    sql("BEGIN;\n" + (root / "supabase/migrations/202612120001_tracking_reconciliation.sql").read_text() + "\nCOMMIT;")
+    sql((root / "supabase/tests/tracking-reconciliation.sql").read_text())
+    print("tracking-reconciliation.sql: passed", flush=True)
     if "--frontend" in sys.argv:
         frontend_env = {**env, "DEEPLOG_TEST_DATABASE": database}
         subprocess.run([str(root / "node_modules/.bin/vitest"), "run", "--config", "vitest.device-sync.config.mts",

@@ -17,6 +17,13 @@ async function requestHandler(request:NextRequest) {
   if(operation==="publish") {
    if(!Array.isArray(body.rows)||body.rows.length>20||!body.rows.every(validSnapshot)||body.rows.some((row:{device:string})=>row.device!==device))throw new TrackingError("Invalid pending versions.",400);
    rows=body.rows;
+  }else if(Array.isArray(body.rows)){
+   if(!body.rows.length||body.rows.length>100)throw new TrackingError("Invalid choice count.",400);
+   rows=body.rows.map((item:Record<string,unknown>)=>{
+    if(!item || !uuidPattern.test(String(item.id))||!Number.isSafeInteger(item.version)||Number(item.version)<1||
+      (operation==="claim"&&(!uuidPattern.test(String(item.newId))||!Number.isSafeInteger(item.entryId)||item.entryId===0)))throw new TrackingError("Invalid pending choice.",400);
+    return {id:item.id,version:item.version,...(operation==="claim"?{newId:item.newId,entryId:item.entryId}:{})};
+   });
   }else{
    if(!uuidPattern.test(body.id??"")||!Number.isSafeInteger(body.version)||body.version<1||(operation==="claim"&&(!uuidPattern.test(body.newId??"")||!Number.isSafeInteger(body.entryId)||body.entryId===0)))throw new TrackingError("Invalid pending choice.",400);
    choice={id:body.id,version:body.version,...(operation==="claim"?{newId:body.newId,entryId:body.entryId}:{})};

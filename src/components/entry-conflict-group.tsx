@@ -1,5 +1,6 @@
 "use client";
 import * as React from "react";
+import { mergeEntryIntent } from "@/lib/device-sync/saved-version";
 import { auditTimer } from "@/lib/timer-audit";
 import type { EntryVersion, ProtectedVersion } from "@/lib/device-sync/model";
 import type { Project, Tag } from "@/types";
@@ -32,16 +33,16 @@ export function EntryConflictGroup({rows,projects,tags,timeZone,fullscreen=false
   const running=rows.some(row=>row.value?.stop===null);
   const saved=React.useMemo(()=>running&&snapshot?.current?[snapshot.current]:snapshot?.saved??[],[running,snapshot]);
   const allCandidates=React.useMemo(()=>{
-  const alternatives=[...rows.map(row=>({key:row.id,row,value:row.value??row.base,label:row.value?"":"Pending deletion"})),
+  const alternatives=[...rows.map(row=>({key:row.id,row,value:row.value?mergeEntryIntent(row.base,row.value,snapshot?.saved.find(entry=>entry.id===row.entryId)):row.base,label:row.value?"":"Pending deletion"})),
     ...saved.map(value=>({key:`saved:${value.id}`,row:null,value,label:value.stop?"Saved entry":"Running now"}))];
   // Identical copies are one visible choice. Their journal records remain
   // separate and are all settled only after that choice succeeds.
-  const content=(value:EntryVersion|null)=>value&&JSON.stringify([value.id>0?value.id:"new",value.description,Date.parse(value.start),value.stop?Date.parse(value.stop):null,value.project_id,[...value.tag_ids].sort((a,b)=>a-b)]);
+  const content=(value:EntryVersion|null)=>value&&JSON.stringify([value.id,value.stop?value.duration:null,value.description,Date.parse(value.start),value.stop?Date.parse(value.stop):null,value.project_id,[...value.tag_ids].sort((a,b)=>a-b)]);
   const distinct=new Map<string|null,typeof alternatives[number]>();
   for(const candidate of alternatives)distinct.set((candidate.row?.value===null?"deleted:":"")+content(candidate.value),candidate);
   return [...distinct.values()];
-  },[rows,saved]);
-  const auditSignature=JSON.stringify(allCandidates.map(candidate=>[candidate.key,candidate.row?.version,candidate.value?.id,candidate.value?.start,candidate.value?.stop,candidate.value?.description,candidate.value?.project_id,candidate.value?.tag_ids]));
+  },[rows,saved,snapshot]);
+  const auditSignature=JSON.stringify(allCandidates.map(candidate=>[candidate.key,candidate.row?.version,candidate.value?.id,candidate.value?.start,candidate.value?.stop,candidate.value?.duration,candidate.value?.description,candidate.value?.project_id,candidate.value?.tag_ids]));
   const audited=React.useRef("");
   React.useEffect(()=>{
     if (!snapshot || audited.current===auditSignature) return;

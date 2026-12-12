@@ -52,7 +52,10 @@ export async function connectedWrite(send: () => Promise<Response>, options: { n
     }
     catch (error) {
       auditTimer("write-unconfirmed", undefined, { attempt, aborted: !!options.signal?.aborted, native: options.native }, options.requestId);
-      if (options.signal?.aborted || !(error instanceof TypeError) || !options.native) throw error;
+      // A permanently failing endpoint must eventually release the account
+      // write lock. The protected action remains available for reconciliation.
+      if (options.signal?.aborted || !(error instanceof TypeError) || !options.native || serverRetries>=3) throw error;
+      serverRetries++;
       // Preserve the original request ID: the first response may have been lost.
       options.onWaiting?.();
       await waitForConnection(options.signal, 5000, options.requestId);

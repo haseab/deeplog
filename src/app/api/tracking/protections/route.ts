@@ -34,7 +34,7 @@ async function handle(request: NextRequest) {
   } catch (error) {
     if (error instanceof TogglRateLimitError) return error.response();
     const status = error instanceof TrackingError ? error.status : /session|authenticate/i.test(error instanceof Error ? error.message : "") ? 401 : 503;
-    return Response.json({error:error instanceof TrackingError ? error.message : "Could not sync pending timer versions."},{status,headers:{"Cache-Control":"no-store"}});
+    return Response.json({code:error instanceof TrackingError?error.code:undefined,error:error instanceof TrackingError ? error.message : "Could not sync pending timer versions."},{status,headers:{"Cache-Control":"no-store"}});
   }
 }
 export const GET = trackingRoute(handle);

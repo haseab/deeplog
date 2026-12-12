@@ -1,5 +1,7 @@
 "use client";
 
+import { browserTrackingBackend } from "@/lib/tracking-backend";
+import { EntryWriteOrder } from "@/lib/entry-operation-order";
 import { prepareDescriptionUpload } from "@/lib/description-sync";
 
 import {entrySaveFeedback} from "@/lib/save-feedback";
@@ -79,6 +81,14 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
   const tokenRef = React.useRef("");
   const channel = React.useRef<BroadcastChannel | null>(null);
   const timer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const fallbackLocks=React.useRef(new EntryWriteOrder());
+  // Native writes also compare the original fields inside PostgreSQL. Without
+  // Web Locks, serialize this page and let the database fence other tabs.
+  const withDraftLock=(account:string,background:boolean,fn:()=>Promise<void>)=>{
+    const name="deeplog-description-sync:"+account;
+    if(navigator.locks)return navigator.locks.request(name,{ifAvailable:background},async lock=>{if(lock)await fn();});
+    return fallbackLocks.current.run(name,fn);
+  };
   const conflictChecks = React.useRef(new Map<string, number>());
   const work = React.useRef<() => Promise<void>>(async () => {});
   const encryptionRef = React.useRef(encryption);
@@ -167,7 +177,7 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
     window.addEventListener("deeplog-timeline-ready", onTimelineReady);
     const online = () => { conflictChecks.current.clear(); void identify(); };
     const visible = () => {
-      if (document.visibilityState === "visible") { conflictChecks.current.clear(); schedule(); }
+      if (document.visibilityState === "visible") { schedule(); }
     };
     const storage = (event: StorageEvent) => { if (event.key === "toggl_session_token") void identify(); };
     window.addEventListener("online", online);
@@ -284,15 +294,15 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
 
   work.current = async () => {
     const active = accountRef.current;
-    if (!active || !timelineReady.current || !navigator.onLine || !navigator.locks || togglRetryAt(tokenRef.current) > Date.now()) return;
-    await navigator.locks.request(`deeplog-description-sync:${active}`, { ifAvailable: true }, async lock => {
-      if (!lock) return;
+    if (!active || !timelineReady.current || !navigator.onLine || (!navigator.locks && browserTrackingBackend()!=="deeplog") || togglRetryAt(tokenRef.current) > Date.now()) return;
+    await withDraftLock(active,true,async()=>{
       for (const draft of await listDrafts(active)) {
         // Reconcile matching conflicts read-only, with a bounded check interval.
         if (draft.status === "conflict" && active === accountRef.current) {
           // Conflicts are read-only here. Recheck without making the user open
           // the review, but do not poll every keystroke or retry after a choice.
-          if (Date.now() - (conflictChecks.current.get(draft.key) ?? 0) < 300000) continue;
+          if(draft.deleted && (draft.deletionConfirmed || draft.matchingEntry))continue;
+          if (Date.now() - (conflictChecks.current.get(draft.key) ?? 0) < (draft.deleted?3600000:300000)) continue;
           conflictChecks.current.set(draft.key, Date.now());
           try {
             const check = await request(draft, true);
@@ -525,12 +535,12 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
   }, [selected, selectedDraft?.status, selectedDraft?.deleted, selectedDraft?.remote, busy]);
   const safeDecode = (text: string | undefined, id: number) => { try { return decode(text ?? "", id); } catch { return "Unlock encryption to view this description."; } };
   const resolve = async (choice: "mine" | "toggl" | "complete",shownDraft=selectedDraft,inline=false) => {
-    if (!shownDraft || busy || !navigator.locks) {if(inline)throw new Error(!navigator.locks?"This browser cannot coordinate the review. Keep your draft open and try again in a supported browser.":"Another description review is in progress. Try again when it finishes.");return;}
+    if (!shownDraft || busy || (!navigator.locks && browserTrackingBackend()!=="deeplog")) {if(inline)throw new Error(!navigator.locks?"This browser cannot coordinate the review. Keep your draft open and try again in a supported browser.":"Another description review is in progress. Try again when it finishes.");return;}
     setBusy(true);
     recordSyncDiagnostic({ event: "review.choice", account: shownDraft.account, entryId: shownDraft.entryId,
       fields: { choice, mode: reviewMode, revision: shownDraft.revision } });
     try {
-      await navigator.locks.request(`deeplog-description-sync:${shownDraft.account}`, async () => {
+      await withDraftLock(shownDraft.account,false,async()=>{
         const shown = shownDraft;
         if (shown.account !== accountRef.current || localStorage.getItem("toggl_session_token") !== tokenRef.current) throw new Error("Account changed; reopen the app before resolving drafts.");
         const latest = (await listDrafts(shown.account)).find(d => d.key === shown.key);

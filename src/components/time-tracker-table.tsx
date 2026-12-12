@@ -14,7 +14,7 @@ import {publishSaveFeedback,clearSaveFeedback,saveResponseError} from "@/lib/sav
 import {EntrySaveFeedbackRow} from "./entry-save-feedback";
 import {previewRecovery,recoveredEntry,settleRecovery,type RecoveryPreview} from "@/lib/device-sync/recovery-preview";
 import {entryVersion,type ProtectedVersion,type EntryVersion} from "@/lib/device-sync/model";
-import {captureProtection,localProtections,resolveLocal,forkRecoveryProtection} from "@/lib/device-sync/local";
+import {syncWriter,captureProtection,localProtections,resolveLocal,forkRecoveryProtection} from "@/lib/device-sync/local";
 import { browserTrackingBackend } from "@/lib/tracking-backend";
 import { useDeviceProtections } from "@/hooks/use-device-protections";
 import { timerHistoryRows } from "@/lib/device-sync/history";
@@ -2943,6 +2943,10 @@ export function TimeTrackerTable({
     if (!encryption.isE2EEEnabled || isEncryptedDescription(entry.description)) return entry.description;
     const key = encryption.getSessionKey();
     if (!key || !encryption.isUnlocked) throw new Error("Unlock encryption to save this pending version.");
+    const prior=localProtections(`${browserTrackingBackend()}:${descriptionDrafts?.account}`).find(
+      row=>row.entryId===entry.id && row.writer===syncWriter() && row.state==="active" && !row.queuedWrite);
+    const wire=prior?.value?.description;
+    if(wire && isEncryptedDescription(wire) && decryptDescription(wire,key,entry.id)===entry.description)return wire;
     return encryptDescription(entry.description,key,entry.id);
   },releaseDeviceProtection);
 
@@ -5541,25 +5545,15 @@ export function TimeTrackerTable({
             // Encrypt description if E2EE is enabled and unlocked
             let finalDescription = latestEntry.description;
 
-            if (
-              encryption.isE2EEEnabled &&
-              encryption.isUnlocked &&
-              !encryption.isEntryEncrypted(tempId)
-            ) {
-              const sessionKey = encryption.getSessionKey();
-              if (sessionKey) {
-                try {
-                  finalDescription = encryptDescription(
-                    latestEntry.description,
-                    sessionKey,
-                    tempId
-                  );
-                  encryption.markEntryEncrypted(tempId);
-                } catch (error) {
-                  console.error("[E2EE] Failed to encrypt description:", error);
-                  // Continue with unencrypted description if encryption fails
-                }
-              }
+            if (encryption.isE2EEEnabled && !isEncryptedDescription(finalDescription)) {
+              const sessionKey=encryption.getSessionKey();
+              if(!encryption.isUnlocked || !sessionKey)throw new Error("Unlock encryption before saving this timer.");
+              const protectedValue=localProtections(`${browserTrackingBackend()}:${descriptionDraftsRef.current?.account}`)
+                .find(row=>row.entryId===tempId && row.writer===syncWriter() && row.state==="active" && !row.queuedWrite)?.value;
+              const wire=protectedValue?.description;
+              finalDescription=wire && isEncryptedDescription(wire) && decryptDescription(wire,sessionKey,tempId)===finalDescription
+                ? wire : encryptDescription(finalDescription,sessionKey,tempId);
+              encryption.markEntryEncrypted(tempId);
             }
 
             const previousId = runningEntry
@@ -5573,6 +5567,7 @@ export function TimeTrackerTable({
               headers: {
                 "Content-Type": "application/json",
                 "x-deeplog-request-id": saveRequestId,
+                "x-deeplog-client-entry": String(tempId),
                 "x-toggl-session-token": sessionToken || "",
               },
               body: JSON.stringify({
@@ -5599,8 +5594,10 @@ export function TimeTrackerTable({
             }
 
             const created = await response.json();
-            recordSyncDiagnostic({ event: "timeline.create-response", entryId: created.id,
-              fields: { temporaryId: tempId, status: response.status, running: isRunningTimeEntry(created) } });
+            const confirmed=created?.createdEntry??created;
+            if(!Number.isSafeInteger(confirmed?.id)||confirmed.id<=0||!confirmed.start)throw new Error("Timer creation was not confirmed.");
+            recordSyncDiagnostic({ event: "timeline.create-response", entryId: confirmed.id,requestId:saveRequestId,
+              fields: { temporaryId: tempId, status: response.status, running: isRunningTimeEntry(confirmed) } });
             return { createResult: created, latestEntry };
           };
 
@@ -5741,9 +5738,10 @@ export function TimeTrackerTable({
               return newMap;
             });
 
-            // Clear synced status after 2 seconds (same as showUpdateToast)
-            setTimeout(() => {
+            // Never clear a failed or newer write with an older success timeout.
+            if(allSucceeded)setTimeout(() => {
               setEntrySyncStatus((prev) => {
+                if(prev.get(realId)!=="synced")return prev;
                 const newMap = new Map(prev);
                 newMap.delete(realId);
                 return newMap;

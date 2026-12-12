@@ -74,7 +74,7 @@ async function handlePOST(request: NextRequest, { params }: { params: Promise<{ 
     if (comparison === "synced") return reply({ description: remote }, 200, "already-matches");
     if (body.local.length > 3000) return reply({ error: "Description exceeds Toggl's 3000-character limit." }, 400, "description-too-long");
     const updated = await togglFetch(`https://track.toggl.com/api/v9/workspaces/${workspaceId}/time_entries/${id}`, {
-      method: "PUT", headers, body: JSON.stringify({ description: body.local }), signal: request.signal,
+      method: "PUT", headers, expectedFields:{description:remote}, body: JSON.stringify({ description: body.local }), signal: request.signal,
     });
     if (!updated.ok) return reply({ error: `Toggl rejected the description (${updated.status}). Your draft is retained.` }, updated.status, "write-rejected", updated.status);
     const result = await updated.json();
@@ -84,6 +84,10 @@ async function handlePOST(request: NextRequest, { params }: { params: Promise<{ 
     if (error instanceof TogglRateLimitError) {
       await reply({ error: error.message, code: error.code, retryAfter: error.retryAfter }, error.status, error.reason === "quota" ? "quota-exhausted" : "rate-limited", error.status);
       return error.response({ "x-deeplog-sync-request-id": requestId });
+    }
+    if(error instanceof TrackingError && error.code==="DEEPLOG_STALE_ENTRY"){
+      // The atomic comparison lost a race. Never resubmit the old draft.
+      return reply({error:error.message,code:error.code},409,"changed-during-save");
     }
     if(error instanceof TrackingError)return reply({error:error.message,code:error.code},error.status,"storage-rejected");
     const message = error instanceof Error ? error.message : "Description sync failed";
