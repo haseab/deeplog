@@ -1,5 +1,6 @@
 "use client";
 import * as React from "react";
+import { auditTimer } from "@/lib/timer-audit";
 import type { TimeEntry } from "@/types";
 import { entrySaveFeedback, clearSaveFeedback } from "@/lib/save-feedback";
 import { matchesSavedVersion } from "@/lib/device-sync/saved-version";
@@ -72,6 +73,7 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
             ["pending", "syncing", ...(released?[]:["error"])].includes(statuses.get(row.entryId) ?? "")) continue;
         const saved = baseline(row.entryId);
         if (saved && matchesSavedVersion(row.value, saved)) {
+          auditTimer("reconciled", row.entryId, { protectionId: row.id, protectionVersion: row.version, reason: "saved-match" });
           resolveLocal(namespace, row);
           if(released){clearSaveFeedback(row.entryId);seen.current.delete(row.entryId);live.current.release?.(row.entryId);}
         }
@@ -82,6 +84,10 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
   React.useEffect(()=>{
     if(!account)return;
     let disposed=false,inflight=false,queued=false;
+    auditTimer("lifecycle", undefined, { reason: "mounted", online: navigator.onLine });
+    const lifecycle=(event:Event)=>auditTimer("lifecycle", undefined, { reason: event.type==="visibilitychange" ? (document.visibilityState==="visible"?"visible":"hidden") : event.type, online: navigator.onLine });
+    for (const event of ["online","offline","focus"]) window.addEventListener(event,lifecycle);
+    document.addEventListener("visibilitychange",lifecycle);
     const run=async()=>{
       if(disposed||!navigator.onLine||document.visibilityState==="hidden")return;
       if(inflight){queued=true;return;}
@@ -98,7 +104,7 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
     window.addEventListener("deeplog-protection-settled",settled);window.addEventListener(PROTECTIONS_CHANGED,changed);window.addEventListener(PROTECTIONS_DIRTY,localChanged);
     window.addEventListener("online",visible);window.addEventListener("focus",visible);window.addEventListener("storage",changed);
     document.addEventListener("visibilitychange",visible);refresh();void run();
-    return()=>{disposed=true;clearInterval(timer);window.removeEventListener("deeplog-protection-settled",settled);window.removeEventListener(PROTECTIONS_CHANGED,changed);window.removeEventListener(PROTECTIONS_DIRTY,localChanged);window.removeEventListener("online",visible);window.removeEventListener("focus",visible);window.removeEventListener("storage",changed);document.removeEventListener("visibilitychange",visible);};
+    return()=>{ auditTimer("lifecycle", undefined, { reason: "disposed" }); for (const event of ["online","offline","focus"]) window.removeEventListener(event,lifecycle); document.removeEventListener("visibilitychange",lifecycle); disposed=true;clearInterval(timer);window.removeEventListener("deeplog-protection-settled",settled);window.removeEventListener(PROTECTIONS_CHANGED,changed);window.removeEventListener(PROTECTIONS_DIRTY,localChanged);window.removeEventListener("online",visible);window.removeEventListener("focus",visible);window.removeEventListener("storage",changed);document.removeEventListener("visibilitychange",visible);};
   },[account,refresh]);
   const resolve=async(row:ProtectedVersion)=>{
     setBusy(true);
@@ -107,6 +113,7 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
       if(!current||current.version!==row.version)throw new Error("This local timer changed. Review it again before discarding.");
       // Discard is local and immediate, including offline. Only a content-free
       // release message remains until the server acknowledges it.
+      auditTimer("reconciled", current.entryId, { protectionId: current.id, protectionVersion: current.version, reason: "user-discard" });
       resolveLocal(namespace,current);seen.current.delete(row.entryId);live.current.release?.(row.entryId);refresh();setError("");
       // resolveLocal wakes the existing, coalescing sync worker. Do not run
       // another full ledger exchange for every alternative in one choice.
@@ -116,7 +123,7 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
   };
   const discardSaved=async(id:string)=>{
     const row=localProtections(namespace).find(d=>d.id===id);
-    if(row)resolveLocal(namespace,row);
+    if(row){auditTimer("reconciled", row.entryId, { protectionId: row.id, protectionVersion: row.version, reason: "write-acknowledged" });resolveLocal(namespace,row);}
     refresh();
     // resolveLocal already wakes the existing synchronization worker. The server
     // save is acknowledged; unrelated ledger work must not hold the entry queue.

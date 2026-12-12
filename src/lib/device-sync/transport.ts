@@ -1,3 +1,4 @@
+import { auditTimer } from "../timer-audit";
 import { traceSaveStage } from "../save-trace";
 import {pendingSnapshot,validSnapshot,snapshotContent} from "./snapshot";
 import { browserTrackingBackend, TRACKING_BACKEND_HEADER } from "@/lib/tracking-backend";
@@ -68,23 +69,29 @@ async function performExchange(operation: "list" | "publish" | "resolve" | "ack"
   }
   const key=sequenceKey(namespace);localStorage.setItem(key,String(Math.max(data.sequence,Number(localStorage.getItem(key)??0))));
   shared=data.versions;ledger=data;
+  auditTimer("exchange-result", undefined, { exchange: operation, ledgerId: data.ledger, ledgerSequence: data.sequence, activeCount: shared.filter(row=>row.state==="active").length, resolvedCount: shared.filter(row=>row.state==="resolved").length, deviceCount: data.devices.length, waitingCount: data.devices.filter(row=>!row.acknowledged).length, copyCount: copies.length });
   if(operation==="resolve")for(const item of wire){const local=localProtections(namespace).find(d=>d.id===item.id);if(local?.state==="resolved"&&local.version===item.version)removeLocalProtection(namespace,item.id);}
   for(const local of localProtections(namespace)) {
     if(local.state!=="active")continue;
     const settled=shared.find(row=>row.id===local.id&&row.state==="resolved");
     if(settled&&(local.version<=settled.version||local.sharedContent===snapshotContent(local))){
+      auditTimer("reconciled", local.entryId, { protectionId: local.id, protectionVersion: local.version, remoteVersion: settled.version, reason: "remote-settled" });
       removeLocalProtection(namespace,local.id);
       window.dispatchEvent(new CustomEvent("deeplog-protection-settled",{detail:{entryId:local.entryId,queuedWrite:local.queuedWrite}}));
       continue;
     }
     if(settled&&local.version>settled.version){
+      auditTimer("reconciled", local.entryId, { protectionId: local.id, protectionVersion: local.version, remoteVersion: settled.version, reason: "newer-local-kept" });
       const {sharedAcknowledged,sharedContent,protectionInvalid,...kept}=local;void sharedAcknowledged;void sharedContent;void protectionInvalid;
       putProtection(namespace,{...kept,id:crypto.randomUUID(),version:1});
       resolveLocal(namespace,local);continue;
     }
     const record=shared.find(row=>row.id===local.id&&row.state==="active");
     if(record)putProtection(namespace,{...local,sharedAcknowledged:true});
-    else if(local.sharedAcknowledged)putProtection(namespace,{...local,protectionInvalid:true});
+    else if(local.sharedAcknowledged) {
+      auditTimer("reconciled", local.entryId, { protectionId: local.id, protectionVersion: local.version, reason: "missing-shared-protection" });
+      putProtection(namespace,{...local,protectionInvalid:true});
+    }
   }
   window.dispatchEvent(new Event(PROTECTIONS_CHANGED));
   return sharedProtections();

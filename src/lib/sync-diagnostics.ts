@@ -1,7 +1,8 @@
+import { reportTimerAudit } from "./timer-audit-transport";
 import { deepLogFrontendHost } from "./frontend-runtime";
 import type { DescriptionDraft } from "./description-sync";
 
-export const SYNC_LOG_LIMIT = 3000;
+export const SYNC_LOG_LIMIT = 20000;
 const MAX_AGE = 7 * 24 * 60 * 60 * 1000;
 const DB_NAME = "deeplog-sync-diagnostics";
 export type SyncDiagnosticInput = {
@@ -13,7 +14,7 @@ export type SyncDiagnosticInput = {
   texts?: Record<string, string | undefined>;
 };
 export type SyncDiagnostic = {
-  version: 1; id: string; at: number; sequence: number; pageId?: string;
+  version: 1; id: string; at: number; sequence: number; pageId?: string; deviceId?: string; droppedBefore?: number;
   event: string; entryId?: number; account?: string; requestId?: string;
   fields: SyncDiagnosticInput["fields"];
   texts: Record<string, { hash: string; length: number; encrypted: boolean } | null>;
@@ -91,15 +92,22 @@ async function persist(event: SyncDiagnostic) {
 /** Best effort: logging never blocks or rejects an edit, sync, or IDB transaction. */
 export function recordSyncDiagnostic(input: SyncDiagnosticInput): void {
   if (typeof window === "undefined") return;
-  if (queued >= 128) { dropped++; return; }
+  if (queued >= 128) { dropped++; sequence++; return; }
   try {
     pageId ??= crypto.randomUUID();
     const snapshot = { ...input, account: input.account ?? activeAccount, texts: { ...input.texts },
-      fields: { tabId: sessionStorage.getItem("deeplog-draft-tab") ?? undefined, ...input.fields } };
-    const header = diagnosticHeader(snapshot);
-    const immediateTrace = input.event === "save.trace" || input.event.startsWith("mutation.");
+      fields: { ...input.fields } };
+    let deviceId: string | undefined;
+    try { const candidate=localStorage.getItem("deeplog.sync-device.v1"); if(candidate && /^[0-9a-f-]{36}$/i.test(candidate)) deviceId=candidate; } catch { /* Storage can be unavailable. */ }
+    const header = { ...diagnosticHeader(snapshot), deviceId, droppedBefore: dropped };
+    const immediateTrace = input.event === "save.trace" || input.event.startsWith("mutation.") || input.event.startsWith("timer.");
     if (immediateTrace) {
-      try { deepLogFrontendHost().reportSyncDiagnostic?.({...header, pageId, texts: {}}); } catch { /* Best effort. */ }
+      try {
+        const report={...header, pageId, texts: {}};
+        const host=deepLogFrontendHost().reportSyncDiagnostic;
+        if (host) host(report);
+        else if(input.event.startsWith("timer.")) { const {account:_account,texts:_texts,...safe}=report; void _account; void _texts; reportTimerAudit(safe); }
+      } catch { /* Best effort. */ }
     }
     queued++;
     pending = pending.then(async () => {

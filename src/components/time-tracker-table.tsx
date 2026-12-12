@@ -1,4 +1,5 @@
 "use client";
+import { auditTimer } from "@/lib/timer-audit";
 import { openPendant } from "@/lib/frontend-runtime";
 import { TRACKING_PUSH_ENABLED } from "@/lib/cross-device-sync";
 import { useTrackingChanges } from "@/hooks/use-tracking-changes";
@@ -5477,6 +5478,7 @@ export function TimeTrackerTable({
       // state, transition lease or delayed request is installed.
       const releaseRecovery=beforeQueue?.(queuedEntry);
       pendingCreateEntryIdsRef.current.add(tempId);
+      auditTimer("create-requested", tempId, { temporary: true, running: isRunning });
       recordSyncDiagnostic({event:"timeline.create-preview",entryId:tempId,fields:{running:isRunning,hasStartOverride:startOverride!==undefined}});
       const releaseTransition=protectEntryTransition([tempId,...runningEntries.map(entry=>entry.id)]);
       setTimeEntries((currentEntries)=>{
@@ -5847,6 +5849,7 @@ export function TimeTrackerTable({
   );
 
   const handleStopTimer = React.useCallback(async (entry: TimeEntry, onUndo?: () => void) => {
+    auditTimer("stop-requested", entry.id, { temporary: entry.id < 0 });
     beginClientMutation();
     entry = getCurrentEntries().find(current => current.id === entry.id || current.tempId === entry.id) ?? entry;
     const now = new Date();

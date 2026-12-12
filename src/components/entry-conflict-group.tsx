@@ -1,5 +1,6 @@
 "use client";
 import * as React from "react";
+import { auditTimer } from "@/lib/timer-audit";
 import type { EntryVersion, ProtectedVersion } from "@/lib/device-sync/model";
 import type { Project, Tag } from "@/types";
 import { PendingTimerRow } from "./pending-timer-row";
@@ -29,7 +30,8 @@ export function EntryConflictGroup({rows,projects,tags,timeZone,fullscreen=false
     return()=>{active=false;};
   },[signature,revision]);
   const running=rows.some(row=>row.value?.stop===null);
-  const saved=running&&snapshot?.current?[snapshot.current]:snapshot?.saved??[];
+  const saved=React.useMemo(()=>running&&snapshot?.current?[snapshot.current]:snapshot?.saved??[],[running,snapshot]);
+  const allCandidates=React.useMemo(()=>{
   const alternatives=[...rows.map(row=>({key:row.id,row,value:row.value??row.base,label:row.value?"":"Pending deletion"})),
     ...saved.map(value=>({key:`saved:${value.id}`,row:null,value,label:value.stop?"Saved entry":"Running now"}))];
   // Identical copies are one visible choice. Their journal records remain
@@ -37,7 +39,34 @@ export function EntryConflictGroup({rows,projects,tags,timeZone,fullscreen=false
   const content=(value:EntryVersion|null)=>value&&JSON.stringify([value.id>0?value.id:"new",value.description,Date.parse(value.start),value.stop?Date.parse(value.stop):null,value.project_id,[...value.tag_ids].sort((a,b)=>a-b)]);
   const distinct=new Map<string|null,typeof alternatives[number]>();
   for(const candidate of alternatives)distinct.set((candidate.row?.value===null?"deleted:":"")+content(candidate.value),candidate);
-  const allCandidates=[...distinct.values()];
+  return [...distinct.values()];
+  },[rows,saved]);
+  const auditSignature=JSON.stringify(allCandidates.map(candidate=>[candidate.key,candidate.row?.version,candidate.value?.id,candidate.value?.start,candidate.value?.stop,candidate.value?.description,candidate.value?.project_id,candidate.value?.tag_ids]));
+  const audited=React.useRef("");
+  React.useEffect(()=>{
+    if (!snapshot || audited.current===auditSignature) return;
+    audited.current=auditSignature;
+    let groupId:string;
+    try { groupId=crypto.randomUUID(); } catch { return; }
+    for (const candidate of allCandidates.slice(0,50)) {
+      const reference=saved[0]??allCandidates[0]?.value;
+      const value=candidate.value;
+      const comparable=value&&reference;
+      auditTimer("conflict-candidate", candidate.value?.id??candidate.row?.entryId, {
+      groupId, candidateCount: allCandidates.length, detailLimit: 50,
+      protectionId: candidate.row?.id, protectionVersion: candidate.row?.version,
+      originDevice: candidate.row?.device, originWriter: candidate.row?.writer,
+      running: candidate.value?.stop===null, saved: !candidate.row,
+      currentEntryId: snapshot.current?.id, runningBaseId: candidate.row?.runningBase?.id,
+      identityMatches: comparable ? value.id===reference.id : undefined,
+      startDiffers: comparable ? Date.parse(value.start)!==Date.parse(reference.start) : undefined,
+      stopDiffers: comparable ? (value.stop?Date.parse(value.stop):null)!==(reference.stop?Date.parse(reference.stop):null) : undefined,
+      durationDiffers: comparable ? (value.stop!==null || reference.stop!==null) && value.duration!==reference.duration : undefined,
+      descriptionDiffers: comparable ? value.description!==reference.description : undefined,
+      projectDiffers: comparable ? value.project_id!==reference.project_id : undefined,
+      tagsDiffer: comparable ? JSON.stringify([...value.tag_ids].sort())!==JSON.stringify([...reference.tag_ids].sort()) : undefined,
+    }); }
+  },[auditSignature,snapshot,allCandidates,saved]);
   const candidates=choosing?allCandidates.filter(candidate=>candidate.key===selection):allCandidates;
   const conflict=!choosing&&candidates.length>1;
   const showSeconds=candidates.some((candidate,index)=>candidate.value&&candidates.some((other,otherIndex)=>index!==otherIndex&&other.value&&(["start","stop"] as const).some(field=>{
@@ -48,8 +77,10 @@ export function EntryConflictGroup({rows,projects,tags,timeZone,fullscreen=false
   const disabled=busy||choosing||!snapshot;
   const select=async(row:ProtectedVersion|null,key:string)=>{
     if(disabled||!snapshot)return;
+    auditTimer("choice", row?.entryId, { protectionId: row?.id, protectionVersion: row?.version, saved: !row, candidateCount: allCandidates.length });
     setSelection(key);setChoosing(true);
-    try { if(!await choose(row,snapshot))reload(); }
+    try { const accepted=await choose(row,snapshot); auditTimer("choice-result", row?.entryId, { protectionId: row?.id, accepted }); if(!accepted)reload(); }
+    catch (failure) { auditTimer("choice-result", row?.entryId, { protectionId: row?.id, accepted: false }); throw failure; }
     finally {setChoosing(false);setSelection(null);}
   };
   const issue=loadError||error;

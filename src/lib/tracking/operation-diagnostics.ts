@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 type Scalar = string | number | boolean | null;
 export type OperationDiagnostic = Record<string, Scalar | Scalar[]>;
@@ -21,7 +21,10 @@ export function withTrackingDiagnosticSink<T>(sink: OperationDiagnosticSink, run
   return sinks.run(sink, run);
 }
 
+let logSequence=0;
+const serverInstance=randomUUID();
 function emit(record: OperationDiagnostic) {
+  record = { ...record, at: Date.now(), serverInstance, serverSequence: ++logSequence };
   try {
     const sink = sinks.getStore();
     if (sink) sink(record);
@@ -72,7 +75,12 @@ export function operationInput(path: string, method: string, body: unknown): Ope
     result.entryCount = input.entryIds.length;
     result.entryIds = input.entryIds.filter(numericId).slice(0, 20);
   }
-  if (["protection", "pending-version"].includes(String(result.operation)) && ["publish", "resolve", "ack", "claim", "discard", "list"].includes(String(input.operation))) result.exchange = String(input.operation);
+  if (["protection", "pending-version"].includes(String(result.operation)) && ["publish", "publish-pending", "resolve", "ack", "claim", "discard", "list"].includes(String(input.operation))) result.exchange = String(input.operation);
+  if (["protection", "pending-version"].includes(String(result.operation))) {
+    if (numericId(input.sequence)) result.deviceSequence = input.sequence;
+    if (typeof input.id === "string") result.selectedProtection = diagnosticIdentity(input.id);
+    if (numericId(input.version)) result.selectedVersion = input.version;
+  }
   return result;
 }
 

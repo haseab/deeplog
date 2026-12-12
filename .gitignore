@@ -47,6 +47,8 @@ next-env.d.ts
 !/scripts/cron.ts
 !/scripts/cron.test.ts
 !/scripts/summarize-toggl-requests.mjs
+!/scripts/diagnostics/
+!/scripts/diagnostics/**
 
 # Local extraction ledger (production uses a Railway volume)
 /data/task-extraction/
