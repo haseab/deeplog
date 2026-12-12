@@ -3,7 +3,7 @@ import { auditTimer } from "../timer-audit";
 import { traceSaveStage } from "../save-trace";
 import {pendingSnapshot,validSnapshot,snapshotContent} from "./snapshot";
 import { browserTrackingBackend, TRACKING_BACKEND_HEADER } from "@/lib/tracking-backend";
-import { journalDamaged, baseline, captureProtection, localProtections, putProtection, removeLocalProtection, syncDevice, syncWriter, baselineReadVersion, observeEntries, observeCurrent, resolveLocal } from "./local";
+import { rebaseProtection, journalDamaged, baseline, captureProtection, localProtections, putProtection, removeLocalProtection, syncDevice, syncWriter, baselineReadVersion, observeEntries, observeCurrent, resolveLocal } from "./local";
 import { entryVersion, sharedMetadata, validLedger, type ProtectionLedger, type SharedProtection, type ProtectedVersion, validVersion } from "./model";
 import { readTimerResponse } from "./response";
 import { selectDeviceAcknowledgements } from "./acknowledged-writes";
@@ -56,7 +56,7 @@ async function performExchange(operation: "list" | "publish" | "resolve" | "ack"
   if(selected!==context||selected.token!==localStorage.getItem("toggl_session_token")||selected.backend!==browserTrackingBackend())throw new Error("The timer account changed. Reopen this view.");
   const data=await readTimerResponse(response,"Pending timer sync") as ProtectionLedger & {account:string;error?:string;code?:string;pendingVersions?:ProtectedVersion[]};
   if(!response.ok) {
-    if(operation==="publish" && (response.status===409 || response.status===413)) {
+    if(operation==="publish" && [400,409,413,422].includes(response.status)) {
       if(data.code==="DEEPLOG_STALE_SEQUENCE" && refreshed)throw new Error("Device sync changed again. Waiting for a fresh ledger.");
       if(data.code==="DEEPLOG_STALE_SEQUENCE" && !refreshed) {
         await performExchange("list");
@@ -232,7 +232,7 @@ export async function claimPendingVersion(row:ProtectedVersion):Promise<Protecte
 export async function discardPendingVersion(row:ProtectedVersion) {
  const selected=context;await queueProtectionWork(selected,()=>pendingExchange("discard",{id:row.id,version:row.version}));await exchangeProtections("list");
 }
-export async function synchronizeProtections() {
+export async function synchronizeProtections(resume?: (confirmed:(row:ProtectedVersion)=>boolean)=>Promise<void>) {
   if(!context)return;
   const selected=context,namespace=`${selected.backend}:${selected.account}`;
   await exchangeProtections("list");
@@ -241,18 +241,30 @@ export async function synchronizeProtections() {
   // UI edits and save acknowledgements can change the journal while network
   // requests await responses. Reconcile those changes before declaring this
   // pass finished, without keeping an actively edited page in an endless loop.
+  let failure:unknown;
+  const attempt=async(work:()=>Promise<unknown>)=>{
+    if(context!==selected)throw new Error("The timer account changed.");
+    try { await work(); }
+    catch(error){ failure??=error; }
+  };
   for(let pass=0;pass<4;pass++) {
     if(context!==selected)throw new Error("The timer account changed.");
     const before=signature();
     const releases=rows().filter(row=>row.state==="resolved");
-    for(let i=0;i<releases.length;i+=100)await exchangeProtections("resolve",releases.slice(i,i+100));
+    for(let i=0;i<releases.length;i+=100)await attempt(()=>exchangeProtections("resolve",releases.slice(i,i+100)));
     const active=rows().filter(row=>row.state==="active"&&!row.protectionInvalid);
-    for(let i=0;i<active.length;i+=20)await exchangeProtections("publish",active.slice(i,i+20),undefined,true);
+    for(let i=0;i<active.length;i+=20)await attempt(()=>exchangeProtections("publish",active.slice(i,i+20),undefined,true));
     // Publication is already complete. This read discovers other browsers'
     // copies and retains authoritative cleanup of drafts that are already saved.
-    await queueProtectionWork(selected,()=>pendingExchange("list"));
-    if(signature()===before){await acknowledgeLedger();return;}
+    await attempt(()=>queueProtectionWork(selected,()=>pendingExchange("list")));
+    if(failure || signature()===before)break;
   }
+  // A refused draft must not starve unrelated actions. Only resume the exact
+  // version whose publication the server confirmed, including after lock wait.
+  if(resume)await attempt(()=>resume(row=>context===selected && shared.some(v=>
+    v.id===row.id && v.device===row.device && v.version===row.version && v.state==="active")));
+  if(failure)throw failure;
+  if(context===selected)await acknowledgeLedger();
 }
 /** Called at the network boundary, including immediate actions without an Undo delay. */
 export function reserveProtectedWrite(url: string, init: RequestInit) {
@@ -400,7 +412,7 @@ export function reserveProtectedWrite(url: string, init: RequestInit) {
       if (stopped && validVersion(stopped)) {
         for (const current of localProtections(namespace)) {
           if (current.state === "active" && current.writer === syncWriter() && current.entryId === stopped.id) {
-            putProtection(namespace,{...current,base:stopped,version:current.version+1});
+            putProtection(namespace,rebaseProtection(current,stopped));
           }
         }
       }
@@ -414,7 +426,7 @@ export function reserveProtectedWrite(url: string, init: RequestInit) {
         if (validVersion(acknowledged)) {
           for (const current of localProtections(namespace)) {
             if(current.state!=="active"||current.writer!==syncWriter())continue;
-            if(current.id===submitted.id)putProtection(namespace,{...current,base:acknowledged,version:current.version+1});
+            if(current.id===submitted.id)putProtection(namespace,rebaseProtection(current,acknowledged));
             // A later start in this tab follows this acknowledged start, rather
             // than the older timer observed before either optimistic action.
             else if(!entryId && !acknowledged.stop && current.entryId<0 && current.value && Date.parse(current.value.start)>Date.parse(acknowledged.start))putProtection(namespace,{...current,runningBase:acknowledged,version:current.version+1});

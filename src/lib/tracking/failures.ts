@@ -8,6 +8,7 @@ export function storageFailure(error:{code?:string;message?:string;details?:stri
   "Split outside entry":{code:"DEEPLOG_INVALID_SPLIT",message:"The split must fall inside this entry. Adjust the split offset.",status:422},
   "Invalid split offset":{code:"DEEPLOG_INVALID_SPLIT",message:"Enter a valid split offset.",status:422},
   "Invalid entry operation":{code:"DEEPLOG_INVALID_OPERATION",message:"The entry operation is invalid. Check its inputs.",status:400},
+  "Timer clock ahead":{code:"DEEPLOG_CLOCK_AHEAD",message:"This timer is ahead of server time. Check the device clock and review the pending time.",status:409},
   "Older timer edit":{code:"DEEPLOG_OLDER_EDIT",message:"A newer edit from this editing session is already saved.",status:409},
   "Entry not found":{code:"DEEPLOG_ENTRY_MISSING",message:"This timer was deleted or replaced. Your local edit is retained.",status:404},
   "Unknown tag":{code:"DEEPLOG_INVALID_TAG",message:"A selected tag is no longer available in this workspace.",status:422},

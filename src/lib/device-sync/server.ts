@@ -3,7 +3,7 @@ import { trackingConfiguration, trackingStore, TrackingError } from "@/lib/track
 import type { SessionApiSetup } from "@/app/api/time-entries/session-utils";
 import { validSnapshot } from "./snapshot";
 import { entryVersion, validLedger, type ProtectedVersion, type SharedProtection, type ProtectionLedger } from "./model";
-import { savedIntent } from "./saved-version";
+import { matchesCreationReceipt, savedIntent } from "./saved-version";
 
 /** Identity comes from validated session credentials, never client account IDs. */
 export async function protectionStore(session: SessionApiSetup) {
@@ -53,10 +53,14 @@ export async function protectionStore(session: SessionApiSetup) {
             .eq("workspace_source_id",session.workspaceId).eq("user_source_id",session.userId)
             .in("legacy_id",ids)):[];
           const keys=batch.flatMap(row=>row.entryId<0 && row.createRequestId?[row.createRequestId]:[]);
-          const receipts=keys.length?await native.rpc("tracking_creation_results",{p_workspace:session.workspaceId,p_keys:keys}) as Record<string,ReturnType<typeof entryVersion>>:{};
+          const receipts=keys.length?await native.rpc("tracking_creation_results",{p_workspace:session.workspaceId,p_keys:keys}) as Record<string,ReturnType<typeof entryVersion> & {boundedStart?:boolean}>:{};
           for (const row of batch) {
             const entry = row.entryId<0 && row.createRequestId?receipts[row.createRequestId]:saved.find(entry=>entry.id === row.entryId);
-            if (!entry || !row.value || !savedIntent(row.entryId<0?null:row.base,row.entryId<0?{...row.value,id:entry.id}:row.value,entryVersion(entry))) continue;
+            if (!entry || !row.value) continue;
+            const applied=row.entryId<0 && row.createRequestId
+              ? matchesCreationReceipt(row.value,entryVersion(entry),receipts[row.createRequestId]?.boundedStart===true)
+              : savedIntent(row.base,row.value,entryVersion(entry));
+            if(!applied)continue;
             // The RPC checks this exact snapshot version under the ledger lock.
             // A newer publication cannot be discarded by this earlier read.
             const result = await client.rpc("tracking_pending_versions",{

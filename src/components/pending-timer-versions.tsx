@@ -7,7 +7,7 @@ import { Dialog,DialogContent,DialogHeader,DialogTitle,DialogDescription } from 
 import { Button } from "./ui/button";
 import { EntryConflictGroup,type ConflictSnapshot } from "./entry-conflict-group";
 import { conflictGroups } from "@/lib/device-sync/conflict-groups";
-import { mergeEntryIntent,matchesSavedVersion,savedIntent } from "@/lib/device-sync/saved-version";
+import { changedFields,mergeEntryIntent,matchesSavedVersion,savedIntent } from "@/lib/device-sync/saved-version";
 import { apiFetch } from "@/lib/api-fetch";
 import { clearSaveFeedback, responseFailure } from "@/lib/save-feedback";
 import { entryVersion,validVersion,type EntryVersion,type ProtectedVersion } from "@/lib/device-sync/model";
@@ -141,11 +141,14 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
           else{claimedPeers.push(claimed);hide([claimed]);}
         }
         const activeRow=attempted;
+        let intentBase=activeRow.base;
         let verified:EntryVersion|null=activeRow.base&&activeRow.base.id>0?activeRow.base:null;
         if(backend==="deeplog"&&activeRow.entryId<0&&activeRow.createRequestId){
           const response=await readRecoveryTimer(`/api/time-entries/requests?requestId=${activeRow.createRequestId}`);
-          const result=await readTimerResponse(response,"Earlier timer save") as {entry?:EntryVersion|null;error?:string};
+          const result=await readTimerResponse(response,"Earlier timer save") as {entry?:EntryVersion|null;original?:EntryVersion;error?:string};
           if(!response.ok||!("entry" in result))throw Error(result.error??"Could not check the earlier save. Your local copy is retained. Try Use local again.");
+          if(result.original && result.original.id===result.entry?.id && validVersion(result.original))
+            intentBase=entryVersion(result.original);
           verified=result.entry?entryVersion(result.entry):verified;
           if(verified&&(!validVersion(verified)||verified.id<=0))throw Error("The earlier saved timer could not be verified. Your local copy is retained.");
         }
@@ -153,13 +156,18 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
         assertSnapshot(checked,verified?{...row,entryId:verified.id}:row,snapshot);
         const fresh=recheckLocalProtection(namespace,activeRow,checked.server,activeRow.entryId<0||checked.missing,checked.missing);attempted=fresh;
         if(optimistic)hide([fresh]);
-        const value=mergeEntryIntent(activeRow.base,fresh.value!,checked.server),running=!value.stop;
+        const value=mergeEntryIntent(intentBase,fresh.value!,checked.server);
+        const fields=intentBase && intentBase.id===fresh.entryId && checked.server
+          ?changedFields(intentBase,fresh.value!):null;
+        const metadata=fields && fields.length && !fields.includes("time")
+          ? Object.fromEntries(fields.map(field=>[field,value[field as keyof EntryVersion]])):null;
+        const running=!(metadata && backend==="deeplog") && !value.stop;
         if(value!==fresh.value){
           const merged={...fresh,value,version:fresh.version+1};
           putProtection(namespace,merged);attempted=merged;
         }
         const expected=checked.server&&{start:checked.server.start,stop:checked.server.stop,description:checked.server.description,project_id:checked.server.project_id,tag_ids:checked.server.tag_ids};
-        const body={...value,...(fresh.entryId>0?{_deeplog_expected:expected}:{}),...(running?{entry_id:fresh.entryId>0?fresh.entryId:null,stop:null,stopped_at:actionTime,_deeplog_current:checked.running&&{id:checked.running.id,start:checked.running.start,stop:checked.running.stop}}:{})};
+        const body=metadata && backend==="deeplog" ? metadata : {...value,...(fresh.entryId>0?{_deeplog_expected:expected}:{}),...(running?{entry_id:fresh.entryId>0?fresh.entryId:null,stop:null,stopped_at:actionTime,_deeplog_current:checked.running&&{id:checked.running.id,start:checked.running.start,stop:checked.running.stop}}:{})};
         sent=true;
         const response=await apiFetch(running?"/api/time-entries/reconcile":fresh.entryId>0?`/api/time-entries/${fresh.entryId}`:"/api/time-entries",{method:running||fresh.entryId<0?"POST":"PATCH",headers:{"Content-Type":"application/json","x-toggl-session-token":localStorage.getItem("toggl_session_token")??"","x-deeplog-protection-id":fresh.id,...(fresh.createRequestId?{"x-deeplog-request-id":fresh.createRequestId}:{})},body:JSON.stringify(body)});
         const result=await readTimerResponse(response,"Timer save") as {code?:string;error?:string;createdEntry?:Partial<EntryVersion>;stoppedEntry?:EntryVersion|null} & Partial<EntryVersion>;
@@ -193,7 +201,9 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
       // Keep the dispatched request identity for retry; only replace an unchanged source copy.
       const source=localProtections(namespace).find(item=>item.id===sourceId&&item.state==="active");
       if(latest&&source&&latest.id!==source.id&&JSON.stringify(source.value)===JSON.stringify(row.value))resolveLocal(namespace,source);
-      const message=e instanceof Error?e.message:"Could not save the local timer.";
+      const message=committed
+        ?"The timer was saved. Cleanup is incomplete. Check sync before choosing another version."
+        :e instanceof Error?e.message:"Could not save the local timer.";
       updateRow(row.id,{error:message});if(latest)updateRow(latest.id,{error:message});
       setSelected(previous=>previous?.id===row.id?(latest??row):previous);
       return false;

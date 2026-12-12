@@ -13,6 +13,8 @@ export type SubmittedAction = {
 
 export type ProtectedVersion = {
   action?:SubmittedAction;
+  // Browser-only. Shared snapshots encode these fields as the base/value delta.
+  changedFields?:import("./saved-version").EditField[];
   id: string; device: string; writer?: string; createRequestId?: string; dispatched?: boolean; creationUncertain?: boolean; entryId: number; version: number;
   queuedWrite?: boolean; state: "active" | "resolved"; value: EntryVersion | null;
   base: EntryVersion | null; runningBase?: EntryVersion | null; updatedAt: number;
@@ -38,6 +40,7 @@ export function validProtection(value: unknown): value is ProtectedVersion {
   const d = value as ProtectedVersion;
   return typeof d.id === "string" && uuidPattern.test(d.id) && typeof d.device === "string" && uuidPattern.test(d.device) &&
     Number.isSafeInteger(d.entryId) && d.entryId !== 0 && Number.isSafeInteger(d.version) && d.version > 0 &&
+    (d.changedFields === undefined || (Array.isArray(d.changedFields) && d.changedFields.every(f=>["time","description","project_id","tag_ids"].includes(f)))) &&
     (d.queuedWrite === undefined || typeof d.queuedWrite === "boolean") &&
     (d.writer === undefined || (typeof d.writer === "string" && uuidPattern.test(d.writer))) &&
     (d.createRequestId === undefined || (typeof d.createRequestId === "string" && uuidPattern.test(d.createRequestId))) &&

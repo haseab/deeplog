@@ -79,3 +79,15 @@ it("does not replay unchanged stop requests forever after a permanent rejection"
   expect(send).toHaveBeenCalledOnce();
   expect(localProtections(ns)[0].state).toBe("active");
 });
+
+it("settles a delayed native start bounded by a later action, only after its own publication", async () => {
+  submit();
+  const send = vi.fn(async () => Response.json({
+    createdEntry: { ...draft, id: 41, stop: "2026-01-01T10:15:00Z", duration: 900 },
+  }));
+  vi.stubGlobal("fetch", send);
+  await resumeActions(ns, () => true, () => false);
+  expect(send).not.toHaveBeenCalled();
+  await resumeActions(ns, () => true, () => true);
+  expect(localProtections(ns)[0].state).toBe("resolved");
+});

@@ -218,3 +218,16 @@ it("settles a temporary creation from the original receipt while retaining later
  const response=await pendingList(request("tracking/pending-versions",laptop));
  expect((await response.json()).versions).toEqual([edited]);
 });
+
+it("only retires an automatically bounded start from a proven receipt with unchanged metadata",async()=>{
+ const row={id,device:phone,entryId:-41,version:2,state:"active",value:{...value,id:-41,stop:null,duration:-1},base:null,updatedAt:1,createRequestId:crypto.randomUUID()};
+ const other={...row,id:crypto.randomUUID(),createRequestId:crypto.randomUUID()};
+ const edited={...row,id:crypto.randomUUID(),value:{...row.value,description:"Later"}};
+ savedCleanup([row,other,edited],[]);
+ const bounded={...value,stop:new Date(Date.parse(value.start)+60000).toISOString(),duration:60};
+ mock.native.mockResolvedValue({config:{ownerId:"00000000-0000-4000-8000-000000000096"},client:{rpc:mock.rpc},rpc:async()=>({
+   [row.createRequestId]:{...bounded,boundedStart:true},[other.createRequestId]:bounded,
+ })});
+ const response=await pendingList(request("tracking/pending-versions",laptop));
+ expect((await response.json()).versions).toEqual([other,edited]);
+});

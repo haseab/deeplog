@@ -1,5 +1,6 @@
 "use client";
 import * as React from "react";
+import { observeDeviceAcknowledgements } from "@/lib/device-sync/acknowledged-writes";
 import { resumeActions } from "@/lib/device-sync/action-journal";
 import { auditTimer } from "@/lib/timer-audit";
 import type { TimeEntry } from "@/types";
@@ -19,7 +20,7 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
   const [busy,setBusy]=React.useState(false);
   const [checking,setChecking]=React.useState(false);
   const checkingRef=React.useRef(false);
-  const seen=React.useRef(new Map<number,string>());
+  const seen=React.useRef(new Map<number,{signature:string;rendered?:ReturnType<typeof entryVersion>}>());
   const published=React.useRef(new Map<string,string>());
   const live=React.useRef({account,encode,release});live.current={account,encode,release};
   const namespace=account?`${browserTrackingBackend()}:${account}`:"";
@@ -56,11 +57,12 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
         active.add(id);
         const entry=entries.find(e=>e.id===id);
         const signature=JSON.stringify(entry??null);
-        if(seen.current.get(id)===signature)continue;
+        if(seen.current.get(id)?.signature===signature)continue;
         const previous=localProtections(namespace).find(d=>d.state==="active"&&d.device===syncDevice()&&d.writer===syncWriter()&&d.entryId===id&&!d.queuedWrite);
-        if(entry)captureProtection(namespace,id,entryVersion({...entry,description:live.current.encode(entry)}),previous?.base??baseline(id));
+        const rendered=entry?entryVersion({...entry,description:live.current.encode(entry)}):undefined;
+        if(rendered)captureProtection(namespace,id,rendered,previous?.base??baseline(id),seen.current.get(id)?.rendered);
         else if(baseline(id))captureProtection(namespace,id,null,baseline(id));
-        seen.current.set(id,signature);
+        seen.current.set(id,{signature,rendered});
       }
       for(const [id] of seen.current)if(!active.has(id)) {
         for(const row of localProtections(namespace))if(row.entryId===id&&row.device===syncDevice()&&row.writer===syncWriter()&&!row.queuedWrite&&row.state==="active")resolveLocal(namespace,row);
@@ -95,22 +97,27 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
       if(inflight){queued=true;return;}
       inflight=true;
       try{
-        await synchronizeProtections();
-        if(!disposed)await resumeActions(namespace,()=>!disposed && live.current.account===account);
+        await synchronizeProtections(confirmed=>resumeActions(namespace,
+          ()=>!disposed && live.current.account===account,confirmed));
         if(!disposed){setError("");refresh();}
       }
       catch(e){if(!disposed)setError(e instanceof Error?e.message:"Timer protection could not sync.");}
       finally{inflight=false;if(queued&&!disposed){queued=false;queueMicrotask(()=>void run());}}
     };
     const changed=()=>refresh();
+    const storageChanged=()=>{
+      if(!disposed && live.current.account===account && namespace.startsWith("deeplog:"))
+        observeDeviceAcknowledgements(namespace);
+      refresh();
+    };
     const settled=(event:Event)=>{const {entryId,queuedWrite}=(event as CustomEvent<{entryId:number;queuedWrite?:boolean}>).detail;if(!queuedWrite){seen.current.delete(entryId);live.current.release?.(entryId);}refresh();};
     const visible=()=>{if(document.visibilityState==="visible")void run();};
     const localChanged=()=>{refresh();visible();};
     const timer=setInterval(()=>void run(),10000);
     window.addEventListener("deeplog-protection-settled",settled);window.addEventListener(PROTECTIONS_CHANGED,changed);window.addEventListener(PROTECTIONS_DIRTY,localChanged);
-    window.addEventListener("online",visible);window.addEventListener("focus",visible);window.addEventListener("storage",changed);
+    window.addEventListener("online",visible);window.addEventListener("focus",visible);window.addEventListener("storage",storageChanged);
     document.addEventListener("visibilitychange",visible);refresh();void run();
-    return()=>{ auditTimer("lifecycle", undefined, { reason: "disposed" }); for (const event of ["online","offline","focus"]) window.removeEventListener(event,lifecycle); document.removeEventListener("visibilitychange",lifecycle); disposed=true;clearInterval(timer);window.removeEventListener("deeplog-protection-settled",settled);window.removeEventListener(PROTECTIONS_CHANGED,changed);window.removeEventListener(PROTECTIONS_DIRTY,localChanged);window.removeEventListener("online",visible);window.removeEventListener("focus",visible);window.removeEventListener("storage",changed);document.removeEventListener("visibilitychange",visible);};
+    return()=>{ auditTimer("lifecycle", undefined, { reason: "disposed" }); for (const event of ["online","offline","focus"]) window.removeEventListener(event,lifecycle); document.removeEventListener("visibilitychange",lifecycle); disposed=true;clearInterval(timer);window.removeEventListener("deeplog-protection-settled",settled);window.removeEventListener(PROTECTIONS_CHANGED,changed);window.removeEventListener(PROTECTIONS_DIRTY,localChanged);window.removeEventListener("online",visible);window.removeEventListener("focus",visible);window.removeEventListener("storage",storageChanged);document.removeEventListener("visibilitychange",visible);};
   },[account,namespace,refresh]);
   const resolve=async(row:ProtectedVersion)=>{
     setBusy(true);

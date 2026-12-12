@@ -15,17 +15,7 @@ export function matchesSavedVersion(local: EntryVersion | null, saved: EntryVers
  * single unit: never manufacture a time range from two incompatible edits. */
 export function mergeEntryIntent(base: EntryVersion|null, desired: EntryVersion, saved?: EntryVersion|null) {
   if(!base || !saved || base.id<=0 || desired.id!==base.id || saved.id!==base.id)return desired;
-  const unchangedTime=Date.parse(base.start)===Date.parse(desired.start) &&
-    (base.stop?Date.parse(base.stop):null)===(desired.stop?Date.parse(desired.stop):null) &&
-    (base.stop?base.duration===desired.duration:desired.duration<0);
-  const sameTags=JSON.stringify([...base.tag_ids].sort())===JSON.stringify([...desired.tag_ids].sort());
-  return {
-    ...desired,
-    ...(unchangedTime?{start:saved.start,stop:saved.stop,duration:saved.duration}:{}),
-    description:base.description===desired.description?saved.description:desired.description,
-    project_id:base.project_id===desired.project_id?saved.project_id:desired.project_id,
-    tag_ids:sameTags?saved.tag_ids:desired.tag_ids,
-  };
+  return applyFields(saved,desired,changedFields(base,desired));
 }
 
 /** An unchanged snapshot is not evidence of intent. For a real patch every
@@ -34,4 +24,38 @@ export function savedIntent(base:EntryVersion|null, desired:EntryVersion|null, s
   if(matchesSavedVersion(desired,saved))return true;
   if(!desired || !base || matchesSavedVersion(desired,base))return false;
   return matchesSavedVersion(mergeEntryIntent(base,desired,saved),saved);
+}
+
+/** A time interval is one edit. Running durations are provider-specific. */
+export const editFields = ["description","project_id","tag_ids","time"] as const;
+export type EditField = typeof editFields[number];
+export function changedFields(base:EntryVersion, value:EntryVersion):EditField[] {
+  return editFields.filter(field=>{
+    if(field==="time")return Date.parse(base.start)!==Date.parse(value.start) ||
+      (base.stop?Date.parse(base.stop):null)!==(value.stop?Date.parse(value.stop):null) ||
+      (base.stop ? base.duration!==value.duration : value.duration>=0);
+    if(field==="tag_ids")return JSON.stringify([...base.tag_ids].sort())!==JSON.stringify([...value.tag_ids].sort());
+    return base[field]!==value[field];
+  });
+}
+
+export function applyFields(saved:EntryVersion, desired:EntryVersion, fields:EditField[]) {
+  const result={...saved};
+  for(const field of fields){
+    if(field==="time")Object.assign(result,{start:desired.start,stop:desired.stop,duration:desired.duration});
+    else Object.assign(result,{[field]:desired[field]});
+  }
+  return result;
+}
+
+/** Only use with an immutable receipt for this request, never a live list row. */
+export function matchesCreationReceipt(desired:EntryVersion, receipt:EntryVersion, bounded:boolean) {
+  if(!validVersion(receipt)||receipt.id<=0)return false;
+  const expected={...desired,id:receipt.id};
+  if(bounded && desired.stop===null && desired.duration<0 && receipt.stop &&
+    Date.parse(receipt.stop)>=Date.parse(receipt.start) && receipt.duration>=0){
+    expected.stop=receipt.stop;
+    expected.duration=receipt.duration;
+  }
+  return matchesSavedVersion(expected,receipt);
 }

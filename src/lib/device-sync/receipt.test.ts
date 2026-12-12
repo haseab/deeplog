@@ -12,3 +12,12 @@ it("looks up an owner's receipt and reads the current saved entry",async()=>{
 });
 it("confirms no saved creation without guessing from entry text",async()=>{mock.rpc.mockResolvedValue({entry_id:null});expect(await (await GET(request)).json()).toEqual({entry:null});expect(mock.entries).not.toHaveBeenCalled();});
 it("validates IDs and does not query an external backend",async()=>{expect((await GET(new NextRequest("https://example.com/api/time-entries/requests?requestId=invalid"))).status).toBe(400);mock.native=false;expect((await GET(request)).status).toBe(501);expect(mock.rpc).not.toHaveBeenCalled();});
+it("returns the submitted running state separately from the live saved row for a bounded start",async()=>{
+ const entry={id:43,workspace_id:31,stop:"2025-01-01T12:00:00Z",duration:60};
+ mock.entries.mockResolvedValue([entry]);
+ mock.rpc.mockResolvedValueOnce({entry_id:43}).mockResolvedValueOnce({[requestId]:{...entry,boundedStart:true}});
+ const result=await (await GET(request)).json();
+ expect(result.entry).toEqual(entry);
+ expect(result.original).toMatchObject({id:43,stop:null,duration:-1});
+ expect(mock.rpc).toHaveBeenLastCalledWith("tracking_creation_results",{p_workspace:31,p_keys:[requestId]});
+});

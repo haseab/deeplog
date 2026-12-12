@@ -21,7 +21,9 @@ export function settleRecovery(entries: TimeEntry[], before: TimeEntry[], propos
   for (const preview of proposed) {
     const original = before.find(entry => entry.id === preview.id);
     const saved = confirmed?.find(entry => entry.id === preview.id || entry.tempId === preview.id);
-    const target = confirmed ? saved : original;
+    // A receipt lookup can turn a proposed Start into a metadata patch.
+    // Roll back any preview-only predecessor stop that storage never confirmed.
+    const target = confirmed ? saved ?? (original && !original.stop && preview.stop ? original : undefined) : original;
     const current = result.find(entry => entry.id === preview.id || saved && entry.id === saved.id);
     if (!current) continue;
     if (!target) {

@@ -2,7 +2,7 @@
 
 ## Rollout
 
-Apply `202612120001_tracking_reconciliation.sql` after the atomic pending migrations and before deploying either API. The embedded and hosted APIs must use the same migration. Older clients can keep using the previous RPCs during rollout. New targeted stops deliberately fail closed if the new RPC is unavailable. Reverting a client does not require removing receipts or restoring old pending snapshots.
+Apply `202612120001_tracking_reconciliation.sql` followed by `202612120002_tracking_intent.sql` after the atomic pending migrations and before deploying either API. The embedded and hosted APIs must use the same migration. Older clients can keep using the previous RPCs during rollout. New targeted stops deliberately fail closed if the new RPC is unavailable. Reverting a client does not require removing receipts or restoring old pending snapshots.
 
 ## Invariants
 
@@ -14,6 +14,14 @@ Apply `202612120001_tracking_reconciliation.sql` after the atomic pending migrat
 - Local reads have ordered tickets. Database entry revisions take precedence over stale copies. Cross-tab acknowledgement changes apply only to changed entries. A description review is a read.
 - Corrupt journal keys remain in place. Other versions can still sync, but that browser must not acknowledge full reconciliation until damaged data is recovered.
 - A group handoff or discard validates all shared versions in a single transaction. Saving a recovery edit and releasing browser copies remain distinct steps. Reconciliation must be safe to repeat.
+
+## Recovery and ordering
+
+- Browser drafts retain edited fields. When an acknowledgement advances their base, untouched fields advance with it. The private snapshot carries the resulting base and desired values. Time boundaries form one edit.
+- Native recovery reuses the original creation key until storage confirms an identity. The database checks the request across creation routes under the account lock. An automatic end on a delayed start is accepted only from its immutable receipt.
+- An explicit deletion notice is distinct from cache eviction. Each browser retains the last 256 deletion notices. A full server read remains necessary after long disconnections.
+- A failed publication leaves the ledger unacknowledged. Independent batches still run and only actions matching a confirmed active version may resume.
+- Distinct native starts at the exact same instant require review. Native tap times over 60 seconds ahead of the database clock are rejected. Historical tap times remain valid for offline delivery. A slow clock is indistinguishable from a delayed action without other evidence.
 
 ## Checks
 

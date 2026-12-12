@@ -59,3 +59,23 @@ it("does not resurrect a settled draft merely because its dispatch flag advanced
  putProtection(namespace,{...published,version:published.version+1,dispatched:true});backend.settle(row.id);
  await exchangeProtections("list");expect(localProtections(namespace).some(copy=>copy.id===row.id&&copy.state==="active")).toBe(false);
 });
+
+it.each([400,413,422])("publishes later batches and resumes confirmed actions after a draft fails with %i",async status=>{
+ const {fetcher}=cloud();
+ const normal=fetcher.getMockImplementation()!;
+ const drafts=Array.from({length:23},(_,i)=>captureProtection(namespace,-41-i,{...value,id:-41-i},null));
+ const bad=drafts[0];
+ fetcher.mockImplementation(async(url,init)=>{
+   const body=JSON.parse(String(init.body??"{}"));
+   if(body.snapshots?.some((row:ProtectedVersion)=>row.id===bad.id))
+     return Response.json({error:"Invalid draft"},{status});
+   return normal(url,init);
+ });
+ let eligible:string[]=[];
+ await expect(synchronizeProtections(async confirmed=>{
+   eligible=drafts.filter(confirmed).map(row=>row.id);
+ })).rejects.toThrow("Invalid draft");
+ expect(eligible).toEqual(drafts.slice(1).map(row=>row.id));
+ expect(localProtections(namespace)).toHaveLength(23);
+ expect(fetcher.mock.calls.some(([,init])=>JSON.parse(String(init.body??"{}")).operation==="ack")).toBe(false);
+});
