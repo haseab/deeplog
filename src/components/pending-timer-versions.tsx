@@ -275,6 +275,19 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
         }
         return {saved:[...saved.values()],current};
       }}
+      discard={async copies=>{
+        if(copies.some(copy=>working.current.has(copy.id)))return false;
+        for(const copy of copies)working.current.add(copy.id);
+        hide(copies);
+        try{
+          await settle(copies);
+          return true;
+        }catch(error){
+          setHiddenRows(previous=>{const next=new Set(previous);for(const copy of copies)next.delete(copy.id);return next;});
+          updateRow(row.id,{error:error instanceof Error?error.message:"Could not discard this entry. Try again."});
+          return false;
+        }finally{for(const copy of copies)working.current.delete(copy.id);}
+      }}
       choose={async(choice,snapshot)=>{
         if(choice&&unverifiedTogglCreation(choice)){
           const token=localStorage.getItem("toggl_session_token"),backend=browserTrackingBackend();
