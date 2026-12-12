@@ -288,3 +288,24 @@ it("keeps Pendant destinations fixed and rejects arbitrary redirect cookie value
   const result=await callback(link);expect(result.headers.get("location")).toBe(origin+"/pendant");
   expect((await middleware(request("/login?app=pendant"))).headers.get("location")).toBe(origin+"/pendant");
 });
+
+
+it("preserves an archive interval through login, magic link and callback", async () => {
+ const destination = "/pendant?" + new URLSearchParams({q:"Example range",from:"2026-01-01T10:00:00.000Z",to:"2026-01-01T11:00:00.000Z"});
+ sdk.getClaims.mockResolvedValue({data:null,error:null});
+ const redirect = await middleware(request(destination));
+ const login = new URL(redirect.headers.get("location")!);
+ expect(login.pathname).toBe("/login"); expect(login.searchParams.get("next")).toBe(destination);
+ const sent = await magicLink(request("/api/auth/magic-link", {email:ownerEmail,destination:"pendant",next:login.searchParams.get("next")}));
+ const link = request("/auth/callback?code=example-code");
+ link.cookies.set(AUTH_DESTINATION_COOKIE,sent.cookies.get(AUTH_DESTINATION_COOKIE)!.value);
+ expect((await callback(link)).headers.get("location")).toBe(origin+destination);
+ sdk.getClaims.mockResolvedValue({data:{claims},error:null});
+ expect((await middleware(request(login.pathname+login.search))).headers.get("location")).toBe(origin+destination);
+});
+it.each(["https://evil.example/pendant","//evil.example/pendant","/auth/callback?code=bad","/pendant/../../login","/\\evil.example/pendant"])("rejects unsafe login return destinations: %s", async next => {
+ const response = await magicLink(request("/api/auth/magic-link", {email:ownerEmail,destination:"pendant",next}));
+ expect(response.cookies.get(AUTH_DESTINATION_COOKIE)?.value).toBe("/pendant");
+ const login = "/login?" + new URLSearchParams({app:"pendant",next});
+ expect((await middleware(request(login))).headers.get("location")).toBe(origin+"/pendant");
+});

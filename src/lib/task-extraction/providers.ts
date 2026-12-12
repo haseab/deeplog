@@ -1,5 +1,4 @@
 import { type Providers, RejectedDelivery } from "./pipeline";
-import { type Transcript } from "./ledger";
 import { createTaskAI } from "./ai";
 
 async function fetchJson(url: string, init: RequestInit, timeout = 30_000) {
@@ -10,24 +9,14 @@ async function fetchJson(url: string, init: RequestInit, timeout = 30_000) {
   return response.json();
 }
 
-export function createReadProviders(keys: { limitless: string; openai: string }, signal?: AbortSignal, reviewTimeoutMs?: number): Pick<Providers, "page" | "extract" | "review"> {
+export function createReadProviders(keys: { openai: string }, signal?: AbortSignal, reviewTimeoutMs?: number): Pick<Providers, "page" | "extract" | "review"> {
   return {
-    async page(start, end, cursor) {
-      // Live verification: larger pages (50/100) can return lifelog metadata
-      // with empty contents even when speech exists. Keep content pages at 20.
-      const params = new URLSearchParams({ start, end, limit: "20", direction: "asc", includeContents: "true", includeHeadings: "true", includeMarkdown: "true" });
-      if (cursor) params.set("cursor", cursor);
-      const data = await fetchJson(`https://api.limitless.ai/v1/lifelogs?${params}`, { headers: { "X-API-Key": keys.limitless }, signal });
-      if (!Array.isArray(data.data?.lifelogs)) throw new Error("Invalid Limitless page; refusing to mark range scanned");
-      const nextCursor = data.meta?.lifelogs?.nextCursor ?? data.data?.cursor ?? null;
-      if (nextCursor !== null && (typeof nextCursor !== "string" || !nextCursor)) throw new Error("Invalid pagination cursor");
-      return { transcripts: data.data.lifelogs as Transcript[], nextCursor };
-    },
+    async page() { throw new Error("Use DeepLog archive discovery to read recordings."); },
     ...createTaskAI(keys.openai, signal, reviewTimeoutMs),
   };
 }
 
-export function createProviders(keys: { limitless: string; openai: string; todoist: string }, signal?: AbortSignal): Providers {
+export function createProviders(keys: { openai: string; todoist: string }, signal?: AbortSignal): Providers {
   let projectId: string | undefined;
   return {
     ...createReadProviders(keys, signal, 240_000),

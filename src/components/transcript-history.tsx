@@ -4,10 +4,10 @@ import { toast } from "@/lib/toast";
 import { historyContent, type HistorySegment } from "@/lib/archive/history-content";
 import { parsePendantJumpTimes } from "@/lib/pendant-jump-time";
 import {
-  fetchLimitlessPage,
-  fetchLimitlessTimeRangeWithPreceding,
-  type LimitlessLifelog,
-} from "@/lib/limitless";
+  fetchTranscriptPage,
+  fetchTranscriptRangeWithPreceding,
+  type TranscriptRecording,
+} from "@/lib/transcript-history";
 import * as chrono from "chrono-node";
 import { format } from "date-fns";
 import { Search } from "lucide-react";
@@ -25,13 +25,12 @@ import {
 import { Input } from "@/components/ui/input";
 import { ExtractionPreviewDialog } from "@/components/extraction-preview-dialog";
 
-type Transcription = LimitlessLifelog;
+type Transcription = TranscriptRecording;
 
-interface LimitlessTranscriptionTableProps {
+interface TranscriptHistoryProps {
   initialQuery?: string;
   initialFrom?: string;
   initialTo?: string;
-  source?: "limitless" | "archive";
 }
 
 const scrollToAndHighlightTimestamp = (element: HTMLElement) => {
@@ -56,12 +55,11 @@ const scrollToAndHighlightTimestamp = (element: HTMLElement) => {
   }, 2500);
 };
 
-export function LimitlessTranscriptionTable({
+export function TranscriptHistory({
   initialQuery = "today",
-  initialFrom, initialTo, source = "limitless",
-}: LimitlessTranscriptionTableProps) {
+  initialFrom, initialTo,
+}: TranscriptHistoryProps) {
   const router = useRouter();
-  const archive = source === "archive";
   const listRequest = React.useRef<AbortController | null>(null);
   const [contentsLoading, setContentsLoading] = React.useState<Set<string>>(new Set());
   React.useEffect(() => () => listRequest.current?.abort(), []);
@@ -123,15 +121,6 @@ export function LimitlessTranscriptionTable({
       listRequest.current?.abort();
       const control = new AbortController(); listRequest.current = control;
       if (showLoadingState) setLoading(true);
-
-      const apiKey = archive ? undefined : localStorage.getItem("limitless_api_key") || undefined;
-      if (!archive && !apiKey) {
-        if (showLoadingState) setLoading(false);
-        toast.error(
-          "No API key found. Please reset credentials and try again."
-        );
-        return;
-      }
 
       try {
         let startTime: Date | undefined, endTime: Date | undefined;
@@ -238,16 +227,15 @@ export function LimitlessTranscriptionTable({
           Boolean(startTime && endTime);
         const page =
           shouldFetchPrecedingLifelog && startTime && endTime
-            ? await fetchLimitlessTimeRangeWithPreceding({
-                apiKey,
-                endpoint: archive ? "/api/archive/history" : undefined,
+            ? await fetchTranscriptRangeWithPreceding({
+                endpoint: "/api/archive/history",
                 signal: control.signal,
                 startTime,
                 endTime,
                 limit: Number(limit),
               })
-            : await fetchLimitlessPage({ apiKey, params, signal: control.signal,
-                endpoint: archive ? "/api/archive/history" : undefined });
+            : await fetchTranscriptPage({ params, signal: control.signal,
+                endpoint: "/api/archive/history" });
         if (control.signal.aborted) return;
         const transcriptionsArray = page.lifelogs;
         const responseCursor = page.nextCursor;
@@ -285,7 +273,7 @@ export function LimitlessTranscriptionTable({
         const errorMessage =
           error instanceof Error
             ? error.message
-            : "Failed to fetch transcriptions. Please check your API key.";
+            : "Could not load history. Please sign in to DeepLog again.";
         toast.error(errorMessage);
         setTranscriptions([]);
         setCursor(null);
@@ -294,7 +282,7 @@ export function LimitlessTranscriptionTable({
         if (!control.signal.aborted && showLoadingState) setLoading(false);
       }
     },
-    [activeQuery, archive, initialFrom, initialTo] // Don't include originalSearchRange - it's only read when fetchBeforeRange is true
+    [activeQuery, initialFrom, initialTo] // Don't include originalSearchRange - it's only read when fetchBeforeRange is true
   );
 
   const loadMoreContents = async (recording: Transcription) => {
@@ -762,7 +750,7 @@ export function LimitlessTranscriptionTable({
       </Dialog>
 
       <div className="flex justify-end gap-2 mb-3">
-        <ExtractionPreviewDialog range={originalSearchRangeRef.current} source={source} />
+        <ExtractionPreviewDialog range={originalSearchRangeRef.current} />
         <Button variant="outline" size="sm" onClick={() => setJumpDialogOpen(true)}>
           Go to time
           <kbd className="ml-2 text-xs text-muted-foreground">⌘G / Ctrl+G</kbd>
@@ -860,7 +848,7 @@ export function LimitlessTranscriptionTable({
                 </div>}
                 <div className={transcription.id.startsWith("window:") ? "px-1" : "px-6 py-4"}>
                   {renderTranscriptionContent(transcription)}
-                  {archive && transcription.nextContentsAfter != null && (
+                  {transcription.nextContentsAfter != null && (
                     <Button variant="outline" size="sm" className="mt-4"
                       disabled={contentsLoading.has(transcription.id)}
                       onClick={() => void loadMoreContents(transcription)}>

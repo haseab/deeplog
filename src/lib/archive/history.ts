@@ -1,6 +1,6 @@
 import { historyContent, type HistorySegment } from "./history-content";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { LimitlessLifelog, LimitlessTranscriptionContent } from "@/lib/limitless";
+import type { TranscriptRecording, TranscriptContent } from "@/lib/transcript-history";
 import { dateBound, decodeCursor, encodeCursor, pageSize } from "./parameters";
 
 export type HistoryRecord = {
@@ -9,7 +9,7 @@ export type HistoryRecord = {
 type Reader = Pick<SupabaseClient, "rpc">;
 
 export async function historyContents(client: Reader, id: string, start: string, after = -1, complete = false) {
-  const contents: LimitlessTranscriptionContent[] = [];
+  const contents: TranscriptContent[] = [];
   const limit = complete ? 1000 : 200;
   for (let page = 0; page < 100; page++) {
     const { data, error } = await client.rpc("get_transcript_segments", {
@@ -39,7 +39,7 @@ export async function historyPage(client: Reader, params: URLSearchParams, compl
   });
   if (error || !Array.isArray(data)) throw new Error("History could not be retrieved.");
   const rows = data as HistoryRecord[];
-  const logs = new Array<LimitlessLifelog>(rows.length);
+  const logs = new Array<TranscriptRecording>(rows.length);
   let nextIndex = 0;
   // Bound concurrent reads, including long imported transcripts.
   await Promise.all(Array.from({ length: Math.min(4, rows.length) }, async () => {

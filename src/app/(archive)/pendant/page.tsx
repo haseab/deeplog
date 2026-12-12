@@ -1,7 +1,7 @@
 "use client";
 
 import { AppSettings } from "@/components/app-settings";
-import { LimitlessTranscriptionTable } from "@/components/limitless-transcription-table";
+import { TranscriptHistory } from "@/components/transcript-history";
 import { Button } from "@/components/ui/button";
 import { EncryptionProvider } from "@/contexts/encryption-context";
 import { toast } from "@/lib/toast";
@@ -36,7 +36,7 @@ function HistoryContent() {
           <Button variant="ghost" size="sm" onClick={() => void signOut()}>Sign out</Button>
         </div>
       </header>
-      <LimitlessTranscriptionTable initialQuery={query} initialFrom={from} initialTo={to} source="archive" />
+      <TranscriptHistory initialQuery={query} initialFrom={from} initialTo={to} />
     </div>
   </main>;
 }

@@ -89,8 +89,9 @@ The BB DeepLog plugin imports `@deeplog/frontend`, built from the same browser
 modules the website uses. Never fix application controls in a copied plugin tree.
 Add host behavior through `configureDeepLogFrontend`, keeping website defaults.
 Preserve BB API routing, saved credentials/preferences, optimistic edits and drafts.
-The plugin's legacy Pendant entry composes shared controls for its existing
-Limitless backend; the website archive route retains its own authentication.
+The plugin's Pendant entry opens the configured canonical website archive.
+DeepLog sign-in protects its history; no vendor API key is required. Preserve
+entry query and exact time bounds through redirects and authentication.
 
 When shipping DeepLog frontend changes, build and pack the shared frontend from
 the same clean released commit (`npm run frontend:pack`), update the BB plugin via

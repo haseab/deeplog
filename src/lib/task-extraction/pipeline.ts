@@ -42,7 +42,7 @@ function splitTranscript(transcript: Transcript) {
 
 export async function ingest(ledger: Ledger, transcript: Transcript) {
   if (typeof transcript.id !== "string" || !transcript.id || typeof transcript.startTime !== "string" || !Number.isFinite(Date.parse(transcript.startTime)) || !Array.isArray(transcript.contents)) {
-    throw new Error("Invalid Limitless transcript; discovery progress was not advanced");
+    throw new Error("Invalid archive transcript; discovery progress was not advanced");
   }
   const chunks = splitTranscript(transcript);
   const versionHash = hash({ version: EXTRACTION_VERSION, chunks: chunks.map(chunk => chunk.text) });
@@ -105,7 +105,7 @@ export async function discover(ledger: Ledger, providers: Providers, options: {
     const start = scan.windowStart;
     const page = await providers.page(start, end, scan.cursor);
     if (page.nextCursor && (scan.seenCursors.includes(page.nextCursor) || page.transcripts.length === 0)) {
-      throw new Error("Invalid Limitless pagination; scan remains incomplete");
+      throw new Error("Invalid archive pagination; scan remains incomplete");
     }
     for (const transcript of page.transcripts) {
       if (typeof transcript.id !== "string" || !transcript.id) throw new Error("Invalid transcript identity; discovery remains incomplete");

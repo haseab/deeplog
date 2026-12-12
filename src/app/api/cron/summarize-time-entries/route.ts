@@ -1,3 +1,5 @@
+import { archiveAuth } from "@/lib/archive/auth";
+import { historyPage } from "@/lib/archive/history";
 import { TogglRateLimitError } from "@/lib/toggl-rate-limit";
 import { togglFetch } from "@/lib/toggl-fetch";
 import { generateRecallSummary, fitSummary } from "@/lib/summary-generation";
@@ -9,9 +11,8 @@ import {
   removeAiSummaries,
 } from "@/lib/ai-summary";
 import {
-  fetchAllLimitlessTimeRangeWithPreceding,
-  type LimitlessLifelog,
-} from "@/lib/limitless";
+  type TranscriptRecording,
+} from "@/lib/transcript-history";
 import { type NextRequest } from "next/server";
 
 export const maxDuration = 300;
@@ -20,7 +21,6 @@ const MAX_RANGE_MS = 24 * 60 * 60 * 1000;
 const MAX_DESCRIPTION_LENGTH = 3000;
 const MAX_SUMMARY_LENGTH = 2940;
 const WORKER_CONCURRENCY = 2;
-const LIMITLESS_ENDPOINT = "https://api.limitless.ai/v1/lifelogs";
 
 interface TogglTimeEntry {
   id: number;
@@ -128,7 +128,7 @@ const getEntryEndTime = (entry: TogglTimeEntry, requestedEnd: Date) => {
 };
 
 const getSegmentTime = (
-  lifelog: LimitlessLifelog,
+  lifelog: TranscriptRecording,
   timestamp: string | undefined,
   offsetMs: number | undefined,
 ) => {
@@ -146,7 +146,7 @@ const getSegmentTime = (
 };
 
 const getOverlappingTranscriptSegments = (
-  lifelogs: LimitlessLifelog[],
+  lifelogs: TranscriptRecording[],
   entryStart: Date,
   entryEnd: Date,
 ) => {
@@ -164,7 +164,7 @@ const getOverlappingTranscriptSegments = (
       // A lifelog's own start time is not enough evidence that this spoken
       // segment overlaps the Toggl entry. Requiring a segment timestamp (or
       // offset) prevents a distant "preceding" lifelog from causing an LLM
-      // call merely because Limitless returned it as context.
+      // call merely because the archive returned it as context.
       if (!segmentStart) return;
       const segmentEnd =
         getSegmentTime(lifelog, content.endTime, content.endOffsetMs) ??
@@ -371,13 +371,17 @@ export async function POST(request: NextRequest) {
   const sessionToken = cronAuthorized
     ? process.env.TOGGL_SESSION_TOKEN
     : requestSessionToken;
-  const limitlessApiKey = process.env.LIMITLESS_API_KEY;
+  // Owner archive authentication is required for interactive summaries.
+  // The retired vendor cron cannot read private history with a Toggl key.
+  if (cronAuthorized) return jsonResponse({ error: "Use authenticated DeepLog archive summaries." }, 410);
+  const archive = await archiveAuth(request);
+  if (archive.response) return archive.response;
   const openaiApiKey = process.env.OPENAI_API_KEY;
-  if (!sessionToken || !limitlessApiKey || !openaiApiKey) {
+  if (!sessionToken || !openaiApiKey) {
     return jsonResponse(
       {
         error:
-          "TOGGL_SESSION_TOKEN, LIMITLESS_API_KEY, and OPENAI_API_KEY are required",
+          "TOGGL_SESSION_TOKEN and OPENAI_API_KEY are required",
       },
       500,
     );
@@ -506,16 +510,21 @@ export async function POST(request: NextRequest) {
             };
           }
 
-          const page = await fetchAllLimitlessTimeRangeWithPreceding({
-            apiKey: limitlessApiKey,
-            startTime: entryStart,
-            endTime: entryEnd,
-            endpoint: LIMITLESS_ENDPOINT,
-            apiKeyHeader: "X-API-Key",
-            signal,
-          });
+          const recordings = new Map<string, TranscriptRecording>();
+          const seen = new Set<string>();
+          let cursor: string | null = null;
+          do {
+            signal.throwIfAborted();
+            const params = new URLSearchParams({ start: entryStart.toISOString(), end: entryEnd.toISOString(), limit: "20" });
+            if (cursor) params.set("cursor", cursor);
+            const page = await historyPage(archive.client, params, true);
+            for (const recording of page.data.lifelogs) recordings.set(recording.id, recording);
+            cursor = page.meta.lifelogs.nextCursor;
+            if (cursor && seen.has(cursor)) throw new Error("Archive pagination did not advance; summary was not saved.");
+            if (cursor) seen.add(cursor);
+          } while (cursor);
           const segments = getOverlappingTranscriptSegments(
-            page.lifelogs,
+            [...recordings.values()],
             entryStart,
             entryEnd,
           );

@@ -51,7 +51,7 @@ export async function POST(request: NextRequest) {
       if (body[key] !== undefined && (typeof body[key] !== "string" || !Number.isFinite(Date.parse(body[key])))) return json({ error: `${key} must be a valid ISO timestamp` }, 400);
     }
     if (body.startDate && Date.parse(body.startDate) >= Date.parse(body.endDate || new Date().toISOString())) return json({ error: "startDate must precede endDate" }, 400);
-    const keys = { limitless: "", openai: process.env.OPENAI_API_KEY || "", todoist: process.env.TODOIST_API_KEY || "" };
+    const keys = { openai: process.env.OPENAI_API_KEY || "", todoist: process.env.TODOIST_API_KEY || "" };
     // Scheduled callers use the direct Railway endpoint. Each started review
     // receives its full four-minute allowance, independent of earlier work.
     const providers = createProviders(keys);

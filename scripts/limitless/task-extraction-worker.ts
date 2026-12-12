@@ -24,7 +24,7 @@ await publish();
 const heartbeat = setInterval(() => { void publish().catch(() => stop.abort()); }, 10_000);
 const archive = extractionArchive();
 const prepare = activityFilter(archive.client, archive.owner);
-const providers = createProviders({ limitless: '', openai: process.env.OPENAI_API_KEY!, todoist: process.env.TODOIST_API_KEY || '' }, stop.signal);
+const providers = createProviders({ openai: process.env.OPENAI_API_KEY!, todoist: process.env.TODOIST_API_KEY || '' }, stop.signal);
 const staged = <T>(stage: NonNullable<ExtractionWorkerState['active']>['stage'], action: () => Promise<T>) => async () => {
   if (progress.active) { progress.active.stage = stage; progress.active.stageStartedAt = new Date().toISOString(); }
   progress.phase = { prepare: 'Preparing recording', extract: 'Extracting candidates', review: 'Reviewing tasks', deliver: 'Delivering approved tasks' }[stage];
