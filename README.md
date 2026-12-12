@@ -76,8 +76,8 @@ and case-sensitive and previews affected entries before applying. Combining is
 unavailable in search results. Encrypted descriptions cannot be searched upstream.
 
 Selecting multiple entries reveals a floating **Bulk edit** button. Changes are
-previewed immediately and sent only when their 30-second Undo toast closes. The
-window pauses while reviewing bulk history. Undo individual entries, a batch, or
+previewed immediately and sent when their 30-second Undo toast closes or the app
+is backgrounded. The window pauses while reviewing bulk history. Undo individual entries, a batch, or
 all uncommitted batches there. Saved field edits can be restored through a new
 preview; committed deletions cannot be restored. Pending deletions remain visible
 until saved. Conflicts and failures retain results and recovery snapshots;
@@ -134,6 +134,10 @@ failures return `502`. Responses are not cached.
 Splits update immediately and show an Undo (⌘Z) toast before saving. Undo removes
 the new segment and restores the original; Cmd+Enter saves immediately. The undo
 window uses the same configured duration as combine (four seconds by default).
+Pending toast actions submit immediately when the page becomes hidden, exits, or
+the embedded tracker is hidden by its host. Bulk history review remains paused.
+Submission uses the existing ordered write path; offline or interrupted requests
+still follow its recovery rules, so backgrounding does not prove a save succeeded.
 
 Combine, split, description uploads, and delayed field edits share an entry-level
 mutation queue in the current browser tab. A follow-up action commits an earlier

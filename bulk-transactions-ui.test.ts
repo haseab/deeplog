@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { useBulkTransactions as Hook } from "./src/hooks/use-bulk-transactions";
 import type { TimeEntry } from "./src/types";
-type Notice = { id: string; duration: number; submitAction?: unknown; onAutoClose: () => void; action: { onClick: () => void } };
+type Notice = { id: string; duration: number; submitAction?: unknown; backgroundSubmitAction?: () => boolean | void; onAutoClose: () => void; action: { onClick: () => void } };
 const mocks = vi.hoisted(() => ({ notifications: new Map<string, Notice>(), fetch: vi.fn() }));
 vi.mock("./src/lib/toast", () => {
   const toast = Object.assign(vi.fn((_message: string, options: Notice) => {
@@ -50,4 +50,17 @@ it("pauses while reviewing and ignores stale toast callbacks after rearming", as
   await React.act(async () => rearmed.onAutoClose());
   expect(mocks.fetch).not.toHaveBeenCalled();
   expect(result.store.overlay([raw])).toEqual([raw]);
+});
+
+it("commits a pending bulk preview on backgrounding but preserves a paused review", async () => {
+  await React.act(async () => { result.stage("Edit", [{ before: raw, patch: { description: "Updated" } }]); });
+  await React.act(async () => root.render(React.createElement(Harness, { reviewing: true })));
+  const paused = [...mocks.notifications.values()][0];
+  await React.act(async () => { expect(paused.backgroundSubmitAction?.()).toBe(false); });
+  expect(mocks.fetch).not.toHaveBeenCalled();
+  await React.act(async () => root.render(React.createElement(Harness, { reviewing: false })));
+  const ready = [...mocks.notifications.values()][0];
+  await React.act(async () => { expect(ready.backgroundSubmitAction?.()).toBe(true); });
+  await React.act(async () => ready.onAutoClose());
+  expect(mocks.fetch).toHaveBeenCalledOnce(); expect(applied).toHaveBeenCalledOnce();
 });

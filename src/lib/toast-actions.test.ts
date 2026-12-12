@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import * as React from "react";
 import { createRoot } from "react-dom/client";
 import { DurationEditor } from "@/components/duration-editor";
+import { configureDeepLogFrontend } from "./frontend-runtime";
 import { toast as sonner } from "sonner";
 import { toast, markToastSaving, triggerUndo, triggerToastSubmit, clearUndoAction } from "./toast";
 vi.mock("./toast-diagnostics", () => ({recordToastDiagnostic:vi.fn()}));
@@ -50,4 +51,48 @@ it("removes the committed toast's visible Undo and keyboard actions while preser
   expect(triggerUndo()).toEqual({toastId:earlier});
   expect(earlierUndo).toHaveBeenCalledOnce(); expect(committedUndo).not.toHaveBeenCalled();
   expect(triggerToastSubmit()).toBe(false); expect(committedSubmit).not.toHaveBeenCalled();
+});
+
+it.each(["hidden", "pagehide"])("submits every pending toast once on %s without waiting for its timer", event => {
+  const first = vi.fn(), second = vi.fn(), undone = vi.fn();
+  toast("Undone change", { submitAction: undone, action: { label: "Undo", onClick: vi.fn() } });
+  triggerUndo();
+  toast("First pending change", { submitAction: first });
+  toast("Second pending change", { submitAction: second });
+  const visibility = vi.spyOn(document, "visibilityState", "get");
+  try {
+    visibility.mockReturnValue("visible"); document.dispatchEvent(new Event("visibilitychange"));
+    expect(first).not.toHaveBeenCalled(); expect(second).not.toHaveBeenCalled();
+    visibility.mockReturnValue("hidden");
+    if (event === "hidden") document.dispatchEvent(new Event("visibilitychange"));
+    else window.dispatchEvent(new Event("pagehide"));
+    // Browser exit can deliver both events, then the original timer can fire.
+    window.dispatchEvent(new Event("pagehide")); document.dispatchEvent(new Event("visibilitychange"));
+    expect(first).toHaveBeenCalledOnce(); expect(second).toHaveBeenCalledOnce();
+    expect(undone).not.toHaveBeenCalled(); expect(triggerToastSubmit()).toBe(false);
+  } finally { visibility.mockRestore(); }
+});
+
+it("preserves review-only actions and continues submitting other pending changes", () => {
+  const deferred = vi.fn(() => false), ready = vi.fn();
+  toast("Bulk preview", { backgroundSubmitAction: deferred, action: {label:"Undo", onClick:vi.fn()} });
+  expect(triggerToastSubmit()).toBe(false);
+  toast("Ready edit", {submitAction: ready});
+  window.dispatchEvent(new Event("pagehide"));
+  expect(deferred).toHaveBeenCalledOnce(); expect(ready).toHaveBeenCalledOnce();
+  expect(triggerUndo()).toBeTruthy();
+});
+
+it("submits when the BB tracker is hidden and releases its host subscription", () => {
+  let visible = true;
+  let changed: (() => void) | undefined;
+  const stop = vi.fn();
+  configureDeepLogFrontend({ isTrackingVisible: () => visible, subscribeTrackingVisibility: listener => { changed = listener; return stop; } });
+  try {
+    const submit = vi.fn();
+    toast("BB pending edit", { submitAction: submit });
+    changed?.(); expect(submit).not.toHaveBeenCalled();
+    visible = false; changed?.();
+    expect(submit).toHaveBeenCalledOnce(); expect(stop).toHaveBeenCalledOnce();
+  } finally { clearUndoAction(); configureDeepLogFrontend({}); }
 });
