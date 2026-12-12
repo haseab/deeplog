@@ -14,10 +14,11 @@ type Props = {
   rows: ProtectedVersion[]; projects: Project[]; tags: Tag[]; timeZone: string;
   initialSnapshot?:ConflictSnapshot|null; fullscreen?: boolean; table?: boolean; busy: boolean; error?: string;
   inspect: () => Promise<ConflictSnapshot>;
+  discard: (rows: ProtectedVersion[]) => Promise<boolean>;
   choose: (row: ProtectedVersion | null, snapshot: ConflictSnapshot) => Promise<boolean>;
 };
-/** Both choices are visible before any action. No compare dialog or discard step. */
-export function EntryConflictGroup({rows,projects,tags,timeZone,fullscreen=false,table,busy,error,inspect,choose,initialSnapshot}:Props) {
+/** Show competing choices together; standalone drafts can also be discarded. */
+export function EntryConflictGroup({rows,projects,tags,timeZone,fullscreen=false,table,busy,error,inspect,choose,discard,initialSnapshot}:Props) {
   const [snapshot,setSnapshot]=React.useState<ConflictSnapshot|null>(initialSnapshot??null);
   const [loadError,setLoadError]=React.useState("");
   const [revision,reload]=React.useReducer(n=>n+1,0);
@@ -84,13 +85,20 @@ export function EntryConflictGroup({rows,projects,tags,timeZone,fullscreen=false
     catch (failure) { auditTimer("choice-result", row?.entryId, { protectionId: row?.id, accepted: false }); throw failure; }
     finally {setChoosing(false);setSelection(null);}
   };
+  const discardPending=async()=>{
+    if(disabled)return;
+    setChoosing(true);
+    try {if(!await discard(rows))reload();}
+    finally {setChoosing(false);}
+  };
+  const onDiscard=!conflict&&!choosing?()=>void discardPending():undefined;
   const issue=loadError||error;
   const notice=<>{!snapshot&&!loadError&&<p role="status">Loading entries…</p>}{issue&&<p role="alert">{issue}</p>}{loadError&&<button type="button" className="mt-1 underline" onClick={reload}>Try again</button>}</>;
   const cards=<section aria-label={conflict?"Conflicting time entries":"Unsaved time entry"} data-entry-conflict-group className={`overflow-hidden rounded-xl border ${conflict?"border-amber-500/40":"border-border"} bg-card`}>
     {conflict&&<div className="border-b border-amber-500/15 px-4 py-3 text-xs">{heading}</div>}
     <div className="divide-y divide-amber-500/15">{candidates.map(candidate=><div key={candidate.key} className="conflict-entry" data-conflict-candidate={candidate.key}>
       <PendingTimerRow value={candidate.value} projects={projects} tags={tags} timeZone={timeZone} label={candidate.label} showSeconds={showSeconds}/>
-      {!choosing&&<div className="flex justify-end px-3 pb-2" data-desktop-recovery-actions><ConflictChoice grouped conflict={conflict} busy={choosing||busy} disabled={disabled||!!candidate.row&&!candidate.row.value} onChoose={()=>void select(candidate.row,candidate.key)}/></div>}
+      {!choosing&&<div className="flex justify-end px-3 pb-2" data-desktop-recovery-actions><ConflictChoice onDiscard={candidate.row?onDiscard:undefined} grouped conflict={conflict} busy={choosing||busy} disabled={disabled||!!candidate.row&&!candidate.row.value} onChoose={()=>void select(candidate.row,candidate.key)}/></div>}
     </div>)}</div>
     {(!snapshot||issue)&&<div className="border-t px-4 py-3 text-sm text-muted-foreground">{notice}</div>}
   </section>;
@@ -102,7 +110,7 @@ export function EntryConflictGroup({rows,projects,tags,timeZone,fullscreen=false
       <TableRow data-conflict-group-heading data-conflict-edge="first" className="conflict-entry hidden md:table-row bg-amber-500/5 hover:bg-amber-500/5"><TableCell colSpan={9} className="px-4 py-2 text-xs">{heading}</TableCell></TableRow>
     </>}
     {candidates.map((candidate,index)=><PendingTimerTableRow key={candidate.key} protectionId={candidate.row?.id} value={candidate.value} projects={projects} tags={tags} timeZone={timeZone} fullscreen={fullscreen} label={candidate.label} busy={false} conflict={conflict} grouped showSeconds={showSeconds} edge={conflict&&index===candidates.length-1?"last":undefined}
-      onUse={choosing?undefined:()=>{if(!disabled)void select(candidate.row,candidate.key);}} choiceDisabled={disabled||!!candidate.row&&!candidate.row.value}/>) }
+      onDiscard={candidate.row?onDiscard:undefined} onUse={choosing?undefined:()=>{if(!disabled)void select(candidate.row,candidate.key);}} choiceDisabled={disabled||!!candidate.row&&!candidate.row.value}/>) }
     {conflict&&<TableRow aria-hidden className="hidden md:table-row border-0 hover:bg-transparent"><TableCell colSpan={9} className="h-3 p-0"/></TableRow>}
     {(!snapshot||issue)&&<TableRow className="hidden md:table-row"><TableCell colSpan={9} className="whitespace-normal px-4 py-2 text-sm text-muted-foreground">{notice}</TableCell></TableRow>}
   </>;

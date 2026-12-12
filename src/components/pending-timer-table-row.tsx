@@ -8,9 +8,9 @@ import {isEncryptedDescription} from "@/lib/ai-summary";
 import {TableRow,TableCell} from "./ui/table";
 import {ConflictChoice} from "./conflict-choice";
 
-type Props={protectionId?:string;value:EntryVersion|null;projects:Project[];tags:Tag[];timeZone:string;fullscreen:boolean;label:string;busy:boolean;onUse?:()=>void;choiceDisabled?:boolean;conflict?:boolean;showSeconds?:boolean;grouped?:boolean;edge?:"first"|"last"|"only"};
+type Props={protectionId?:string;value:EntryVersion|null;projects:Project[];tags:Tag[];timeZone:string;fullscreen:boolean;label:string;busy:boolean;onUse?:()=>void;onDiscard?:()=>void;choiceDisabled?:boolean;conflict?:boolean;showSeconds?:boolean;grouped?:boolean;edge?:"first"|"last"|"only"};
 /** Nine real cells match the tracker header, including its two leading controls. */
-export function PendingTimerTableRow({protectionId,value,projects,tags,timeZone,fullscreen,label,busy,onUse,choiceDisabled,conflict=true,showSeconds=false,grouped=false,edge}:Props){
+export function PendingTimerTableRow({protectionId,value,projects,tags,timeZone,fullscreen,label,busy,onUse,onDiscard,choiceDisabled,conflict=true,showSeconds=false,grouped=false,edge}:Props){
  const [now,setNow]=React.useState(Date.now);
  React.useEffect(()=>{if(!value||value.stop)return;const timer=setInterval(()=>setNow(Date.now()),1000);return()=>clearInterval(timer);},[value]);
  const project=projects.find(p=>p.id===value?.project_id);
@@ -26,6 +26,6 @@ export function PendingTimerTableRow({protectionId,value,projects,tags,timeZone,
   {fullscreen?<>{projectCell}{descriptionCell}{tagCell}</>:<>{descriptionCell}{projectCell}{tagCell}</>}
   <TableCell className="px-4 py-3 whitespace-nowrap"><span className="flex items-center gap-2 text-muted-foreground"><Clock className="size-4" aria-hidden/>{value?`${formatTimeInTimeZone(value.start,timeZone,{compact:true,seconds:showSeconds})} - ${value.stop?formatTimeInTimeZone(value.stop,timeZone,{compact:true,seconds:showSeconds}):"Now"}`:""}</span></TableCell>
   <TableCell className="px-4 py-3 whitespace-nowrap tabular-nums">{duration}</TableCell>
-  <TableCell className="px-4 py-3" data-desktop-recovery-actions>{onUse&&<ConflictChoice onChoose={onUse} busy={busy} disabled={choiceDisabled||!value} conflict={conflict} grouped={grouped}/>}</TableCell>
+  <TableCell className="px-4 py-3" data-desktop-recovery-actions>{onUse&&<ConflictChoice onDiscard={onDiscard} onChoose={onUse} busy={busy} disabled={choiceDisabled||!value} conflict={conflict} grouped={grouped}/>}</TableCell>
  </TableRow>;
 }

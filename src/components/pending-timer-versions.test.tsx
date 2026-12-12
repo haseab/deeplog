@@ -373,3 +373,24 @@ it("distinguishes cleanup failure from a rejected save and never rolls back a co
  expect(rollback).not.toHaveBeenCalled();
  expect(node.textContent).toContain("The timer was saved.");
 });
+
+it.each([true,false])("discards a lone unsaved entry below Save entry without writing upstream (table %s)",async table=>{
+ const row=draft({...value,id:-41},null),{sync}=await mount([row],table);
+ const scope=table?desktop()[0]:node.querySelector('[data-entry-conflict-group]')!;
+ const actions=[...scope.querySelectorAll<HTMLButtonElement>('button')];
+ expect(actions.map(button=>button.getAttribute('aria-label')??button.textContent)).toEqual(["Save entry","Discard"]);
+ await act(async()=>actions[1].click());
+ expect(sync.resolve).toHaveBeenCalledWith(row);
+ expect(localProtections(namespace).find(copy=>copy.id===row.id)?.state).toBe("resolved");
+ expect(writes()).toHaveLength(0);
+ expect(node.querySelector('[data-desktop-pending-timer-row], [data-entry-conflict-group]')).toBeNull();
+});
+it("retains the unsaved entry when discard fails",async()=>{
+ const row=draft({...value,id:-41},null),{sync}=await mount([row]);
+ sync.resolve.mockRejectedValueOnce(new Error("Could not discard"));
+ await act(async()=>desktop()[0].querySelectorAll<HTMLButtonElement>('button')[1].click());
+ expect(desktop()).toHaveLength(1);
+ expect(node.textContent).toContain("Could not discard");
+ expect(localProtections(namespace).find(copy=>copy.id===row.id)?.state).toBe("active");
+ expect(writes()).toHaveLength(0);
+});
