@@ -7,6 +7,12 @@ import { togglFetch } from "@/lib/toggl-fetch";
 import { type NextRequest } from "next/server";
 import { createErrorResponse, setupSessionApi } from "../session-utils";
 
+function fieldGuard(input:unknown){
+  if(!input || typeof input!=="object" || Array.isArray(input))return undefined;
+  const fields=Object.entries(input).filter(([key])=>["description","project_id","tag_ids","start","stop"].includes(key));
+  return fields.length?Object.fromEntries(fields):undefined;
+}
+
 type Project = {
   id: number;
   name: string;
@@ -27,10 +33,16 @@ async function handlePATCH(
     if (nativeStop) {
       if (typeof stop !== "string" || !Number.isFinite(Date.parse(stop)) || Object.keys(body).some(key => !["stop","_deeplog_action"].includes(key))) return createErrorResponse("Invalid stop action",400);
       const protection = await protectEntryWrite(request,session,Number(id),false,true);
-      const result = await applyTimerAction(request,workspaceId,"stop",stop,protection);
-      return Response.json(result.stoppedEntry ?? {id:Number(id),stop});
+      if(!Number.isSafeInteger(Number(id))||Number(id)<=0)return createErrorResponse("Invalid stop target",400);
+      const result = await applyTimerAction(request,workspaceId,"stop",stop,protection,Number(id));
+      if(result.stoppedEntry?.id!==Number(id)||!result.stoppedEntry.stop)throw new TrackingError("The running timer changed. Refresh before stopping.",409,"DEEPLOG_STALE_ENTRY");
+      return Response.json(result.stoppedEntry);
     }
-    const protection = await protectEntryWrite(request, session, Number(id));
+    const fields=fieldGuard(body._deeplog_fields);
+    // Native metadata patches compare only the touched fields under the row
+    // lock. SQL still checks foreign snapshots for overlapping edits.
+    const guarded=!!fields && !("start" in body || "stop" in body || "duration" in body) && !!(await trackingStore());
+    const protection = await protectEntryWrite(request, session, Number(id),false,false,guarded);
     const expected = expectedTiming(body);
     const writer = body._deeplog_writer;
     const sequence = body._deeplog_sequence;
@@ -100,7 +112,7 @@ async function handlePATCH(
     const updateResponse = await togglFetch(
       `https://track.toggl.com/api/v9/workspaces/${workspaceId}/time_entries/${id}`,
       {
-        method: "PUT",
+        method: "PUT", expectedFields:fields,
         headers: {
           "Content-Type": "application/json",
           Accept: "application/json",
@@ -162,10 +174,11 @@ async function handleDELETE(
     const { sessionToken, workspaceId } = session;
     await protectEntryWrite(request,session,Number(id));
 
+    const fields=request.body && await trackingStore()?fieldGuard((await request.json())._deeplog_fields):undefined;
     const deleteResponse = await togglFetch(
       `https://track.toggl.com/api/v9/workspaces/${workspaceId}/time_entries/${id}`,
       {
-        method: "DELETE",
+        method: "DELETE", expectedFields:fields,
         headers: {
           Accept: "application/json",
           Authorization: `Bearer ${sessionToken}`,

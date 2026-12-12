@@ -6,8 +6,8 @@ it("groups all alternatives for an identity, including deletion",()=>{
  const a=row("a",41),b=row("b",41),c={...row("c",41),value:null};
  expect(conflictGroups([a,b,c,row("unrelated",42)]).map(g=>g.map(r=>r.id))).toEqual([["a","b","c"],["unrelated"]]);
 });
-it("joins competing running timers and their same-entry alternatives transitively",()=>{
- expect(conflictGroups([row("a",41,true),row("b",42,true),row("c",42)]).map(g=>g.map(r=>r.id))).toEqual([["a","b","c"]]);
+it("separates unrelated starts while grouping same-entry alternatives",()=>{
+ expect(conflictGroups([row("a",41,true),row("b",42,true),row("c",42)]).map(g=>g.map(r=>r.id))).toEqual([["a"],["b","c"]]);
 });
 it("does not mistake overlapping historical entries for a conflict",()=>{
  expect(conflictGroups([row("a",41),row("b",42)])).toHaveLength(2);
@@ -16,16 +16,22 @@ it("deduplicates local/shared copies and excludes resolved versions",()=>{
  const a=row("a",41);expect(conflictGroups([a,{...a},{...row("b",41),state:"resolved"}])).toEqual([[a]]);
 });
 
-it("joins a pending stop with the alternative starts that replace the same current timer",()=>{
+it("keeps each start independent from its pending predecessor stop",()=>{
  const stopped=row("stop",90),first={...row("start-a",-1,true),runningBase:{...row("base",90,true).value!}},second={...row("start-b",-2,true),runningBase:first.runningBase};
- expect(conflictGroups([stopped,first,second]).map(group=>group.map(copy=>copy.id))).toEqual([["start-a","start-b","stop"]]);
+ expect(conflictGroups([stopped,first,second]).map(group=>group.map(copy=>copy.id))).toEqual([["stop"],["start-a"],["start-b"]]);
 });
-it("uses the current authoritative timer to connect groups after a stale running baseline",()=>{
+it("never settles a start when keeping a stop",()=>{
  const stopped=row("stop",90),first=row("start",-1,true);
- expect(conflictGroups([stopped,first],90)).toHaveLength(1);
- expect(conflictGroups([stopped,first],91)).toHaveLength(2);
+ expect(conflictGroups([stopped,first])).toHaveLength(2);
 });
 it("does not merge unrelated completed entries just because they were edited while a timer ran",()=>{
  const first={...row("a",41),runningBase:row("base",90,true).value},second={...row("b",42),runningBase:first.runningBase};
- expect(conflictGroups([first,second],90)).toHaveLength(2);
+ expect(conflictGroups([first,second])).toHaveLength(2);
+});
+
+it("uses operation identity even when two tabs allocate the same temporary number",()=>{
+ const a=row("a",-1,true), b=row("b",-1,true);
+ expect(conflictGroups([a,b])).toHaveLength(2);
+ expect(conflictGroups([a,b].map(copy=>({...copy,createRequestId:"same"})))).toHaveLength(1);
+ expect(conflictGroups([{...a,state:"resolved",version:2},a])).toHaveLength(0);
 });

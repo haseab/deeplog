@@ -4,7 +4,7 @@ import {publishSaveFeedback,responseFailure,rememberResponseFailure,setSaveFeedb
 import { reserveProtectedWrite, protectionNamespace } from "./device-sync/transport";
 import { entryWriteOrder, nextEntryOperationSequence } from "./entry-operation-order";
 import { deviceAcknowledgements, observeDeviceAcknowledgements, publishDeviceAcknowledgements } from "./device-sync/acknowledged-writes";
-import { baseline } from "./device-sync/local";
+import { acknowledgeDeletions,baseline } from "./device-sync/local";
 import { acknowledgeEntries, baselineReadVersion, observeEntries, observeCurrent, syncDevice, syncWriter } from "./device-sync/local";
 import { connectedWrite } from "./offline-writes";
 import { browserTrackingBackend, TRACKING_BACKEND_HEADER } from "./tracking-backend";
@@ -77,18 +77,22 @@ async function performApiFetch(input: string | URL | Request, init?: RequestInit
     if (typeof window !== "undefined" && backend === "deeplog") observeDeviceAcknowledgements(protectionNamespace());
     const data = await response.clone().json().catch(() => null);
     const entries = data?.timeEntries ?? [data?.entry, data?.updatedEntry, data?.createdEntry, data?.stoppedEntry, ...(data?.id ? [data] : [])].filter(Boolean);
-    if (/\/current(?:\?|$)/.test(url) && data && "entry" in data) observeCurrent(data.entry, readVersion);
+    const currentRead=/\/current(?:\?|$)/.test(url) && data && "entry" in data;
+    if (currentRead) observeCurrent(data.entry, readVersion);
     if (Array.isArray(entries)) {
       const valid = entries.filter(entry => Number.isSafeInteger(entry?.id) && typeof entry.start === "string");
-      if (method === "GET") observeEntries(valid, readVersion);
+      if (method === "GET") {if(!currentRead)observeEntries(valid, readVersion);}
       else {
         const accepted=acknowledgeEntries(valid);
-        publishDeviceAcknowledgements(protectionNamespace(), accepted, data?.deletedEntryIds ?? (data?.deletedEntryId ? [data.deletedEntryId] : []));
+        const removed=method==="DELETE"?Number(url.match(/\/time-entries\/(\d+)(?:\?|$)/)?.[1]):undefined;
+        const deleted=Array.isArray(data?.deletedEntryIds)?data.deletedEntryIds:data?.deletedEntryId?[data.deletedEntryId]:removed?[removed]:[];
+        if(deleted.length)acknowledgeDeletions(deleted);
+        publishDeviceAcknowledgements(protectionNamespace(),accepted,deleted);
       }
     }
     const descriptionId = method !== "GET" && url.match(/\/time-entries\/(\d+)\/description(?:\?|$)/)?.[1];
     const saved = descriptionId ? baseline(Number(descriptionId)) : null;
-    if (saved && typeof data?.description === "string") {
+    if (saved && typeof data?.description === "string" && !(typeof init?.body==="string" && JSON.parse(init.body).reviewOnly)) {
       const acknowledged = { ...saved, description: data.description };
       acknowledgeEntries([acknowledged]); publishDeviceAcknowledgements(protectionNamespace(), [acknowledged]);
     }
@@ -176,12 +180,8 @@ export function apiFetch(input:string|URL|Request,init?:RequestInit):Promise<Res
   if(typeof window!=="undefined"&&browserTrackingBackend()==="deeplog") {
    const confirmed=deviceAcknowledgements(namespace);
    observeDeviceAcknowledgements(namespace);
-   const descriptionId=url.match(/\/time-entries\/(\d+)\/description(?:\?|$)/)?.[1];
-   if(descriptionId&&typeof init?.body==="string") {
-    try { const body=JSON.parse(init.body), saved=confirmed.find(row=>row.id===Number(descriptionId));
-     if(saved&&baseline(saved.id)?.description===saved.description&&!body.reviewOnly&&typeof body.base==="string")init={...init,body:JSON.stringify({...body,base:saved.description})};
-    }catch{/* The server validates malformed inputs. */}
-   }
+   // The description worker owns its causal base. A cached transition
+   // from another tab must never silently approve an overwrite.
    if(typeof init?.body==="string"&&/\/time-entries\/(align|bulk)(?:\?|$)/.test(url)) {
     try {
      const body=JSON.parse(init.body);

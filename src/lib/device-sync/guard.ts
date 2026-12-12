@@ -6,7 +6,7 @@ import { uuidPattern } from "./model";
 import { diagnosticIdentity, recordOperationDecision } from "../tracking/operation-diagnostics";
 const unknownDevice = "00000000-0000-4000-8000-000000000000";
 /** Legacy clients are also checked. Missing device headers do not bypass protection. */
-export async function protectEntryWrite(request: NextRequest, session: SessionApiSetup, entryId: number | null, runningCreate = false, timerAction = false) {
+export async function protectEntryWrite(request: NextRequest, session: SessionApiSetup, entryId: number | null, runningCreate = false, timerAction = false, guardedMetadata = false) {
   const device = request.headers.get("x-deeplog-device-id") ?? unknownDevice;
   if (!uuidPattern.test(device)) throw new TrackingError("Invalid timer device.",400);
   const id = request.headers.get("x-deeplog-protection-id");
@@ -22,7 +22,7 @@ export async function protectEntryWrite(request: NextRequest, session: SessionAp
   // New timers all have a null entry reference. They are independent entries,
   // not a shared identity. Ordinary historical activations share timer scope.
   // Native tap actions preserve drafts and record their own boundary atomically.
-  const blockers = timerAction ? [] : versions.versions.filter(d=>d.state==="active" && d.id !== id && d.device !== device && ((entryId!==null && d.entryId===entryId) || (runningCreate && d.scope==="timer")));
+  const blockers = timerAction || guardedMetadata ? [] : versions.versions.filter(d=>d.state==="active" && d.id !== id && d.device !== device && ((entryId!==null && d.entryId===entryId) || (runningCreate && d.scope==="timer")));
   recordOperationDecision({ reason: blockers.length ? "foreign-protection" : "protection-allowed",
     targetEntryId: entryId, runningCreate, timerAction,
     ledger: diagnosticIdentity(versions.ledger), blockerCount: blockers.length,

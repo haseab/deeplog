@@ -1,4 +1,4 @@
-import { trackingRoute } from "@/lib/tracking/runtime";
+import { TrackingError, trackingRoute } from "@/lib/tracking/runtime";
 import type { NextRequest } from "next/server";
 import { setupSessionApi, createErrorResponse } from "../session-utils";
 import { togglFetch } from "@/lib/toggl-fetch";
@@ -66,7 +66,7 @@ async function handlePOST(request: NextRequest) {
       if (!unchanged) return Response.json({ error: "Entry changed in Toggl. Undo the preview to show its latest values.", state: "conflict", current: fields }, { status: 409 });
       if (request.signal.aborted) return createErrorResponse("Bulk commit was cancelled before its write", 499);
       const write = await togglFetch(`https://track.toggl.com/api/v9/workspaces/${workspaceId}/time_entries/${id}`, {
-        method: operation === "delete" ? "DELETE" : "PUT", headers,
+        method: operation === "delete" ? "DELETE" : "PUT", headers, expectedFields:expected,
         ...(operation === "update" ? { body: JSON.stringify(patch) } : {}), signal: request.signal,
       });
       if (!write.ok) return Response.json({ error: `Toggl rejected the change (${write.status}). Results and recovery snapshots are retained.`, uncertain: write.status >= 500 }, { status: write.status });
@@ -74,6 +74,7 @@ async function handlePOST(request: NextRequest) {
       return Response.json({ state: "applied" });
     });
   } catch (error) {
+    if(error instanceof TrackingError && error.status===409)return Response.json({error:error.message,state:"conflict",code:error.code},{status:409});
     if (error instanceof TogglRateLimitError) return error.response();
     if (error instanceof SyntaxError) return createErrorResponse("Invalid bulk entry change", 400);
     if (error instanceof Error && error.message === "Toggl session token is required") return createErrorResponse(error.message, 400);

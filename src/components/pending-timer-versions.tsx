@@ -7,12 +7,12 @@ import { Dialog,DialogContent,DialogHeader,DialogTitle,DialogDescription } from 
 import { Button } from "./ui/button";
 import { EntryConflictGroup,type ConflictSnapshot } from "./entry-conflict-group";
 import { conflictGroups } from "@/lib/device-sync/conflict-groups";
-import { matchesSavedVersion } from "@/lib/device-sync/saved-version";
+import { mergeEntryIntent,matchesSavedVersion,savedIntent } from "@/lib/device-sync/saved-version";
 import { apiFetch } from "@/lib/api-fetch";
 import { clearSaveFeedback, responseFailure } from "@/lib/save-feedback";
 import { entryVersion,validVersion,type EntryVersion,type ProtectedVersion } from "@/lib/device-sync/model";
 import { readTimerResponse } from "@/lib/device-sync/response";
-import { recheckLocalProtection,localProtections,forkRecoveryProtection,resolveLocal,runningBaseline,observeCurrent,baselineReadVersion } from "@/lib/device-sync/local";
+import { putProtection,recheckLocalProtection,localProtections,forkRecoveryProtection,resolveLocal,observeCurrent,baselineReadVersion } from "@/lib/device-sync/local";
 import { entryMutations, CURRENT_TIMER_RESOURCE } from "@/lib/entry-mutations";
 import { browserTrackingBackend, TRACKING_BACKEND_HEADER } from "@/lib/tracking-backend";
 import type { useDeviceProtections } from "@/hooks/use-device-protections";
@@ -30,7 +30,7 @@ function readRecoveryTimer(url:string) {
 // usable, but entry text or timestamps cannot prove that an uncertain save ran.
 const unverifiedTogglCreation=(row:ProtectedVersion)=>browserTrackingBackend()==="toggl"&&row.entryId<0&&!!row.dispatched&&!(row.base&&row.base.id>0);
 
-type Props={sync:ReturnType<typeof useDeviceProtections>;liveIds:Map<number,string>;onRestored:(entryId:number)=>void;onApply?:(row:ProtectedVersion,at:string,choice?:"local"|"saved")=>{acknowledgeDescription?:(before:EntryVersion|null,confirmed:EntryVersion)=>Promise<void>|void;start?:()=>void;rollback:()=>void;dispose?:()=>void;commit:(saved:EntryVersion|null,stopped:EntryVersion|null)=>void|Promise<void>};projects?:Project[];tags?:Tag[];loadedEntries?:TimeEntry[];timeZone?:string;children?:(renderRow:(row:ProtectedVersion,layout?:{fullscreen:boolean})=>React.ReactNode,versions:ProtectedVersion[],hiddenEntries:ReadonlySet<number>)=>React.ReactNode};
+type Props={sync:Omit<ReturnType<typeof useDeviceProtections>,"chooseBatch">&Partial<Pick<ReturnType<typeof useDeviceProtections>,"chooseBatch">>;liveIds:Map<number,string>;onRestored:(entryId:number)=>void;onApply?:(row:ProtectedVersion,at:string,choice?:"local"|"saved")=>{acknowledgeDescription?:(before:EntryVersion|null,confirmed:EntryVersion)=>Promise<void>|void;start?:()=>void;rollback:()=>void;dispose?:()=>void;commit:(saved:EntryVersion|null,stopped:EntryVersion|null)=>void|Promise<void>};projects?:Project[];tags?:Tag[];loadedEntries?:TimeEntry[];timeZone?:string;children?:(renderRow:(row:ProtectedVersion,layout?:{fullscreen:boolean})=>React.ReactNode,versions:ProtectedVersion[],hiddenEntries:ReadonlySet<number>)=>React.ReactNode};
 export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[],loadedEntries=[],children,onApply,timeZone=Intl.DateTimeFormat().resolvedOptions().timeZone}:Props) {
   const reviewControls=React.useContext(ReviewControlsContext);
   type RowState={phase?:"queued"|"saving";busy?:boolean;reviewing?:boolean;error?:string;saved?:EntryVersion|null;current?:EntryVersion|null};
@@ -61,15 +61,18 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
   const resolvingIds=new Set([...resolvingGroups.values()].flatMap(group=>[...group.ids]));
   const hiddenEntries=new Set([...resolvingGroups.values()].flatMap(group=>[...group.ids].filter(id=>id<0&&id!==group.keepId)));
   const historyVersions=visibleVersions.filter(peer=>!resolvingIds.has(peer.entryId)&&!(hiddenRows.has(peer.id)&&hiddenSnapshots.current.get(peer.id)===signature(peer)));
-  const groups=conflictGroups(historyVersions,runningBaseline()?.id);
+  const groups=conflictGroups(historyVersions);
   const groupFor=(row:ProtectedVersion)=>groups.find(group=>group.some(copy=>copy.id===row.id))??[row];
   const settle=async(rows:ProtectedVersion[])=>{
+    const remote=rows.filter(isRemote);
+    const batch=remote.length>1?sync.chooseBatch:undefined;
+    if(batch)await batch("discard",remote);
     for(const row of rows){
-      if(isRemote(row))await sync.resolveRemote(row);
+      if(isRemote(row)){if(!batch)await sync.resolveRemote(row);}
       else{
         const latest=localProtections(namespace).find(copy=>copy.id===row.id&&copy.state==="active");
         // A later edit is a new decision and must survive this choice.
-        if(latest&&signature(latest)===signature(row))await sync.resolve(latest);
+        if(latest&&signature(latest)===signature(row) && latest.createRequestId===row.createRequestId && latest.writer===row.writer)await sync.resolve(latest);
       }
       clearSaveFeedback(row.entryId);
     }
@@ -113,6 +116,7 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
   const restore=async(row:ProtectedVersion,snapshot?:ConflictSnapshot,peers:ProtectedVersion[]=[row])=>{
     if(!row.value||working.current.has(row.id))return false;
     working.current.add(row.id);setSelected(row);updateRow(row.id,{busy:true,phase:"queued",reviewing:false,error:""});
+    const reviewed=mergeEntryIntent(row.base,row.value,snapshot?.saved.find(entry=>entry.id===row.entryId));
     const actionTime=new Date().toISOString();
     const token=localStorage.getItem("toggl_session_token"),backend=browserTrackingBackend();
     let attempted=row,sourceId=row.id,sent=false,committed=false;
@@ -122,21 +126,23 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
     try{
       // Immutable recovery work must not be changed by a later editor's local journal capture.
       if(!isRemote(row))attempted=forkRecoveryProtection(namespace,row);
-      const running=!row.value.stop;
+      const running=!reviewed.stop;
       const affected=[...peers.map(peer=>peer.entryId),...(running?[CURRENT_TIMER_RESOURCE,...loadedEntries.filter(entry=>!entry.stop).map(entry=>entry.id)]:[])];
       operation=entryMutations.reserve(affected,async()=>{
         if(localStorage.getItem("toggl_session_token")!==token||browserTrackingBackend()!==backend)throw Error("The tracking account changed. Your queued local copy is retained.");
         updateRow(row.id,{phase:"saving"});optimistic?.start?.();
         // Bring the reviewed competing copies onto this device without discarding
         // their contents. Guards continue protecting any version we did not see.
-        for(const peer of peers.filter(peer=>peer.id!==row.id&&isRemote(peer))){
-          const claimed=await sync.claim(peer);claimedPeers.push(claimed);
-          hide([claimed]);
+        const remote=peers.filter(isRemote);
+        const batch=remote.length>1 && sync.chooseBatch?await sync.chooseBatch("claim",remote):undefined;
+        for(const [index,peer] of remote.entries()){
+          const claimed=batch?.[index]??await sync.claim(peer);
+          if(peer.id===row.id){sourceId=claimed.id;attempted=forkRecoveryProtection(namespace,claimed);}
+          else{claimedPeers.push(claimed);hide([claimed]);}
         }
-        if(isRemote(row)){const claimed=await sync.claim(row);sourceId=claimed.id;attempted=forkRecoveryProtection(namespace,claimed);}
         const activeRow=attempted;
         let verified:EntryVersion|null=activeRow.base&&activeRow.base.id>0?activeRow.base:null;
-        if(backend==="deeplog"&&activeRow.entryId<0&&activeRow.dispatched&&activeRow.createRequestId){
+        if(backend==="deeplog"&&activeRow.entryId<0&&activeRow.createRequestId){
           const response=await readRecoveryTimer(`/api/time-entries/requests?requestId=${activeRow.createRequestId}`);
           const result=await readTimerResponse(response,"Earlier timer save") as {entry?:EntryVersion|null;error?:string};
           if(!response.ok||!("entry" in result))throw Error(result.error??"Could not check the earlier save. Your local copy is retained. Try Use local again.");
@@ -147,7 +153,11 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
         assertSnapshot(checked,verified?{...row,entryId:verified.id}:row,snapshot);
         const fresh=recheckLocalProtection(namespace,activeRow,checked.server,activeRow.entryId<0||checked.missing,checked.missing);attempted=fresh;
         if(optimistic)hide([fresh]);
-        const value=fresh.value!,running=!value.stop;
+        const value=mergeEntryIntent(activeRow.base,fresh.value!,checked.server),running=!value.stop;
+        if(value!==fresh.value){
+          const merged={...fresh,value,version:fresh.version+1};
+          putProtection(namespace,merged);attempted=merged;
+        }
         const expected=checked.server&&{start:checked.server.start,stop:checked.server.stop,description:checked.server.description,project_id:checked.server.project_id,tag_ids:checked.server.tag_ids};
         const body={...value,...(fresh.entryId>0?{_deeplog_expected:expected}:{}),...(running?{entry_id:fresh.entryId>0?fresh.entryId:null,stop:null,stopped_at:actionTime,_deeplog_current:checked.running&&{id:checked.running.id,start:checked.running.start,stop:checked.running.stop}}:{})};
         sent=true;
@@ -171,7 +181,7 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
         clearSaveFeedback(row.entryId);
         setSelected(previous=>previous?.id===row.id?null:previous);updateRow(row.id,{saved:null,current:null});
       },undefined,{kind:"recover",requires:[]});
-      optimistic=children?onApply?.(row,actionTime):undefined;
+      optimistic=children?onApply?.({...row,value:reviewed},actionTime):undefined;
       if(optimistic){optimisticSources.current.set(row.id,row);hide([row]);}
       await operation.run();
       return true;
@@ -189,17 +199,31 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
       return false;
     }finally{optimistic?.dispose?.();optimisticSources.current.delete(row.id);working.current.delete(row.id);updateRow(row.id,{busy:false});}
   };
+  const inspectIdentity=async(peer:ProtectedVersion)=>{
+    if(peer.entryId>=0)return peer;
+    let savedId=peer.base?.id;
+    if(browserTrackingBackend()==="deeplog" && peer.createRequestId){
+      const response=await readRecoveryTimer(`/api/time-entries/requests?requestId=${peer.createRequestId}`);
+      const result=await readTimerResponse(response,"Earlier timer save") as {entry?:EntryVersion|null;error?:string};
+      if(!response.ok||!("entry" in result))throw Error(result.error??"Could not check the earlier save.");
+      if(result.entry){
+        if(!validVersion(result.entry)||result.entry.id<=0)throw Error("The earlier saved timer could not be verified.");
+        savedId=result.entry.id;
+      }
+    }
+    return savedId && savedId>0?{...peer,entryId:savedId}:peer;
+  };
   const keepSaved=async(row:ProtectedVersion,snapshot:ConflictSnapshot,peers:ProtectedVersion[])=>{
     if(working.current.has(row.id))return false;
     working.current.add(row.id);setSelected(row);updateRow(row.id,{busy:true,error:""});
     const token=localStorage.getItem("toggl_session_token"),backend=browserTrackingBackend();
-    const saved=snapshot.current??snapshot.saved.find(value=>value.id===row.entryId)??null;
+    const saved=snapshot.current??snapshot.saved.find(value=>value.id===row.entryId)??snapshot.saved[0]??null;
     let optimistic:ReturnType<NonNullable<Props["onApply"]>>|undefined;
     const operation=entryMutations.reserve([...peers.map(peer=>peer.entryId),...(snapshot.current?[CURRENT_TIMER_RESOURCE]:[])],async()=>{
       if(localStorage.getItem("toggl_session_token")!==token||browserTrackingBackend()!==backend)throw Error("The tracking account changed. Your choices are kept.");
       const reads=new Map<string,Promise<Response>>();
       for(const peer of peers){
-        const inspected=peer.entryId<0&&peer.base&&peer.base.id>0?{...peer,entryId:peer.base.id}:peer;
+        const inspected=await inspectIdentity(peer);
         assertSnapshot(await compare(inspected,peer.id,reads),inspected,snapshot);
       }
       await settle(peers);
@@ -225,17 +249,17 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
       initialSnapshot={initialSnapshot} busy={states.some(state=>state?.busy)} error={states.find(state=>state?.error)?.error}
       inspect={async()=>{
         const saved=new Map<number,EntryVersion>();let current:EntryVersion|null=null;const reads=new Map<string,Promise<Response>>();
+        let confirmed=true;
         for(const peer of peers){
-          let inspected=peer.entryId<0&&peer.base&&peer.base.id>0?{...peer,entryId:peer.base.id}:peer;
-          if(browserTrackingBackend()==="deeplog"&&peer.entryId<0&&peer.dispatched&&peer.createRequestId){
-            const response=await readRecoveryTimer(`/api/time-entries/requests?requestId=${peer.createRequestId}`);
-            const result=await readTimerResponse(response,"Earlier timer save") as {entry?:EntryVersion|null;error?:string};
-            if(!response.ok||!("entry" in result))throw Error(result.error??"Could not check the earlier save.");
-            if(result.entry){if(!validVersion(result.entry)||result.entry.id<=0)throw Error("The earlier saved timer could not be verified.");inspected={...peer,entryId:result.entry.id};}
-          }
-          const checked=await compare(inspected,peer.id,reads);if(checked.server)saved.set(checked.server.id,checked.server);if(checked.running)current=checked.running;
+          const inspected=await inspectIdentity(peer);
+          const checked=await compare(inspected,peer.id,reads);
+          if(checked.server)saved.set(checked.server.id,checked.server);
+          if(checked.running)current=checked.running;
+          // A negative ID is only equivalent after a receipt or acknowledged
+          // identity. A deletion needs a confirmed missing-entry response.
+          if(peer.value ? !checked.server || !savedIntent(peer.entryId<0?null:peer.base,{...peer.value,id:inspected.entryId},checked.server) : !checked.missing)confirmed=false;
         }
-        if(peers.every(peer=>peer.value&&saved.has(peer.entryId)&&matchesSavedVersion(peer.value,saved.get(peer.entryId)!))){
+        if(confirmed){
           await settle(peers);hide(peers);
           onRestored(row.entryId);
         }

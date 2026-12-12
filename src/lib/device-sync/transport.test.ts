@@ -227,3 +227,39 @@ it("keeps the draft and sends no timer write if the backend still requires an up
  await expect(op.prepare()).rejects.toThrow("reload DeepLog");expect(fetch).toHaveBeenCalledOnce();
  expect(localProtections(namespace)[0].value).toEqual(value);expect(localProtections(namespace)[0].protectionInvalid).toBeUndefined();
 });
+
+it("isolates a rejected snapshot without poisoning unrelated writes",async()=>{
+ const published=new Map();
+ const rows=[41,42,43].map(id=>captureProtection(namespace,id,{...value,id},null));
+ vi.stubGlobal("fetch",vi.fn(async(_url,init:RequestInit)=>{
+   const body=JSON.parse(String(init.body));
+   if(body.rows.some((row:{id:string})=>row.id===rows[1].id))return Response.json({error:"Released"},{status:409});
+   for(const row of body.rows)published.set(row.id,row);
+   return Response.json({account,ledger:crypto.randomUUID(),sequence:body.sequence,devices:[],versions:[...published.values()]});
+ }));
+ await expect(exchangeProtections("publish",rows)).rejects.toThrow("Released");
+ expect(localProtections(namespace).filter(row=>row.protectionInvalid).map(row=>row.id)).toEqual([rows[1].id]);
+});
+it("uses an explicit temporary identity for two creations with the same start",async()=>{
+ cloud();
+ for(const id of [-11,-12])captureProtection(namespace,id,{...value,id},null);
+ const op=reserveProtectedWrite("/api/time-entries",{method:"POST",headers:{"x-deeplog-client-entry":"-12"},body:JSON.stringify({start:value.start})});
+ const request=await op.prepare();
+ expect(new Headers(request.headers).has("x-deeplog-client-entry")).toBe(false);
+ expect(localProtections(namespace).filter(row=>row.dispatched).map(row=>row.entryId)).toEqual([-12]);
+});
+
+it("refreshes the device watermark once without invalidating a healthy draft",async()=>{
+ const row=captureProtection(namespace,41,value,value);
+ const requests:number[]=[];
+ vi.stubGlobal("fetch",vi.fn(async(_url,init:RequestInit)=>{
+   if(!init.body)return Response.json({account,ledger:ledgerId,sequence:40,devices:[],versions:[]});
+   const body=JSON.parse(String(init.body));
+   requests.push(body.sequence);
+   return body.sequence<=40?Response.json({code:"DEEPLOG_STALE_SEQUENCE"},{status:409}):
+    Response.json({account,ledger:ledgerId,sequence:body.sequence,devices:[],versions:body.rows});
+ }));
+ await exchangeProtections("publish",[row]);
+ expect(requests).toEqual([1,41]);
+ expect(localProtections(namespace)[0].protectionInvalid).toBeFalsy();
+});

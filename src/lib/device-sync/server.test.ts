@@ -105,12 +105,12 @@ it("saves a native start independently of a foreign pending timer and stale base
  expect(response.status).toBe(201);expect(mock.upstream).not.toHaveBeenCalled();
  expect(rpc).toHaveBeenCalledWith("tracking_timer_action",expect.objectContaining({p_action:"start",p_at:"2026-01-01T11:00:00Z",p_body:{description:"New activity",project_id:null,tag_ids:[],_deeplog_device:laptop}}));
 });
-it("uses an independent stop action without applying the browser's stale fields",async()=>{
+it("rejects a stop acknowledgement for a different timer",async()=>{
  const rpc=vi.fn().mockResolvedValue({stoppedEntry:{...value,id:42,stop:"2026-01-01T11:00:00Z"}});
  mock.native.mockResolvedValue({rpc,config:{ownerId:"00000000-0000-4000-8000-000000000096"}});
  const response=await PATCH(request("time-entries/41",laptop,"invented-session-a",{stop:"2026-01-01T11:00:00Z",_deeplog_action:"stop"},{"x-deeplog-request-id":"00000000-0000-4000-8000-000000000095"}),{params:Promise.resolve({id:"41"})});
- expect(response.status).toBe(200);expect((await response.json()).id).toBe(42);
- expect(rpc).toHaveBeenCalledWith("tracking_timer_action",expect.objectContaining({p_action:"stop",p_at:"2026-01-01T11:00:00Z",p_body:{_deeplog_device:laptop}}));
+ expect(response.status).toBe(409);
+ expect(rpc).toHaveBeenCalledWith("tracking_stop_entry",expect.objectContaining({p_target:41,p_action:"stop",p_at:"2026-01-01T11:00:00Z",p_body:{_deeplog_device:laptop}}));
  expect(mock.upstream).not.toHaveBeenCalled();
 });
 it("does not allow an action marker to smuggle historical edits into a stop",async()=>{
@@ -208,4 +208,13 @@ it("validates the actual snapshot batch byte limit before any transaction",async
  const snapshot={id,device:phone,entryId:41,version:1,state:"active",value:{...value,description:"x".repeat(700000)},base:value,updatedAt:1};
  const response=await publish(request("tracking/protections",phone,"invented-session-a",{operation:"publish-pending",sequence:1,snapshots:[snapshot,snapshot]}));
  expect(response.status).toBe(413);expect(mock.rpc).not.toHaveBeenCalled();
+});
+
+it("settles a temporary creation from the original receipt while retaining later edits",async()=>{
+ const snapshot={id,device:phone,entryId:-41,version:2,state:"active",value:{...value,id:-41},base:null,updatedAt:1,createRequestId:crypto.randomUUID()};
+ const edited={...snapshot,id:crypto.randomUUID(),value:{...snapshot.value,description:"Subsequent edit"}};
+ savedCleanup([snapshot,edited],[]);
+ mock.native.mockResolvedValue({config:{ownerId:"00000000-0000-4000-8000-000000000096"},client:{rpc:mock.rpc},rpc:async()=>({[snapshot.createRequestId]:value})});
+ const response=await pendingList(request("tracking/pending-versions",laptop));
+ expect((await response.json()).versions).toEqual([edited]);
 });

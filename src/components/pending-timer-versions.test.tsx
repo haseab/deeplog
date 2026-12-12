@@ -63,14 +63,14 @@ it.each([0,1,2])("keeps conflict choice %i after a failed timer creation",async(
  await expect(entryMutations.run([tempId],async()=>{throw new DOMException("signal timed out","TimeoutError");},{kind:"start",creates:[tempId]})).rejects.toThrow("signal timed out");
  api.mockImplementation(async(url,init)=>Response.json(init?.method?url.endsWith("/reconcile")?{createdEntry:{...local,id:700+index}}:stopped:url.endsWith("/current")?{entry:{...current,id:41}}:saved));
  const {sync}=await mount(rows);
- expect(desktop()).toHaveLength(3);
+ expect(desktop()).toHaveLength(4);
  const label=["Local activity","Stopped alternative","Current activity"][index];
  await choose(desktop().findIndex(row=>row.textContent?.includes(label)));
  expect(node.textContent).not.toContain("dependent action was not sent");
- expect(desktop()).toHaveLength(0);
+ expect(desktop()).toHaveLength(2);
  expect(writes()).toHaveLength(index===2?0:1);
- expect(api.mock.calls.filter(([url,init])=>!init?.method&&url.endsWith("/current")).length).toBeGreaterThan(1);
- expect(sync.resolve).toHaveBeenCalled();
+ expect(api.mock.calls.filter(([url,init])=>!init?.method&&url.endsWith("/current")).length).toBeGreaterThanOrEqual(index===1?1:2);
+ expect(sync.resolve).not.toHaveBeenCalledWith(rows[index===1?0:1]);
  if(index===0){
   expect(writes()[0][0]).toBe("/api/time-entries/reconcile");
   await expect(entryMutations.run([tempId],async()=>"editable")).resolves.toBe("editable");
@@ -211,18 +211,18 @@ it("allows the saved entry to settle remote alternatives without claiming or rew
  await choose(1);expect(sync.resolveRemote).toHaveBeenCalledWith(foreign);expect(sync.claim).not.toHaveBeenCalled();expect(writes()).toHaveLength(0);
 });
 
-it("presents starts and a pending stop as one group with the current timer only once",async()=>{
+it("keeps starts and pending stops independently recoverable",async()=>{
  const stopping=draft({...value,id:90},current);
  const first={...draft({...value,id:-41,stop:null,duration:-1,start:"2026-01-01T11:05:01Z"},null),runningBase:current};
  const second={...draft({...value,id:-42,stop:null,duration:-1,start:"2026-01-01T11:05:03Z"},null),runningBase:current};
  putProtection(namespace,first);putProtection(namespace,second);
  api.mockImplementation(async url=>Response.json(url.endsWith("/current")?{entry:current}:current));
  await mount([stopping,first,second]);
- expect(node.querySelectorAll('[data-conflict-group-heading]')).toHaveLength(1);
+ expect(node.querySelectorAll('[data-conflict-group-heading]')).toHaveLength(3);
+ expect(desktop()).toHaveLength(6);
+ await choose(1);
  expect(desktop()).toHaveLength(4);
- expect(desktop().filter(row=>row.textContent?.includes("Current activity"))).toHaveLength(1);
- expect(desktop().some(row=>row.textContent?.includes("11:05:01am"))).toBe(true);
- expect(desktop().some(row=>row.textContent?.includes("11:05:03am"))).toBe(true);
+ expect(localProtections(namespace).filter(copy=>copy.entryId<0&&copy.state==="active")).toHaveLength(2);
  expect(node.textContent).not.toContain("Pending change");
 });
 it("combines identical pending copies into a single visible choice without deleting their journals",async()=>{
@@ -242,14 +242,13 @@ it.each([["pending","success"],["pending","failure"],["saved","success"],["saved
  const {previewRecovery,recoveredEntry}=await import("@/lib/device-sync/recovery-preview");
  const originalCurrent=recoveredEntry(current);
  const local={...value,id:-41,description:"Chosen activity",stop:null,duration:-1};
- const first={...draft(local,null),runningBase:current};
- const second={...draft({...local,id:-42,description:"Other activity"},null),runningBase:current};
- const stopping=draft({...value,id:90},current);
+ const first={...draft(local,null),runningBase:current,createRequestId:crypto.randomUUID()};
+ const second={...first,id:crypto.randomUUID(),value:{...local,description:"Other activity"}};
  putProtection(namespace,first);putProtection(namespace,second);
  const sync=state();sync.device=first.device;
  api.mockImplementation(async url=>Response.json(url.endsWith("/current")?{entry:current}:current));
  function Harness(){
-  const [entries,setEntries]=React.useState([originalCurrent,recoveredEntry(first.value!),recoveredEntry(second.value!)]);
+  const [entries,setEntries]=React.useState([originalCurrent,recoveredEntry(first.value!)]);
   const [live,setLive]=React.useState(new Map<number,string>());
   const [,redraw]=React.useReducer(n=>n+1,0);
   React.useEffect(()=>{const changed=()=>redraw();window.addEventListener("deeplog-protections-dirty",changed);return()=>window.removeEventListener("deeplog-protections-dirty",changed);},[]);
@@ -269,7 +268,7 @@ it.each([["pending","success"],["pending","failure"],["saved","success"],["saved
  let finish!:(response:Response)=>void;let heldUrl="";
  if(choice==="pending"){
   api.mockImplementation(async(url,init)=>init?.method?new Promise<Response>(resolve=>{finish=resolve;}):Response.json(url.endsWith("/current")?{entry:current}:current));
-  const selected=desktop().find(row=>row.dataset.pendingEntryId===String(first.entryId))!;
+  const selected=desktop().find(row=>row.textContent?.includes("Chosen activity"))!;
   await act(async()=>selected.querySelector<HTMLButtonElement>('button')!.click());
  }else{
   let held=false;
@@ -284,7 +283,7 @@ it.each([["pending","success"],["pending","failure"],["saved","success"],["saved
  expect(selected).not.toBeNull();
  if(outcome==="failure"){
   await act(async()=>finish(Response.json({error:"Could not save choice"},{status:503})));
-  expect(node.querySelectorAll('[data-conflict-group-heading]')).toHaveLength(1);
+  expect(node.querySelectorAll('[data-conflict-group-heading]')).toHaveLength(choice==="pending"?2:1);
   expect(node.textContent).not.toContain("Loading entries");expect(node.textContent).toContain("Could not save choice");
  }else{
   const response=choice==="pending"?{createdEntry:{...local,id:143},stoppedEntry:{...current,stop:new Date().toISOString()}}:heldUrl.endsWith("/current")?{entry:current}:current;
@@ -338,4 +337,14 @@ it("rechecks an acknowledged Toggl identity before keeping its saved version",as
  await mount([row]);api.mockResolvedValue(Response.json({...saved,description:"Changed after review"}));await choose(1);
  expect(writes()).toHaveLength(0);expect(localProtections(namespace).find(copy=>copy.id===row.id)?.state).toBe("active");
  expect(node.textContent).toContain("entry changed");
+});
+
+it("automatically clears a creation when the verified saved identity and contents match",async()=>{
+ namespace="deeplog:17:31";localStorage.setItem("toggl_session_token","deeplog-storage");
+ const row={...draft({...value,id:-42},null),createRequestId:crypto.randomUUID()};
+ putProtection(namespace,row);
+ api.mockImplementation(async url=>Response.json(url.includes("/requests?")?{entry:value}:value));
+ const {sync}=await mount([row]);
+ expect(sync.resolve).toHaveBeenCalledWith(row);
+ expect(desktop()).toHaveLength(0);expect(writes()).toHaveLength(0);
 });

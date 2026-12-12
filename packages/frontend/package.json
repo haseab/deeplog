@@ -1,6 +1,6 @@
 {
   "name": "@deeplog/frontend",
-  "version": "0.1.76",
+  "version": "0.1.77-reconciliation.1",
   "type": "module",
   "description": "Canonical DeepLog browser components with optional embedding adapters.",
   "files": [

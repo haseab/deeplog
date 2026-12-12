@@ -49,6 +49,7 @@ export function operationInput(path: string, method: string, body: unknown): Ope
   if (!body || typeof body !== "object" || Array.isArray(body)) return result;
   const input = body as Record<string, unknown>;
   if (input._deeplog_action === "start" || input._deeplog_action === "stop") result.operation = input._deeplog_action;
+  if(result.operation==="description")result.reviewOnly=input.reviewOnly===true;
   const fields = ["start", "stop", "duration", "description", "project_id", "project_name", "tag_ids", "billable"];
   result.changedFields = fields.filter(field => Object.hasOwn(input, field));
   if (result.operation === "edit" && result.changedFields.some(field => ["start", "stop", "duration"].includes(String(field)))) result.operation = "edit-time";

@@ -21,7 +21,7 @@ it("still hides unchosen temporary timers during an explicit recovery choice",()
 it("restores locally persisted timers in chronological history after live progress resets",()=>{
  const versions=JSON.parse(JSON.stringify([draft(-1,"2026-01-01T12:00:00Z"),draft(-2,"2026-01-01T10:00:00Z")]));
  const rows=timerHistoryRows([entry(41,"2026-01-01T11:00:00Z")],versions,new Map());
- expect(rows.map(row=>row.kind==="local"?row.version.entryId:row.entry.id)).toEqual([-1,41]);
+ expect(rows.map(row=>row.kind==="local"?row.version.entryId:row.entry.id)).toEqual([-1,41,-2]);
  expect(versions).toHaveLength(2);
 });
 it("shows one recovery row per timer without changing other editor indices",()=>{

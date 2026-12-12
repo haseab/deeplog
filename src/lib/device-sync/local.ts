@@ -9,14 +9,25 @@ export function syncDevice() {
 }
 let writer: string | undefined;
 export function syncWriter() { return writer ??= crypto.randomUUID(); }
+const damaged=new Set<string>();
+export function journalDamaged(account:string){return damaged.has(account);}
 export function localProtections(account: string): ProtectedVersion[] {
+  damaged.delete(account);
   const rows: ProtectedVersion[] = [];
   const scope = prefix + account + ":";
   const keys=Array.from({length:localStorage.length},(_,i)=>localStorage.key(i));
   for (const key of keys) {
     if (!key?.startsWith(scope)) continue;
-    const value: unknown = JSON.parse(localStorage.getItem(key) ?? "null");
-    if (!validProtection(value)) throw new Error("Pending timer storage could not be read. Saved copies have been retained.");
+    const raw=localStorage.getItem(key);
+    if(raw===null)continue;
+    let value:unknown;
+    try {value=JSON.parse(raw);} catch {value=null;}
+    if (!validProtection(value)) {
+      // Leave damaged data intact for recovery. A single bad key cannot
+      // prevent unrelated saves or silently acknowledge a broken journal.
+      damaged.add(account);
+      continue;
+    }
     if(value.state==="resolved") {
       // Migrate any old recovery copy to a content-free release message.
       const minimal=resolvedMetadata(value);
@@ -80,25 +91,43 @@ const baselines = new Map<number, EntryVersion>();
 let acknowledgement = 0;
 const acknowledgedAt = new Map<number, number>();
 const acknowledgedWrites = new Map<number, { writer: string; sequence: number }>();
-export const baselineReadVersion = () => acknowledgement;
+// Allocate a ticket when the read starts. A refresh of X must not suppress a
+// concurrent refresh of Y, but a current-timer read also fences absent rows.
+const readAt = new Map<number,number>();
+const revisions = new Map<number,bigint>();
+let currentAt = 0;
+export const baselineReadVersion = () => ++acknowledgement;
+function olderRevision(row: {id:number; revision?:unknown}) {
+  const value=String(row.revision);
+  if(!/^\d{1,20}$/.test(value))return false;
+  const revision=BigInt(value);
+  if(revision < (revisions.get(row.id) ?? BigInt(0)))return true;
+  revisions.set(row.id,revision);
+  return false;
+}
 let baselineAccount = "";
 export function selectBaselineAccount(account: string) {
-  if (account !== baselineAccount) { baselines.clear(); acknowledgedAt.clear(); acknowledgedWrites.clear(); baselineAccount = account; }
+  if (account !== baselineAccount) { readAt.clear();revisions.clear();currentAt=baselineReadVersion();baselines.clear(); acknowledgedAt.clear(); acknowledgedWrites.clear(); baselineAccount = account; }
 }
-export function observeEntries(rows: (Partial<EntryVersion> & {id:number})[], readVersion = acknowledgement) {
+export function observeEntries(rows: (Partial<EntryVersion> & {id:number;revision?:unknown})[], readVersion = baselineReadVersion()) {
   for (const row of rows) {
-    const ignored = (acknowledgedAt.get(row.id) ?? 0) > readVersion;
+    const ignored = Math.max(acknowledgedAt.get(row.id) ?? 0, readAt.get(row.id) ?? 0,
+      row.stop ? 0 : currentAt) > readVersion || olderRevision(row);
     const next = entryVersion(row);
     const old = baselines.get(row.id);
     if (ignored || !old && next.stop === null || old && (old.start !== next.start || old.stop !== next.stop || (!old.stop && old.duration >= 0 !== (next.duration >= 0))))
       auditTimer(ignored ? "baseline-ignored" : "baseline-accepted", row.id, { readVersion, acknowledgement, source: "read", running: next.stop === null });
-    if (!ignored) baselines.set(row.id, next);
+    if (!ignored) {
+      if(!next.stop)currentAt=readVersion;
+      readAt.set(row.id,readVersion);
+      baselines.set(row.id, next);
+    }
   }
 }
 /** Only our confirmed writes may advance a pending edit's base. Reads cannot rebase it. */
-export function acknowledgeEntries(rows: (Partial<EntryVersion> & {id:number; _deeplog_write?: {writer?:string;sequence?:number}})[]) {
+export function acknowledgeEntries(rows: (Partial<EntryVersion> & {id:number; revision?:unknown; _deeplog_write?: {writer?:string;sequence?:number}})[]) {
   const versions = rows.filter(row => {
-    if (!validVersion(entryVersion(row))) return false;
+    if (!validVersion(entryVersion(row)) || olderRevision(row)) return false;
     const origin = row._deeplog_write;
     if (origin?.writer && Number.isSafeInteger(origin.sequence) && origin.sequence! > 0) {
       const previous = acknowledgedWrites.get(row.id);
@@ -106,16 +135,26 @@ export function acknowledgeEntries(rows: (Partial<EntryVersion> & {id:number; _d
       acknowledgedWrites.set(row.id, { writer: origin.writer, sequence: origin.sequence! });
     }
     return true;
-  }).map(row => entryVersion(row));
+  }).map(row => ({...entryVersion(row),...(/^\d{1,20}$/.test(String(row.revision))?{revision:String(row.revision)}:{})}));
   const revision = ++acknowledgement;
-  for (const row of versions) { acknowledgedAt.set(row.id, revision); baselines.set(row.id, row);
+  for (const row of versions) { acknowledgedAt.set(row.id, revision); baselines.set(row.id, entryVersion(row));
+    if(!row.stop)currentAt=revision;
     auditTimer("baseline-accepted", row.id, { acknowledgement: revision, source: "write", running: row.stop === null });
   }
   if (!baselineAccount || !versions.length) return versions;
-  const confirmed = new Map(versions.map(row => [row.id, row]));
+  const confirmed = new Map(versions.map(row => [row.id, entryVersion(row)]));
   for (const pending of localProtections(baselineAccount)) {
     if (pending.state !== "active" || pending.device !== syncDevice()) continue;
     const base = confirmed.get(pending.entryId);
+    // An acknowledgement from a sibling tab cannot authorize overwriting
+    // another edit of that field. Leave its comparison base intact.
+    if(base && pending.base && pending.writer!==syncWriter()){
+      const prior=pending.base, intent=pending.value;
+      if(!intent || (["description","project_id","tag_ids","start","stop"] as const).some(field=>
+        JSON.stringify(prior[field])!==JSON.stringify(intent[field]) &&
+        JSON.stringify(prior[field])!==JSON.stringify(base[field]) &&
+        JSON.stringify(intent[field])!==JSON.stringify(base[field])))continue;
+    }
     if (base && JSON.stringify(base) !== JSON.stringify(pending.base))
       putProtection(baselineAccount, { ...pending, base, version: pending.version + 1 });
   }
@@ -127,17 +166,26 @@ export function acknowledgeEntries(rows: (Partial<EntryVersion> & {id:number; _d
  */
 export function acknowledgeSplitEntries(rows: EntryVersion[]) { acknowledgeEntries(rows); }
 
+export function acknowledgeDeletions(ids:number[]){
+  for(const id of ids){
+    if(!Number.isSafeInteger(id) || id<=0)continue;
+    baselines.delete(id);
+    acknowledgedAt.set(id,++acknowledgement);
+  }
+}
 export function baseline(id: number) { return baselines.get(id) ?? null; }
 
 export function runningBaseline() { return [...baselines.values()].find(e=>e.id>0&&!e.stop) ?? null; }
-export function observeCurrent(entry: EntryVersion | null, readVersion = acknowledgement) {
-  for (const [id,row] of baselines) if (!row.stop && (acknowledgedAt.get(id) ?? 0) <= readVersion) baselines.delete(id);
+export function observeCurrent(entry: EntryVersion | null, readVersion = baselineReadVersion()) {
+  if(readVersion < currentAt || (entry && (Math.max(readAt.get(entry.id)??0,acknowledgedAt.get(entry.id)??0)>readVersion || olderRevision(entry))))return;
+  currentAt=readVersion;
+  for (const [id,row] of baselines) if (!row.stop && Math.max(readAt.get(id)??0,acknowledgedAt.get(id) ?? 0) <= readVersion) baselines.delete(id);
   if (entry) observeEntries([entry], readVersion);
 }
 
 /** Keep the submitted snapshot separate from edits made while its request waits. */
 export function forkRecoveryProtection(account: string, row: ProtectedVersion): ProtectedVersion {
-  const frozen: ProtectedVersion = { ...row, id: crypto.randomUUID(), device: syncDevice(), writer: syncWriter(),
+  const frozen: ProtectedVersion = { ...row, action:undefined, id: crypto.randomUUID(), device: syncDevice(), writer: syncWriter(),
     queuedWrite: true, version: 1, state: "active", updatedAt: Date.now() };
   putProtection(account, frozen);
   return frozen;

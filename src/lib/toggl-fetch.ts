@@ -14,7 +14,9 @@ export function createTogglFetch(
   metadata = new TogglMetadataCache(),
   log: (event: TogglRequestDiagnostic) => void = logTogglRequest,
 ) {
-  return async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+  return async (input: string | URL | Request, options?: RequestInit & {expectedFields?:object}): Promise<Response> => {
+    // Database preconditions must never be forwarded to external providers.
+    const {expectedFields,...init}=options??{};
     const started = Date.now();
     const request = input instanceof Request ? input : undefined;
     const url = new URL(request?.url ?? String(input));
@@ -29,7 +31,7 @@ export function createTogglFetch(
     };
     try {
       signal?.throwIfAborted();
-      const stored = await trackingFetch(input, init);
+      const stored = await trackingFetch(input, init, expectedFields);
       if (stored) {
         if (stored.ok && method !== "GET") timelineSnapshots.invalidate(credential);
         return stored;
