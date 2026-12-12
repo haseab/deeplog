@@ -1,3 +1,4 @@
+import { auditProtection, auditTimer } from "../timer-audit";
 import { entryVersion, validVersion, validProtection, type EntryVersion, type ProtectedVersion } from "./model";
 export const PROTECTIONS_DIRTY = "deeplog-protections-dirty";
 const prefix = "deeplog.protected-versions.v1:";
@@ -29,7 +30,11 @@ export function putProtection(account: string, row: ProtectedVersion) {
   if (!validProtection(row)) throw new Error("This timer version could not be saved locally. Keep this page open and review its values.");
   // Independent per-version keys avoid lost updates between browser tabs.
   // A storage failure is surfaced; pending versions are never silently evicted.
-  localStorage.setItem(prefix + account + ":" + row.id, JSON.stringify(row));
+  const key = prefix + account + ":" + row.id;
+  const serialized = JSON.stringify(row);
+  const changed = localStorage.getItem(key) !== serialized;
+  localStorage.setItem(key, serialized);
+  if (changed) auditProtection(row);
 }
 export function captureProtection(account: string, entryId: number, value: EntryVersion | null, base: EntryVersion | null) {
   const device = syncDevice();
@@ -44,7 +49,12 @@ function resolvedMetadata(row:ProtectedVersion):ProtectedVersion {
   return {id:row.id,device:row.device,entryId:row.entryId>0?row.entryId:(row.base?.id??row.entryId),version:row.version,state:"resolved",value:null,base:null,
     updatedAt:row.updatedAt,protectionScope:row.protectionScope??(row.value&&!row.value.stop?"timer":"entry")};
 }
-export function removeLocalProtection(account:string,id:string) { localStorage.removeItem(prefix+account+":"+id); }
+export function removeLocalProtection(account:string,id:string) {
+  let row: ProtectedVersion | undefined;
+  try { row = localProtections(account).find(row => row.id === id); } catch { /* Cleanup must not depend on logging. */ }
+  localStorage.removeItem(prefix+account+":"+id);
+  if (row) auditProtection(row, "protection-removed");
+}
 export function resolveLocal(account: string, row: ProtectedVersion) {
   putProtection(account,resolvedMetadata({...row,version:row.version+1,updatedAt:Date.now()}));
   window.dispatchEvent(new Event(PROTECTIONS_DIRTY));
@@ -76,7 +86,14 @@ export function selectBaselineAccount(account: string) {
   if (account !== baselineAccount) { baselines.clear(); acknowledgedAt.clear(); acknowledgedWrites.clear(); baselineAccount = account; }
 }
 export function observeEntries(rows: (Partial<EntryVersion> & {id:number})[], readVersion = acknowledgement) {
-  for (const row of rows) if ((acknowledgedAt.get(row.id) ?? 0) <= readVersion) baselines.set(row.id, entryVersion(row));
+  for (const row of rows) {
+    const ignored = (acknowledgedAt.get(row.id) ?? 0) > readVersion;
+    const next = entryVersion(row);
+    const old = baselines.get(row.id);
+    if (ignored || !old && next.stop === null || old && (old.start !== next.start || old.stop !== next.stop || (!old.stop && old.duration >= 0 !== (next.duration >= 0))))
+      auditTimer(ignored ? "baseline-ignored" : "baseline-accepted", row.id, { readVersion, acknowledgement, source: "read", running: next.stop === null });
+    if (!ignored) baselines.set(row.id, next);
+  }
 }
 /** Only our confirmed writes may advance a pending edit's base. Reads cannot rebase it. */
 export function acknowledgeEntries(rows: (Partial<EntryVersion> & {id:number; _deeplog_write?: {writer?:string;sequence?:number}})[]) {
@@ -91,7 +108,9 @@ export function acknowledgeEntries(rows: (Partial<EntryVersion> & {id:number; _d
     return true;
   }).map(row => entryVersion(row));
   const revision = ++acknowledgement;
-  for (const row of versions) { acknowledgedAt.set(row.id, revision); baselines.set(row.id, row); }
+  for (const row of versions) { acknowledgedAt.set(row.id, revision); baselines.set(row.id, row);
+    auditTimer("baseline-accepted", row.id, { acknowledgement: revision, source: "write", running: row.stop === null });
+  }
   if (!baselineAccount || !versions.length) return versions;
   const confirmed = new Map(versions.map(row => [row.id, row]));
   for (const pending of localProtections(baselineAccount)) {

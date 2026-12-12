@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {afterEach,beforeEach,expect,it,vi} from "vitest";
+vi.mock("@/lib/timer-audit-transport",()=>({reportTimerAudit:vi.fn()}));
 vi.mock("@/lib/toast",()=>({toast:{error:vi.fn()}}));
 import {apiFetch} from "@/lib/api-fetch";
 import {captureProtection,putProtection,localProtections,observeEntries,selectBaselineAccount,baseline} from "./local";

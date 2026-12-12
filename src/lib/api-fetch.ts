@@ -60,7 +60,7 @@ async function performApiFetch(input: string | URL | Request, init?: RequestInit
   const finishWrite = isEntryWrite ? traceSaveStage("write.total", traceDetails) : undefined;
   let response: Response;
   try { response = isEntryWrite && typeof navigator !== "undefined" && typeof window !== "undefined"
-    ? await connectedWrite(send, { native: writeHeaders.get(TRACKING_BACKEND_HEADER) === "deeplog", onWaiting: () => { progress?.("waiting"); traceSaveStage("write.retry-wait", {...traceDetails, count: saveAttempt})("scheduled"); }, signal: init?.signal ?? (input instanceof Request ? input.signal : undefined), validate: () => {
+    ? await connectedWrite(send, { requestId: traceDetails.requestId, native: writeHeaders.get(TRACKING_BACKEND_HEADER) === "deeplog", onWaiting: () => { progress?.("waiting"); traceSaveStage("write.retry-wait", {...traceDetails, count: saveAttempt})("scheduled"); }, signal: init?.signal ?? (input instanceof Request ? input.signal : undefined), validate: () => {
       if (browserTrackingBackend() !== backend || localStorage.getItem("toggl_session_token") !== queuedToken) throw new Error("Your tracking account changed. Review the pending entry before retrying.");
     } })
     : await send();

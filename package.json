@@ -21,7 +21,8 @@
     "test:archive": "vitest run --config vitest.archive.config.mts",
     "frontend:build": "node packages/frontend/build.mjs",
     "frontend:pack": "npm pack ./packages/frontend",
-    "test:tracking": "vitest run --config vitest.tracking.config.mts && node --test scripts/tracking/sync-core.test.mjs && python3 scripts/tracking/test_export.py"
+    "test:tracking": "vitest run --config vitest.tracking.config.mts && node --test scripts/tracking/sync-core.test.mjs && python3 scripts/tracking/test_export.py",
+    "test:timer-diagnostics": "node --import tsx --test src/lib/sync-diagnostics.test.ts src/lib/timer-audit.test.ts src/lib/timer-audit-transport.test.ts src/app/api/diagnostics/timers/route.test.ts && vitest run --config vitest.timer-diagnostics.config.mts && node --test scripts/diagnostics/timer-sequence.test.mjs"
   },
   "dependencies": {
     "@radix-ui/react-dialog": "^1.1.14",
