@@ -512,3 +512,11 @@ The migration does not expire protections or delete pre-existing legacy records.
 Run `npm run test:device-sync` and `npm run test:device-sync:db -- --frontend`
 for interrupted publication, rollback, replay, immutable versions and browser
 race coverage. The database runner uses a disposable local database.
+
+
+Pendant uses DeepLog sign-in and the private archive. The retired vendor API and
+key settings are disabled. Entry shortcuts retain exact start/end bounds through
+the email sign-in flow. Historical database and import paths remain compatible
+with existing recordings. Interactive summaries read the authenticated archive;
+the retired vendor summary cron returns HTTP 410. Task extraction continues using
+the archive receipt worker.

@@ -1,4 +1,4 @@
-export interface LimitlessTranscriptionContent {
+export interface TranscriptContent {
   type: "heading1" | "heading2" | "heading3" | "blockquote";
   content: string;
   speakerName?: string;
@@ -14,41 +14,37 @@ export interface LimitlessTranscriptionContent {
   timingPrecision?: "window";
 }
 
-export interface LimitlessLifelog {
+export interface TranscriptRecording {
   id: string;
   title: string;
   startTime: string;
   endTime: string;
-  contents: LimitlessTranscriptionContent[];
+  contents: TranscriptContent[];
   updatedAt: string;
   markdown?: string;
   nextContentsAfter?: number | null;
 }
 
-export interface LimitlessPage {
-  lifelogs: LimitlessLifelog[];
+export interface TranscriptPage {
+  lifelogs: TranscriptRecording[];
   nextCursor: string | null;
 }
 
-export interface FetchLimitlessPageOptions {
-  apiKey?: string;
+export interface FetchTranscriptPageOptions {
   params: URLSearchParams;
   signal?: AbortSignal;
   endpoint?: string;
-  apiKeyHeader?: string;
 }
 
 export interface FetchTimeRangeWithPrecedingOptions {
-  apiKey?: string;
   startTime: Date;
   endTime: Date;
   limit?: number;
   signal?: AbortSignal;
   endpoint?: string;
-  apiKeyHeader?: string;
 }
 
-const parseLimitlessPage = (data: unknown): LimitlessPage => {
+const parseTranscriptPage = (data: unknown): TranscriptPage => {
   const response = data as {
     data?: { lifelogs?: unknown };
     lifelogs?: unknown;
@@ -58,20 +54,17 @@ const parseLimitlessPage = (data: unknown): LimitlessPage => {
   const nextCursor = response.meta?.lifelogs?.nextCursor;
 
   return {
-    lifelogs: Array.isArray(lifelogs) ? (lifelogs as LimitlessLifelog[]) : [],
+    lifelogs: Array.isArray(lifelogs) ? (lifelogs as TranscriptRecording[]) : [],
     nextCursor: typeof nextCursor === "string" ? nextCursor : null,
   };
 };
 
-export const fetchLimitlessPage = async ({
-  apiKey,
+export const fetchTranscriptPage = async ({
   params,
   signal,
-  endpoint = "/api/limitless",
-  apiKeyHeader = "x-limitless-api-key",
-}: FetchLimitlessPageOptions): Promise<LimitlessPage> => {
+  endpoint = "/api/archive/history",
+}: FetchTranscriptPageOptions): Promise<TranscriptPage> => {
   const response = await fetch(`${endpoint}?${params.toString()}`, {
-    headers: apiKey ? { [apiKeyHeader]: apiKey } : undefined,
     signal,
   });
 
@@ -82,21 +75,19 @@ export const fetchLimitlessPage = async ({
     );
   }
 
-  return parseLimitlessPage(await response.json());
+  return parseTranscriptPage(await response.json());
 };
 
 // Fetch the requested window and, independently, the closest lifelog that
 // begins on or before its start. The preceding lookup is best-effort, and its
 // cursor never replaces the primary range's pagination cursor.
-export const fetchLimitlessTimeRangeWithPreceding = async ({
-  apiKey,
+export const fetchTranscriptRangeWithPreceding = async ({
   startTime,
   endTime,
   limit = 20,
   signal,
   endpoint,
-  apiKeyHeader,
-}: FetchTimeRangeWithPrecedingOptions): Promise<LimitlessPage> => {
+}: FetchTimeRangeWithPrecedingOptions): Promise<TranscriptPage> => {
   const sharedParams = {
     includeMarkdown: "true",
     includeHeadings: "true",
@@ -117,19 +108,15 @@ export const fetchLimitlessTimeRangeWithPreceding = async ({
   });
 
   const [rangePage, precedingResult] = await Promise.all([
-    fetchLimitlessPage({
-      apiKey,
+    fetchTranscriptPage({
       params: rangeParams,
       signal,
       endpoint,
-      apiKeyHeader,
     }),
-    fetchLimitlessPage({
-      apiKey,
+    fetchTranscriptPage({
       params: precedingParams,
       signal,
       endpoint,
-      apiKeyHeader,
     }).catch((error) => {
       if (signal?.aborted) throw error;
       console.warn(
@@ -156,23 +143,21 @@ export const fetchLimitlessTimeRangeWithPreceding = async ({
 };
 
 // Summary generation must use every page, not just the newest twenty lifelogs.
-export const fetchAllLimitlessTimeRangeWithPreceding = async (
+export const fetchAllTranscriptRangeWithPreceding = async (
   options: FetchTimeRangeWithPrecedingOptions,
-): Promise<LimitlessPage> => {
-  const first = await fetchLimitlessTimeRangeWithPreceding(options);
+): Promise<TranscriptPage> => {
+  const first = await fetchTranscriptRangeWithPreceding(options);
   const lifelogs = new Map(first.lifelogs.map((log) => [log.id, log]));
   const seen = new Set<string>();
   let cursor = first.nextCursor;
   while (cursor) {
     if (seen.has(cursor))
       throw new Error(
-        "Limitless repeated a pagination cursor; summary was not saved.",
+        "History repeated a pagination cursor; summary was not saved.",
       );
     seen.add(cursor);
-    const page = await fetchLimitlessPage({
-      apiKey: options.apiKey,
+    const page = await fetchTranscriptPage({
       endpoint: options.endpoint,
-      apiKeyHeader: options.apiKeyHeader,
       signal: options.signal,
       params: new URLSearchParams({
         start: options.startTime.toISOString(),

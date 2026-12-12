@@ -7073,7 +7073,7 @@ export function TimeTrackerTable({
           const reason = result?.reason;
           const message =
             reason === "no_overlapping_transcript"
-              ? "No overlapping Limitless transcript was found"
+              ? "No overlapping archive transcript was found"
               : reason === "already_summarized"
                 ? "This entry already has a summary"
                 : reason === "encrypted_description"
@@ -7766,7 +7766,7 @@ export function TimeTrackerTable({
         return;
       }
 
-      // Cmd+P: Open Limitless pendant page in new tab with selected entry's time range
+      // Cmd+P: Open DeepLog archive in new tab with selected entry's time range
       if (
         e.code === "KeyP" &&
         (e.metaKey || e.ctrlKey) &&
@@ -7798,7 +7798,7 @@ export function TimeTrackerTable({
             query = `${startFormatted} to ${endFormatted}`;
           }
 
-          openPendant(`/pendant?q=${encodeURIComponent(query)}`);
+          openPendant(`/pendant?${new URLSearchParams({ q: query, from: new Date(entry.start).toISOString(), to: endDateObj.toISOString() })}`);
         }
         return;
       }

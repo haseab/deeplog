@@ -1,3 +1,4 @@
+import { loginDestination } from "@/lib/auth/destination";
 import { NextRequest, NextResponse } from "next/server";
 import { authContext, authUnavailable } from "@/lib/auth/server";
 import { AUTH_COOKIE, AUTH_DESTINATION_COOKIE, isOwner } from "@/lib/auth/policy";
@@ -9,7 +10,8 @@ export async function GET(request: NextRequest) {
   let context: ReturnType<typeof authContext>;
   try { context = authContext(request); } catch { return authUnavailable(); }
   const { supabase, settings, clear, finish } = context;
-  const destination = request.cookies.get(AUTH_DESTINATION_COOKIE)?.value === "tracking" ? "/" : "/pendant";
+  const saved = request.cookies.get(AUTH_DESTINATION_COOKIE)?.value;
+  const destination = saved === "tracking" ? "/" : loginDestination(saved);
   const success = () => {
     const response = NextResponse.redirect(settings.origin + destination);
     response.cookies.set(AUTH_DESTINATION_COOKIE, "", { path: "/", httpOnly: true, secure: true, sameSite: "lax", maxAge: 0 });
@@ -49,7 +51,7 @@ export async function GET(request: NextRequest) {
         !isOwner({ ...user, sub: user.id }, settings)) {
       return fail();
     }
-    // Fixed destination: an untrusted next/redirect parameter is never used.
+    // The stored destination is restricted to known application paths.
     return success();
   } catch {
     return fail();

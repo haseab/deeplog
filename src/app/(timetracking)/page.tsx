@@ -155,12 +155,12 @@ function HomeContent() {
               </h1>
             </div>
             <div className="flex items-center space-x-2">
-              {!isMobile && <AppSettings showTogglKey={true} showLimitlessKey={true} onResetCredentials={handleCredentialsReset} />}
+              {!isMobile && <AppSettings showTogglKey={true} onResetCredentials={handleCredentialsReset} />}
             </div>
           </div>
         )}
 
-        <DescriptionDraftsProvider><TimeTrackerTable key={browserTrackingBackend() + ":" + (searchParams.get("context") ?? "timeline")} onFullscreenChange={handleFullscreenChange} mobileSettings={isMobile && <AppSettings showTogglKey={true} showLimitlessKey={true} onResetCredentials={handleCredentialsReset} />} /></DescriptionDraftsProvider>
+        <DescriptionDraftsProvider><TimeTrackerTable key={browserTrackingBackend() + ":" + (searchParams.get("context") ?? "timeline")} onFullscreenChange={handleFullscreenChange} mobileSettings={isMobile && <AppSettings showTogglKey={true} onResetCredentials={handleCredentialsReset} />} /></DescriptionDraftsProvider>
       </div>
     </main>
     </EncryptionProvider>

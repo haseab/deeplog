@@ -1,4 +1,7 @@
-import test from "node:test";
+import { test, vi } from "vitest";
+const archiveState = vi.hoisted(() => ({ page: undefined as undefined | ((params: URLSearchParams) => unknown) }));
+vi.mock("@/lib/archive/auth", () => ({ archiveAuth: async () => ({client:{},finish:(value:unknown)=>value}) }));
+vi.mock("@/lib/archive/history", () => ({ historyPage: async (_client:unknown, params:URLSearchParams) => archiveState.page!(params) }));
 import assert from "node:assert/strict";
 import { NextRequest } from "next/server";
 import { POST } from "./route";
@@ -8,7 +11,6 @@ test("interactive long entries paginate, fit current description, and protect ed
   const originalFetch = globalThis.fetch;
   const previousEnv = { ...process.env };
   process.env.OPENAI_API_KEY = "fake";
-  process.env.LIMITLESS_API_KEY = "fake";
   process.env.CRON_SECRET = "fake-cron";
   process.env.TOGGL_SESSION_TOKEN = "fake";
   const start = "2026-11-01T08:00:00.000Z";
@@ -46,13 +48,28 @@ test("interactive long entries paginate, fit current description, and protect ed
             },
       );
     }
-    if (address.includes("api.limitless.ai")) {
-      const params = new URL(address).searchParams;
+    if (address.endsWith("/workspaces")) return Response.json([{ id: 1 }]);
+    if (init?.method === "PUT") {
+      writes.push(JSON.parse(String(init.body)));
+      return Response.json({ ...entry(), ...writes.at(-1) });
+    }
+    gets++;
+    return Response.json(
+      gets > 1
+        ? {
+            ...entry(),
+            description: currentDescription ?? description,
+            stop: currentStop,
+          }
+        : entry(),
+    );
+  };
+  archiveState.page = params => {
       if (params.get("limit") === "1")
-        return Response.json({ data: { lifelogs: [] } });
+        return ({ data: { lifelogs: [] } });
       transcriptPages++;
       const next = params.has("cursor");
-      return Response.json({
+      return ({
         data: {
           lifelogs: [
             {
@@ -76,22 +93,6 @@ test("interactive long entries paginate, fit current description, and protect ed
           lifelogs: { nextCursor: next && !repeatedCursor ? null : "page-two" },
         },
       });
-    }
-    if (address.endsWith("/workspaces")) return Response.json([{ id: 1 }]);
-    if (init?.method === "PUT") {
-      writes.push(JSON.parse(String(init.body)));
-      return Response.json({ ...entry(), ...writes.at(-1) });
-    }
-    gets++;
-    return Response.json(
-      gets > 1
-        ? {
-            ...entry(),
-            description: currentDescription ?? description,
-            stop: currentStop,
-          }
-        : entry(),
-    );
   };
   const request = (cron = false) =>
     new NextRequest("http://test/api/cron/summarize-time-entries", {
@@ -163,7 +164,7 @@ test("interactive long entries paginate, fit current description, and protect ed
     response = await POST(request());
     assert.match(
       (await response.json()).results[0].error,
-      /repeated a pagination cursor/,
+      /pagination did not advance/,
     );
     assert.equal(writes.length, 0);
     repeatedCursor = false;
@@ -193,14 +194,13 @@ test("interactive long entries paginate, fit current description, and protect ed
 
     reset();
     response = await POST(request(true));
-    assert.equal(response.status, 400);
+    assert.equal(response.status, 410);
     assert.equal(gets, 0);
   } finally {
     globalThis.fetch = originalFetch;
     for (const key of [
       "OPENAI_API_KEY",
-      "LIMITLESS_API_KEY",
-      "CRON_SECRET",
+            "CRON_SECRET",
       "TOGGL_SESSION_TOKEN",
     ]) {
       if (previousEnv[key] === undefined) delete process.env[key];

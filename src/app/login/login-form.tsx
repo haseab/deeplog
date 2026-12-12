@@ -1,5 +1,6 @@
 "use client";
 
+import { loginDestination } from "@/lib/auth/destination";
 import { FormEvent, useState } from "react";
 import { useSearchParams } from "next/navigation";
 
@@ -17,7 +18,7 @@ export function LoginForm() {
       const response = await fetch("/api/auth/magic-link", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, destination: searchParams.get("app") === "pendant" ? "pendant" : "tracking" }),
+        body: JSON.stringify({ email, destination: searchParams.get("app") === "pendant" ? "pendant" : "tracking", next: loginDestination(searchParams.get("next"), searchParams.get("app") === "pendant" ? "/pendant" : "/") }),
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Could not request a sign-in link.");

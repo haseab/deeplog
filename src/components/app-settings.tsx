@@ -41,7 +41,6 @@ import { useFrontendConnection } from "@/lib/frontend-runtime";
 import { useTimezonePreference } from "@/hooks/use-timezone-preference";
 
 interface AppSettingsProps {
-  showLimitlessKey?: boolean;
   showTogglKey?: boolean;
   onResetCredentials?: () => void;
 }
@@ -50,7 +49,6 @@ type SettingsSection = "general" | "api-keys" | "danger-zone" | "shortcuts";
 type TimeZoneChoice = { value: string; label: string };
 
 export function AppSettings({
-  showLimitlessKey = false,
   showTogglKey = false,
   onResetCredentials
 }: AppSettingsProps) {
@@ -131,13 +129,11 @@ export function AppSettings({
   }, [activeTimeZoneIndex, isTimeZoneOpen]);
 
   // API Keys
-  const [limitlessApiKey, setLimitlessApiKey] = useState("");
   const [togglSessionToken, setTogglSessionToken] = useState("");
   const [todoistApiKey, setTodoistApiKey] = useState("");
   const [openaiApiKey, setOpenaiApiKey] = useState("");
   const [isAdminAuthenticated, setIsAdminAuthenticated] = useState<boolean | null>(null);
 
-  const [showLimitlessApiKey, setShowLimitlessApiKey] = useState(false);
   const [showTogglToken, setShowTogglToken] = useState(false);
   const [showTodoistKey, setShowTodoistKey] = useState(false);
   const [showOpenaiKey, setShowOpenaiKey] = useState(false);
@@ -156,9 +152,6 @@ export function AppSettings({
 
     // Load settings from localStorage after mount
     if (typeof window !== "undefined") {
-      if (showLimitlessKey) {
-        setLimitlessApiKey(localStorage.getItem("limitless_api_key") || "");
-      }
       if (showTogglKey) {
         setTogglSessionToken(localStorage.getItem("toggl_session_token") || "");
       }
@@ -184,7 +177,7 @@ export function AppSettings({
     return () => {
       document.removeEventListener("keydown", handleKeyDown);
     };
-  }, [showLimitlessKey, showTogglKey]);
+  }, [showTogglKey]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -299,9 +292,6 @@ export function AppSettings({
   };
 
   const handleResetCredentials = () => {
-    if (showLimitlessKey) {
-      localStorage.removeItem("limitless_api_key");
-    }
     if (showTogglKey) {
       localStorage.removeItem("toggl_session_token");
       localStorage.removeItem("toggl_api_key");
@@ -803,38 +793,6 @@ export function AppSettings({
                           </button>
                         </div>
                       </div>
-
-                      {/* Limitless API Key */}
-                      {showLimitlessKey && (
-                        <div className="space-y-3 p-3 rounded-lg border bg-card">
-                          <div>
-                            <Label htmlFor="limitless-key" className="text-base font-medium">
-                              Limitless API Key
-                            </Label>
-                            <p className="text-xs text-muted-foreground mt-1">
-                              Required for accessing Limitless transcriptions
-                            </p>
-                          </div>
-                          <div className="relative">
-                            <Input
-                              id="limitless-key"
-                              type={showLimitlessApiKey ? "text" : "password"}
-                              value={limitlessApiKey}
-                              onChange={(e) => setLimitlessApiKey(e.target.value)}
-                              onBlur={(e) => handleApiKeyChange("limitless_api_key", e.target.value)}
-                              placeholder="Enter your Limitless API key"
-                              className="pr-10"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => setShowLimitlessApiKey(!showLimitlessApiKey)}
-                              className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                            >
-                              {showLimitlessApiKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                            </button>
-                          </div>
-                        </div>
-                      )}
 
                       {/* OpenAI API Key */}
                       <div className="space-y-3 p-3 rounded-lg border bg-card">

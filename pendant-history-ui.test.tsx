@@ -2,7 +2,7 @@
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { LimitlessTranscriptionTable } from "./src/components/limitless-transcription-table";
+import { TranscriptHistory } from "./src/components/transcript-history";
 
 const { push, toastError } = vi.hoisted(() => ({ push: vi.fn(), toastError: vi.fn() }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push }), usePathname: () => "/pendant" }));
@@ -38,20 +38,20 @@ beforeEach(() => {
 });
 afterEach(async () => { await act(async () => root.unmount()); node.remove(); vi.unstubAllGlobals(); });
 describe("restored history dashboard", () => {
-  it("renders inline transcripts and original controls without a Limitless key", async () => {
+  it("renders inline transcripts and original controls using only the signed-in archive", async () => {
     const fetcher = vi.fn<(url: RequestInfo | URL, init?: RequestInit) => Promise<ReturnType<typeof response>>>().mockResolvedValue(response(page())); vi.stubGlobal("fetch", fetcher);
-    await act(async () => root.render(<LimitlessTranscriptionTable initialQuery="January 5, 2026" source="archive" />));
+    await act(async () => root.render(<TranscriptHistory initialQuery="January 5, 2026" />));
     expect(node.textContent).toContain("Example sentence shown inline.");
     expect(node.textContent).toContain("Go to time");
     expect(node.querySelector('input[placeholder="today from 3 to 5pm"]')).not.toBeNull();
-    expect(node.querySelector('[data-source="archive"]')).not.toBeNull();
+    expect(node.textContent).toContain("Test extraction");
     expect(fetcher.mock.calls[0][0]).toContain("/api/archive/history?");
     expect(fetcher.mock.calls[0][1]?.headers).toBeUndefined();
     expect(toastError).not.toHaveBeenCalled();
   });
   it("keeps keyboard timestamp navigation", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => response(page())));
-    await act(async () => root.render(<LimitlessTranscriptionTable initialQuery="January 5, 2026" source="archive" />));
+    await act(async () => root.render(<TranscriptHistory initialQuery="January 5, 2026" />));
     await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "g", ctrlKey: true, bubbles: true })));
     expect(node.querySelector('input[aria-label="Time to jump to"]')).not.toBeNull();
   });
@@ -60,8 +60,8 @@ describe("restored history dashboard", () => {
     const fetcher = vi.fn().mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
       .mockResolvedValue(response(page("Newer date result")));
     vi.stubGlobal("fetch", fetcher);
-    await act(async () => root.render(<LimitlessTranscriptionTable initialQuery="January 5, 2026" source="archive" />));
-    await act(async () => root.render(<LimitlessTranscriptionTable initialQuery="January 6, 2026" source="archive" />));
+    await act(async () => root.render(<TranscriptHistory initialQuery="January 5, 2026" />));
+    await act(async () => root.render(<TranscriptHistory initialQuery="January 6, 2026" />));
     await act(async () => finish(response(page("Stale date result"))));
     expect(node.textContent).toContain("Newer date result"); expect(node.textContent).not.toContain("Stale date result");
   });
@@ -73,7 +73,7 @@ it("shows continuous windows as flat newest-first transcript rows with review st
   {type:"blockquote",content:"Later invented sentence.",startOffsetMs:80000,endOffsetMs:90000,provisional:true,needsReview:true,timingPrecision:"window"},
  ]};
  vi.stubGlobal("fetch",vi.fn().mockResolvedValue(response({data:{lifelogs:[record]},meta:{lifelogs:{nextCursor:null}}})));
- await act(async()=>root.render(<LimitlessTranscriptionTable initialQuery="January 5, 2026" source="archive"/>));
+ await act(async()=>root.render(<TranscriptHistory initialQuery="January 5, 2026"/>));
  expect(node.querySelector("h3")).toBeNull();
  expect(node.textContent!.indexOf("Later invented")).toBeLessThan(node.textContent!.indexOf("Earlier invented"));
  expect(node.textContent).toContain("Provisional");expect(node.textContent).toContain("Needs review");

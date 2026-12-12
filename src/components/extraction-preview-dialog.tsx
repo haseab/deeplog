@@ -7,12 +7,10 @@ import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import type { PreviewReport } from "@/lib/extraction-preview-types";
 
-export function ExtractionPreviewDialog({ range, source = "limitless" }: { range: { startTime: Date; endTime: Date } | null; source?: "limitless" | "archive" }) {
-  const archive = source === "archive";
+export function ExtractionPreviewDialog({ range }: { range: { startTime: Date; endTime: Date } | null }) {
   const [open, setOpen] = React.useState(false);
   const [start, setStart] = React.useState("");
   const [end, setEnd] = React.useState("");
-  const [openaiKey, setOpenaiKey] = React.useState("");
   const [running, setRunning] = React.useState(false);
   const [report, setReport] = React.useState<PreviewReport | null>(null);
   const [error, setError] = React.useState<string | null>(null);
@@ -29,8 +27,6 @@ export function ExtractionPreviewDialog({ range, source = "limitless" }: { range
 
   async function run(resume = false) {
     if (busy.current) return;
-    const sourceKey = archive ? null : localStorage.getItem("limitless_api_key");
-    if (!archive && (!sourceKey || !openaiKey.trim())) { setError("Enter an OpenAI API key and connect to Limitless first."); return; }
     const from = new Date(start), to = new Date(end);
     if (!Number.isFinite(from.getTime()) || !Number.isFinite(to.getTime()) || from >= to) { setError("Choose a start time before the end time."); return; }
     busy.current = true;
@@ -41,9 +37,9 @@ export function ExtractionPreviewDialog({ range, source = "limitless" }: { range
     if (!resume) setReport(null);
     try {
       do {
-        const response = await fetch(archive ? "/api/archive/extraction-preview" : "/api/limitless/extraction-preview", {
+        const response = await fetch("/api/archive/extraction-preview", {
           method: "POST",
-          headers: archive ? { "Content-Type": "application/json" } : { "Content-Type": "application/json", "x-limitless-api-key": sourceKey!, "x-openai-api-key": openaiKey.trim() },
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify(runId ? { runId } : { startDate: from.toISOString(), endDate: to.toISOString() }),
         });
         const result = await response.json();
@@ -64,13 +60,11 @@ export function ExtractionPreviewDialog({ range, source = "limitless" }: { range
     if (!busy.current) {
       const now = new Date();
       dates(range?.startTime ?? new Date(now.getTime() - 3 * 86400000), range?.endTime ?? now);
-      setOpenaiKey(localStorage.getItem("openai_api_key") || "");
     }
   }}>
     <Button variant="outline" size="sm" disabled={running} onClick={() => {
       const now = new Date();
       dates(range?.startTime ?? new Date(now.getTime() - 3 * 86400000), range?.endTime ?? now);
-      setOpenaiKey(localStorage.getItem("openai_api_key") || "");
       setOpen(true);
     }}>Test extraction</Button>
     <DialogContent className="sm:max-w-3xl max-h-[90vh] overflow-y-auto">
@@ -84,7 +78,6 @@ export function ExtractionPreviewDialog({ range, source = "limitless" }: { range
           <label className="text-sm space-y-1">End (local time)<Input aria-label="Test range end" type="datetime-local" value={end} disabled={running} onChange={event => { setEnd(event.target.value); setReport(null); }} required /></label>
         </div>
         <div className="flex gap-2">{[3, 7, 30].map(days => <Button key={days} type="button" size="sm" variant="outline" disabled={running} onClick={() => { const now = new Date(); dates(new Date(now.getTime() - days * 86400000), now); }}>Last {days} days</Button>)}</div>
-        {!archive && <label className="block text-sm space-y-1">OpenAI API key<Input aria-label="Preview OpenAI API key" type="password" autoComplete="off" value={openaiKey} disabled={running} onChange={event => setOpenaiKey(event.target.value)} placeholder="Uses your key from Settings, or enter one for this test" required /></label>}
         <p className="text-xs text-muted-foreground">Tests all pages, not just the recordings loaded in the history view. Includes preceding-day recordings for boundary context. Results are temporary and expire after 24 hours or a server replacement.</p>
         <div className="flex gap-2">
           <Button type="submit" disabled={running}>Run test</Button>
