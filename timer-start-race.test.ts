@@ -26,7 +26,7 @@ it("reads a queued timer's stop time and description when its POST can actually 
     React: { useCallback: (callback: unknown) => callback },
     console: { log: vi.fn(), error: vi.fn() },
     beginClientMutation: vi.fn(), projects: [], availableTags: [], isFullscreen: false,
-    recordSyncDiagnostic: vi.fn(), lastStartTempIdRef: { current: 0 },
+    auditTimer: vi.fn(), recordSyncDiagnostic: vi.fn(), lastStartTempIdRef: { current: 0 },
     pendingCreateEntryIdsRef: pendingCreates, timeEntriesRef,
     setTimeEntries: (update: (rows: TimeEntry[]) => TimeEntry[]) => { timeEntriesRef.current = update(timeEntriesRef.current); },
     setEntrySyncStatus: (update: (statuses: Map<number, string>) => Map<number, string>) => update(new Map()),

@@ -1,4 +1,5 @@
 import React from "react";
+import { onAppBackground } from "./app-background";
 import { toast as sonnerToast } from "sonner";
 import { recordToastDiagnostic } from "./toast-diagnostics";
 
@@ -10,6 +11,7 @@ type ToastId = string | number;
 type ActiveToastActions = {
   undo: ((event?: React.MouseEvent<HTMLButtonElement>) => void) | null;
   submit: (() => boolean | void) | null;
+  backgroundSubmit: (() => boolean | void) | null;
 };
 
 // Actions are owned by their toast. Keep the most recent actionable toast as
@@ -18,7 +20,26 @@ type ActiveToastActions = {
 const activeToastActions = new Map<ToastId, ActiveToastActions>();
 let currentToastId: ToastId | null = null;
 const actionListeners = new Set<() => void>();
-const publishActions = () => { for (const listener of actionListeners) listener(); };
+let stopBackground: (() => void) | undefined;
+const submitBackgroundActions = () => {
+  // Snapshot ownership: a submit can synchronously replace or remove a toast.
+  for (const [id, actions] of [...activeToastActions]) {
+    if (activeToastActions.get(id) !== actions || !actions.backgroundSubmit) continue;
+    try {
+      if (actions.backgroundSubmit() === false) continue;
+      if (activeToastActions.get(id) === actions) activeToastActions.delete(id);
+      sonnerToast.dismiss(id);
+    } catch {
+      sonnerToast.error("Could not start saving. Reopen DeepLog to review the pending change.");
+    }
+  }
+  refreshCurrentToastId();
+};
+const publishActions = () => {
+  if (activeToastActions.size && !stopBackground) stopBackground = onAppBackground(submitBackgroundActions);
+  else if (!activeToastActions.size && stopBackground) { stopBackground(); stopBackground = undefined; }
+  for (const listener of actionListeners) listener();
+};
 export const subscribeUndo = (listener: () => void) => { actionListeners.add(listener); return () => { actionListeners.delete(listener); }; };
 
 const findLatestToastId = (
@@ -40,6 +61,8 @@ const refreshCurrentToastId = () => {
 
 type ToastOptions = NonNullable<Parameters<typeof sonnerToast>[1]> & {
   submitAction?: () => boolean | void;
+  // Bulk review can opt into background submission without changing Cmd+Enter.
+  backgroundSubmitAction?: () => boolean | void;
 };
 
 export const toast: ((message: string, options?: ToastOptions) => ToastId | undefined) & Pick<typeof sonnerToast, "success" | "error" | "info" | "warning" | "loading" | "dismiss" | "promise"> = (
@@ -52,7 +75,7 @@ export const toast: ((message: string, options?: ToastOptions) => ToastId | unde
     typeof options.action === "object" &&
     "onClick" in options.action &&
     typeof options.action.onClick === "function";
-  const isActionableToast = Boolean(options?.submitAction || hasUndoAction);
+  const isActionableToast = Boolean(options?.submitAction || options?.backgroundSubmitAction || hasUndoAction);
 
   // Prevent duplicate informational toasts within 300ms. Every actionable
   // mutation must retain its own toast so repeated Cmd/Ctrl+Z can undo it.
@@ -67,17 +90,20 @@ export const toast: ((message: string, options?: ToastOptions) => ToastId | unde
 
   lastToast = { message, timestamp: now };
 
-  const { submitAction, ...toastOptions } = options || {};
+  const { submitAction, backgroundSubmitAction, ...toastOptions } = options || {};
   if (isActionableToast) toastOptions.className = [toastOptions.className, "mobile-quiet-toast"].filter(Boolean).join(" ");
   const ownedSubmitAction = submitAction || null;
-  let shouldSubmitOnDismiss = ownedSubmitAction !== null;
-  const runSubmitAction = () => {
+  let shouldSubmitOnDismiss = ownedSubmitAction !== null || backgroundSubmitAction !== undefined;
+  const runAction = (action: (() => boolean | void) | null | undefined) => {
     if (!shouldSubmitOnDismiss) return false;
-    const result = ownedSubmitAction?.();
+    const result = action?.();
     if (result === false) return false;
     shouldSubmitOnDismiss = false;
     return true;
   };
+
+  const runSubmitAction = () => runAction(ownedSubmitAction);
+  const runBackgroundAction = () => runAction(backgroundSubmitAction ?? ownedSubmitAction);
 
   let wrappedUndoAction:
     | ((event?: React.MouseEvent<HTMLButtonElement>) => void)
@@ -107,7 +133,7 @@ export const toast: ((message: string, options?: ToastOptions) => ToastId | unde
       recordToastDiagnostic({ event: "toast.dismissed", toastId, reason: "user-dismiss" });
       activeToastActions.delete(toastId);
       if (currentToastId === toastId) refreshCurrentToastId();
-      runSubmitAction();
+      if (ownedSubmitAction) runSubmitAction();
       originalOnDismiss?.(toast);
     };
 
@@ -122,10 +148,11 @@ export const toast: ((message: string, options?: ToastOptions) => ToastId | unde
 
   const toastId: ToastId = sonnerToast(message, toastOptions);
   recordToastDiagnostic({ event: "toast.rendered", toastId, active: isActionableToast });
-  if (wrappedUndoAction || ownedSubmitAction) {
+  if (wrappedUndoAction || ownedSubmitAction || backgroundSubmitAction) {
     activeToastActions.set(toastId, {
       undo: wrappedUndoAction,
       submit: ownedSubmitAction ? runSubmitAction : null,
+      backgroundSubmit: backgroundSubmitAction || ownedSubmitAction ? runBackgroundAction : null,
     });
     currentToastId = toastId;
     publishActions();

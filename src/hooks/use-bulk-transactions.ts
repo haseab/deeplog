@@ -70,6 +70,11 @@ export function useBulkTransactions({ account, reviewing, current, applied }: {
       description: runtime.current.reviewing ? "Undo window paused while reviewing. No writes sent." : "Changes commit when this 30-second Undo toast closes.",
       action: { label: "Undo batch (⌘Z)", onClick: () => { store.undo(batch.id); } },
       // No submitAction: Cmd+Enter in another editor cannot commit this batch early.
+      backgroundSubmitAction: () => {
+        if (runtime.current.reviewing || toasts.current.get(batch.id)?.version !== version) return false;
+        close();
+        return true;
+      },
       onAutoClose: close, onDismiss: close,
     });
   }, [store]);
