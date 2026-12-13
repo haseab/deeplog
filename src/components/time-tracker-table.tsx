@@ -38,6 +38,7 @@ import { EntryViewContext } from "./entry-view-context";
 import { searchParamsForEntries, compareEntryOrder, type EntrySearch } from "@/lib/entry-search";
 import { useInfiniteScroll } from "@/hooks/use-infinite-scroll";
 import { useLocalRecentTimers } from "@/hooks/use-local-recent-timers";
+import { undoStart, undoTimes } from "@/lib/timer-undo";
 import { saveTimeAlignment } from "@/lib/time-alignment";
 import { apiFetch } from "@/lib/api-fetch";
 import { TogglRateLimitError } from "@/lib/toggl-rate-limit";
@@ -3017,10 +3018,15 @@ export function TimeTrackerTable({
       onCommit?: () => void,
       onFailure?: () => void,
       relatedEntryIds: number[] = [],
-      kind: "edit" | "start" | "stop" | "delete" = "edit"
+      kind: "edit" | "start" | "stop" | "delete" = "edit",
+      reverse?: () => Promise<void>
     ) => {
       const ids = [...new Set([entryId, ...relatedEntryIds])].filter(id=>id!==CURRENT_TIMER_RESOURCE);
       const undoOwned = protectRollback(ids, undoAction);
+      const accountToken = localStorage.getItem("toggl_session_token");
+      const backend = browserTrackingBackend();
+      const canUndo = () => ids.every(id => entryMutationVersionsRef.current.get(id) === owned.get(id))
+        && localStorage.getItem("toggl_session_token") === accountToken && browserTrackingBackend() === backend;
       const owned = new Map(ids.map(id => {
         const version = (entryMutationVersionsRef.current.get(id) ?? 0) + 1;
         entryMutationVersionsRef.current.set(id, version);
@@ -3061,10 +3067,29 @@ export function TimeTrackerTable({
         void operation.run().catch(() => {});
         return true;
       };
-      const toastId: string | number | undefined = toast(message === "Deletion pending" ? "Deletion pending · Undo available" : "Changes pending · Undo available", {
+      const toastId: string | number | undefined = toast(reverse ? message + " · Undo available" : message === "Deletion pending" ? "Deletion pending · Undo available" : "Changes pending · Undo available", {
         action: {
           label: "Undo (⌘Z)",
           onClick: () => {
+            if (reverse) {
+              if (toastDismissed) return;
+              toastDismissed = true;
+              clearTimeout(timeoutId);
+              if (!canUndo()) { toast.info("A newer change superseded this Undo."); return; }
+              // Reserve immediately so a second action cannot overtake Undo.
+              // Wait for the original acknowledgement and its permanent ID.
+              void entryMutations.run([entryId, ...relatedEntryIds], async () => {
+                await operation.completion;
+                if (!canUndo()) throw new Error("A newer change superseded this Undo.");
+                setStatus("syncing");
+                await reverse();
+                setStatus(null);
+              }).catch(error => {
+                setStatus("error");
+                toast.error(error instanceof Error ? error.message : "Undo failed. Refresh to check the timer.");
+              });
+              return;
+            }
             const cancelled = operation.cancel();
             recordToastDiagnostic({ event: "toast.undo", entryId, toastId, reason: cancelled ? "cancelled" : "too-late" });
             if (!cancelled) return;
@@ -3077,20 +3102,20 @@ export function TimeTrackerTable({
           },
         },
         duration: Infinity, // Keep toast until API completes
-        submitAction: submitNow,
+        submitAction: reverse ? undefined : submitNow,
       });
 
       recordToastDiagnostic({ event: "toast.created", entryId, toastId });
 
       // Use setTimeout instead of onAutoClose to ensure it runs regardless of tab visibility
       const submitOperation = async () => {
-        if (toastDismissed) {
+        if (toastDismissed && !reverse) {
           return;
         }
 
-        // Mark that API call has started - toast can no longer be cancelled
+        // Once dispatched, only a compensating write can undo this operation.
         state.apiCallStarted = true;
-        if (toastId !== undefined) markToastSaving(toastId, message === "Deletion pending" ? "Deleting entry…" : "Saving changes…");
+        if (!reverse && toastId !== undefined) markToastSaving(toastId, message === "Deletion pending" ? "Deleting entry…" : "Saving changes…");
         recordToastDiagnostic({ event: "mutation.started", entryId, toastId });
 
         // Mark as syncing
@@ -3111,8 +3136,8 @@ export function TimeTrackerTable({
           setStatus("synced");
           for (const id of ids) if (entryRetryFunctions.current.get(id) === retry) entryRetryFunctions.current.delete(id);
 
-          // Dismiss the toast now that API succeeded
-          if (toastId !== undefined) {
+          // Immediate saves keep their independent Undo window.
+          if (!reverse && toastId !== undefined) {
             toast.dismiss(toastId);
           }
 
@@ -3150,12 +3175,15 @@ export function TimeTrackerTable({
         },
       });
       void operation.completion.catch((error) => {
-        if (error instanceof EntryDependencyError) { toast.info("The earlier change did not save. The dependent action was not sent."); return; }
+        if (error instanceof EntryDependencyError) { if (toastId !== undefined) toast.dismiss(toastId); toast.info("The earlier change did not save. The dependent action was not sent."); return; }
         onFailure?.();
         if (toastId !== undefined) toast.dismiss(toastId);
         setStatus("error");
       });
-      const timeoutId = setTimeout(submitNow, toastDuration);
+      const timeoutId = setTimeout(reverse ? () => {
+        if (toastId !== undefined) toast.dismiss(toastId);
+      } : submitNow, toastDuration);
+      if (reverse) submitNow();
       const cancel = () => {
         const cancelled = !toastDismissed && !state.apiCallStarted && operation.cancel();
         recordToastDiagnostic({ event: "toast.cancel", entryId, toastId, reason: cancelled ? "cancelled" : "too-late" });
@@ -3172,6 +3200,7 @@ export function TimeTrackerTable({
     [toastDuration, protectRollback]
   );
 
+  const startingTimers = React.useRef(new Set<number>());
   const queueEntryMutation = React.useCallback(
     (
       message: string,
@@ -3180,9 +3209,23 @@ export function TimeTrackerTable({
       apiCall: () => Promise<void>,
       onCommit?: () => void,
       operationKey: string = message,
-      relatedEntryIds: number[] = []
+      relatedEntryIds: number[] = [],
+      reverse?: () => Promise<void>
     ) => {
       setSearchNeedsRefresh(true);
+      if (reverse) {
+        const resources = [...relatedEntryIds];
+        if (!resources.includes(CURRENT_TIMER_RESOURCE) &&
+            timeEntriesRef.current.some(row => row.id === entryId && !row.stop))
+          resources.push(CURRENT_TIMER_RESOURCE);
+        if (operationKey === "create") startingTimers.current.add(entryId);
+        const save = operationKey !== "create" ? apiCall : async () => {
+          try { await apiCall(); } finally { startingTimers.current.delete(entryId); }
+        };
+        showUpdateToast(message, entryId, undoAction, save, onCommit, undefined, resources,
+          operationKey === "create" ? "start" : operationKey === "stop" ? "stop" : "edit", reverse);
+        return;
+      }
       queueMicrotask(()=>publishSaveFeedback({entryId,phase:"queued",message:"Your edit is kept. Waiting for the Undo window before saving…"}));
       let transaction = pendingEntryMutationsRef.current.get(entryId);
 
@@ -3300,6 +3343,10 @@ export function TimeTrackerTable({
       const syncQueue = syncQueueRef.current;
       const isTempId = syncQueue.isTempId(entryId);
 
+      // A live start already owns a queue slot. Give time edits and stops
+      // their own Undo and resolve the permanent ID after the start finishes.
+      if (isTempId && startingTimers.current.has(entryId) &&
+          ["UPDATE_TIME", "UPDATE_DURATION", "STOP"].includes(operationType)) return false;
       if (isTempId && pendingCreateEntryIdsRef.current.has(entryId)) {
         // The entry has not been POSTed yet. Fold this mutation directly into
         // the local creation draft so the eventual POST contains the latest
@@ -3928,6 +3975,23 @@ export function TimeTrackerTable({
   );
 
   // Unified helper for force push updates (handles all overlap scenarios)
+  const reverseTimes = React.useCallback((before: TimeEntry[], after: TimeEntry[], ids: number[], onUndo?: () => void) => {
+    const token = localStorage.getItem("toggl_session_token") || "";
+    return async () => {
+      const rows = (entries: TimeEntry[]) => entries.filter(row => ids.includes(row.id)).map(row => ({
+        id: syncQueueRef.current.getRealId(row.id) ?? row.id, start: row.start, stop: row.stop || null,
+      }));
+      const original = rows(before);
+      await undoTimes(original, rows(after), token);
+      setTimeEntries(current => {
+        const originals = before.map(row => ({ ...row, id: syncQueueRef.current.getRealId(row.id) ?? row.id }));
+        return restoreEntryTimes(current, originals, original.map(row => row.id))
+          .sort((a,b) => Date.parse(b.start) - Date.parse(a.start));
+      });
+      onUndo?.();
+    };
+  }, [setTimeEntries]);
+
   const handleForceUpdate = React.useCallback(
     (
       entryId: number,
@@ -4108,13 +4172,14 @@ export function TimeTrackerTable({
           () => saveTimeAlignment(changedEntries.map(entry => ({ id: syncQueueRef.current.getRealId(entry.id)??entry.id, start: entry.start, stop: entry.stop || null })), sessionToken || ""),
           undefined,
           "time-alignment",
-          [...changedIds].filter(id => id !== entryId)
+          [...changedIds].filter(id => id !== entryId),
+          reverseTimes(originalEntries, updatedEntries, [...changedIds])
         );
 
         return updatedEntries;
       });
     },
-    [queueEntryMutation, setTimeEntries]
+    [reverseTimes, queueEntryMutation, setTimeEntries]
   );
 
   const handleTimeChange = React.useCallback(
@@ -4179,7 +4244,7 @@ export function TimeTrackerTable({
           () => setTimeEntries(originalEntries),
           async () => {
             const sessionToken = localStorage.getItem("toggl_session_token");
-            const response = await apiFetch(`/api/time-entries/${entryId}`, {
+            const response = await apiFetch(`/api/time-entries/${syncQueueRef.current.getRealId(entryId) ?? entryId}`, {
               method: "PATCH",
               headers: {
                 "Content-Type": "application/json",
@@ -4193,13 +4258,13 @@ export function TimeTrackerTable({
             });
 
             if (!response.ok) { throw saveResponseError(response); }
-          }
+          }, undefined, "time", [], reverseTimes(originalEntries, updatedEntries, [entryId])
         );
 
         return updatedEntries;
       });
     },
-    [queueEntryMutation, handleUpdateWithQueue, setTimeEntries]
+    [reverseTimes, queueEntryMutation, handleUpdateWithQueue, setTimeEntries]
   );
 
   const handleTimeChangeWithForcePush = React.useCallback(
@@ -4283,8 +4348,7 @@ export function TimeTrackerTable({
           if (entry.id === entryId) {
             if (isRunning) {
               // For running timers, move start time backwards (now - duration)
-              const now = new Date();
-              const newStartDate = new Date(now.getTime() - newDuration * 1000);
+              const newStartDate = new Date(payload.start!);
 
               return {
                 ...entry,
@@ -4315,7 +4379,7 @@ export function TimeTrackerTable({
           async () => {
             const sessionToken = localStorage.getItem("toggl_session_token");
 
-            const response = await apiFetch(`/api/time-entries/${entryId}`, {
+            const response = await apiFetch(`/api/time-entries/${syncQueueRef.current.getRealId(entryId) ?? entryId}`, {
               method: "PATCH",
               headers: {
                 "Content-Type": "application/json",
@@ -4325,13 +4389,13 @@ export function TimeTrackerTable({
             });
 
             if (!response.ok) { throw saveResponseError(response); }
-          }
+          }, undefined, "time", [], reverseTimes(originalEntries, updatedEntries, [entryId])
         );
 
         return updatedEntries;
       });
     },
-    [queueEntryMutation, handleUpdateWithQueue, setTimeEntries, timeEntriesRef]
+    [reverseTimes, queueEntryMutation, handleUpdateWithQueue, setTimeEntries, timeEntriesRef]
   );
 
   const handleDurationChangeWithStartTimeAdjustment = React.useCallback(
@@ -4382,16 +4446,9 @@ export function TimeTrackerTable({
           async () => {
             const sessionToken = localStorage.getItem("toggl_session_token");
 
-            // Always send new start time
-            const newStart = isRunning
-              ? new Date(
-                  new Date().getTime() - newDuration * 1000
-                ).toISOString()
-              : new Date(
-                  new Date(entry.stop!).getTime() - newDuration * 1000
-                ).toISOString();
+            const newStart = updatedEntries.find(row => row.id === entryId)!.start;
 
-            const response = await apiFetch(`/api/time-entries/${entryId}`, {
+            const response = await apiFetch(`/api/time-entries/${syncQueueRef.current.getRealId(entryId) ?? entryId}`, {
               method: "PATCH",
               headers: {
                 "Content-Type": "application/json",
@@ -4404,13 +4461,13 @@ export function TimeTrackerTable({
               console.error("Entry save rejected", {status:response.status});
               throw saveResponseError(response);
             }
-          }
+          }, undefined, "time", [], reverseTimes(originalEntries, updatedEntries, [entryId])
         );
 
         return updatedEntries;
       });
     },
-    [queueEntryMutation, setTimeEntries]
+    [reverseTimes, queueEntryMutation, setTimeEntries]
   );
 
   const handleDurationChangeWithForcePush = React.useCallback(
@@ -5508,8 +5565,7 @@ export function TimeTrackerTable({
         return nextEntries;
       });
 
-      // Protect the optimistic entry from both automatic and manual resyncs
-      // during the Undo window, before the delayed POST has even started.
+      // Protect the optimistic entry from resyncs before its POST begins.
       setEntrySyncStatus((prev) => {
         const next = new Map(prev);
         next.set(tempId, "pending");
@@ -5524,9 +5580,11 @@ export function TimeTrackerTable({
         setSelectedCell({ rowIndex: 0, cellIndex: isFullscreen ? 2 : 1 });
       }, 50);
 
-      // Use the same toast + delayed API pattern as updates for consistency
+      // Manual entries retain the delayed transaction. Live timers start immediately.
       const sessionToken = localStorage.getItem("toggl_session_token");
       let createdEntryId: number | null = null;
+      let confirmedStart: TimeEntry | undefined;
+      let confirmedPrevious: TimeEntry | undefined;
 
       const apiCall = async () => {
         try {
@@ -5572,9 +5630,9 @@ export function TimeTrackerTable({
               },
               body: JSON.stringify({
                 description: finalDescription,
-                start: latestEntry.start,
+                start: isRunning && browserTrackingBackend() === "deeplog" ? now : latestEntry.start,
                 ...(isRunning && browserTrackingBackend() === "deeplog" ? {_deeplog_action:"start"} : previousId !== undefined ? {previous_entry_id:previousId} : {}),
-                ...(latestEntry.stop && { stop: latestEntry.stop }),
+                ...(!(isRunning && browserTrackingBackend() === "deeplog") && latestEntry.stop && { stop: latestEntry.stop }),
                 ...projectSelection(latestEntry.project_name, projectsRef.current),
                 tag_ids: latestEntry.tags
                   .map((tagName) => {
@@ -5617,6 +5675,8 @@ export function TimeTrackerTable({
           const createdEntry = createResult.createdEntry ?? createResult;
           const stoppedEntry = createResult.stoppedEntry ?? null;
           createdEntryId = createdEntry.id;
+          confirmedStart = createdEntry;
+          confirmedPrevious = stoppedEntry;
 
           // Register ID mapping for the sync queue
           if (createdEntryId) {
@@ -5792,7 +5852,25 @@ export function TimeTrackerTable({
         apiCall,
         undefined,
         "create",
-        [...runningEntries.map(entry => entry.id),...(isRunning?[CURRENT_TIMER_RESOURCE]:[])]
+        [...runningEntries.map(entry => entry.id),...(isRunning?[CURRENT_TIMER_RESOURCE]:[])],
+        isRunning ? async () => {
+          if (!confirmedStart) throw new Error("Wait for the timer to finish saving.");
+          const id = confirmedStart.id;
+          const current = timeEntriesRef.current.find(row => row.id === id);
+          if (!current || current.stop || current.description !== description ||
+              current.project_id !== queuedEntry.project_id || JSON.stringify(current.tag_ids) !== JSON.stringify(queuedEntry.tag_ids))
+            throw new Error("This timer changed. Refresh before undoing.");
+          const previousId = runningEntry && (syncQueueRef.current.getRealId(runningEntry.id) ?? runningEntry.id);
+          if (confirmedPrevious && confirmedPrevious.id !== previousId)
+            throw new Error("The previous timer changed. Refresh before undoing.");
+          const previous = confirmedPrevious ?? (runningEntry && previousId
+            ? { id: previousId, start: runningEntry.start, stop: confirmedStart.start } : null);
+          await undoStart({ id, start: confirmedStart.start, stop: confirmedStart.stop || null },
+            previous && { id: previous.id, start: previous.start, stop: previous.stop || null }, sessionToken || "");
+          releaseRecovery?.();
+          setTimeEntries(rows => rows.filter(row => row.id !== id).map(row =>
+            row.id === previousId ? { ...row, stop: "", duration: -1 } : row));
+        } : undefined
       );
     },
     [
@@ -5859,7 +5937,7 @@ export function TimeTrackerTable({
 
     // An unsaved local timer has no server identity yet. Stop the saved current
     // timer independently and retain the local segment as a completed draft.
-    if (entry.id < 0 && !entry.recoverySaving && browserTrackingBackend() === "deeplog") {
+    if (entry.id < 0 && !startingTimers.current.has(entry.id) && !entry.recoverySaving && browserTrackingBackend() === "deeplog") {
       const original = entry;
       setTimeEntries(previous => previous.map(row => row.id === original.id ? {...row,stop,duration:durationInSeconds} : row));
       try {
@@ -5900,15 +5978,16 @@ export function TimeTrackerTable({
     queueEntryMutation("Timer stopped", entry.id,
       () => { setTimeEntries(previous => previous.map(row => row.id === original.id ? original : row)); onUndo?.(); },
       async () => {
-        const response = await apiFetch(`/api/time-entries/${original.id}`, {
+        const response = await apiFetch(`/api/time-entries/${syncQueueRef.current.getRealId(original.id) ?? original.id}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json", "x-toggl-session-token": localStorage.getItem("toggl_session_token") || "" },
           body: JSON.stringify({ stop, ...(browserTrackingBackend() === "deeplog" ? {_deeplog_action:"stop"} : {}) }),
         });
         if (!response.ok) throw saveResponseError(response);
-      },undefined,"stop",[CURRENT_TIMER_RESOURCE]);
+      },undefined,"stop",[CURRENT_TIMER_RESOURCE],
+      reverseTimes([original], [{ ...original, stop, duration: durationInSeconds }], [original.id], onUndo));
     return true;
-  }, [handleUpdateWithQueue, getCurrentEntries, setTimeEntries, beginClientMutation, queueEntryMutation]);
+  }, [reverseTimes, handleUpdateWithQueue, getCurrentEntries, setTimeEntries, beginClientMutation, queueEntryMutation]);
 
   // Add a ref to track last fetch time for global debouncing
   const lastFetchTimeRef = React.useRef(0);

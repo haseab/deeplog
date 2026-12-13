@@ -8,6 +8,7 @@ export default defineConfig({
       "time-entry-cell-selection.test.tsx",
       "src/lib/automation-access.test.ts",
       "timer-start-race.test.ts",
+      "src/lib/timer-undo.test.ts",
       "src/lib/tracking-changes.test.ts",
       "src/hooks/use-tracking-changes.test.tsx",
       "src/lib/save-trace.test.ts",

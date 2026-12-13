@@ -43,10 +43,10 @@ export interface DescriptionCheck {
 }
 
 /** Refresh evidence without choosing between differing descriptions or discarding edits. */
-export function refreshDescriptionConflict(current: DescriptionDraft, shown: DescriptionDraft, check: DescriptionCheck): DescriptionDraft {
+export function refreshDescriptionConflict(current: DescriptionDraft, shown: DescriptionDraft, check: DescriptionCheck, decode?: (value: string, id: number) => string): DescriptionDraft {
   if (current.revision !== shown.revision || current.local !== shown.local || current.status !== "conflict") return current;
-  if (!check.deleted && check.remote !== undefined && current.local === check.remote) {
-    return { ...acknowledgeDraft(current, shown, check.remote), status: "synced", deleted: false, deletionConfirmed: false, matchingEntry: undefined, start: check.start ?? current.start };
+  if (!check.deleted && check.remote !== undefined && (current.local === check.remote || !!decode && sameDescription(current.local, check.remote, current.entryId, decode))) {
+    return { ...acknowledgeDraft(current, shown, check.remote, decode), status: "synced", deleted: false, deletionConfirmed: false, matchingEntry: undefined, start: check.start ?? current.start };
   }
   return { ...current, remote: check.remote, deleted: check.deleted, deletionConfirmed: !!check.deletionConfirmed, matchingEntry: check.matchingEntry, start: check.start ?? current.start, error: undefined };
 }
@@ -75,13 +75,14 @@ export function resolveEditedDescription(draft: DescriptionDraft): DescriptionDr
   };
 }
 
-export function acknowledgeDraft(current: DescriptionDraft, sent: DescriptionDraft, remote: string): DescriptionDraft {
+export function acknowledgeDraft(current: DescriptionDraft, sent: DescriptionDraft, remote: string, decode?: (value: string, id: number) => string): DescriptionDraft {
   if (current.key !== sent.key) return current;
   // A conflict can appear in another tab while this request is in flight.
   // The returned value is evidence of success only for text it actually matches.
-  const matched = current.local === remote;
+  const matched = current.local === remote || !!decode && sameDescription(current.local, remote, current.entryId, decode);
   return {
     ...current,
+    local: matched ? remote : current.local,
     base: remote,
     status: matched ? "synced" : current.status === "conflict" ? "conflict" : "local",
     attempts: 0,
@@ -103,4 +104,14 @@ export function prepareDescriptionUpload(draft: DescriptionDraft): DescriptionDr
     ...draft, sent: draft.local,
     uncertainUploads: [...new Set([...(draft.uncertainUploads ?? []), ...(draft.sent !== undefined ? [draft.sent] : []), draft.local])].slice(-16),
   };
+}
+
+// Compare only within this entry, after authenticated decryption. Never trim,
+// case-fold, compare placeholders or infer equality from a failed unlock.
+export function sameDescription(local: string, remote: string | undefined, id: number,
+  decode: (value: string, id: number) => string) {
+  if (remote === undefined) return false;
+  if (remote === local) return true;
+  try { return decode(local, id) === decode(remote, id); }
+  catch { return false; }
 }
