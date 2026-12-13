@@ -9,6 +9,16 @@ import {PendingTimerTableRow} from "./pending-timer-table-row";
 import {ConflictChoice} from "./conflict-choice";
 import {entryVersion} from "@/lib/device-sync/model";
 import type {TimeEntry,Project,Tag} from "@/types";
+const segmenter = typeof Intl.Segmenter === "function" ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : null;
+
+function comparisonLabel(label: string, description: string) {
+ let count = 0;
+ for (const part of segmenter?.segment(description) ?? description) {
+  if (part) count++;
+ }
+ return `${label} · ${count} ${count === 1 ? "char" : "chars"}`;
+}
+
 export function EntrySaveFeedbackRow({entryId,onRetry,onRefresh,onReconnect,entry,projects=[],tags=[],timeZone="UTC",fullscreen=false}:{entry?:TimeEntry;projects?:Project[];tags?:Tag[];timeZone?:string;fullscreen?:boolean;entryId:number;onRetry:()=>void;onReview:()=>void;onRefresh:()=>void;onReconnect:()=>void}){
  const feedback=React.useSyncExternalStore(subscribeSaveFeedback,()=>entrySaveFeedback(entryId),()=>null);
  const descriptions=useDescriptionDrafts(),draft=descriptions?.drafts.get(entryId);
@@ -26,16 +36,26 @@ export function EntrySaveFeedbackRow({entryId,onRetry,onRefresh,onReconnect,entr
  const reconnect=feedback?.status===401,unknown=code==="SAVE_UNCONFIRMED";
  const retry=()=>{if(draft?.status==="error")descriptions?.commit(entryId);else onRetry();};
 
- const decode=(text:string|undefined)=>{try{return descriptions?.decode(text??"",entryId)??text??"No description";}catch{return "Unlock encryption to compare this description.";}};
  const choose=async(choice:"mine"|"toggl")=>{setChoosing(true);setChoiceError("");try{await descriptions?.resolveInline?.(entryId,choice);if(feedback?.code==="DEEPLOG_DESCRIPTION_CONFLICT")clearSaveFeedback(entryId);}catch(error){setChoiceError(error instanceof Error?error.message:"Could not apply this choice. Your draft is kept.");}finally{setChoosing(false);}};
  // Identity conflicts are represented by their entry group, including released
  // protections. Do not expose transport bookkeeping as a second warning.
  if(needsReview&&draft?.status!=="conflict")return null;
  if(draft?.status==="conflict"){
-  const choices=[{description:draft.local,choice:"mine" as const,label:"Your change"},{description:draft.remote,choice:"toggl" as const,label:"Saved entry"}];
+  const choices = [
+   { description: draft.local, choice: "mine" as const, label: "Your change" },
+   { description: draft.remote, choice: "toggl" as const, label: "Saved entry" },
+  ].map(({ description, choice, label }) => {
+   if (description === undefined) return { choice, label, description: "No description" };
+   try {
+    const text = descriptions?.decode(description, entryId) ?? description;
+    return { choice, label: comparisonLabel(label, text), description: text || "No description" };
+   } catch {
+    return { choice, label, description: "Unlock encryption to compare this description." };
+   }
+  });
   return <>
-   {entry&&choices.map((candidate,index)=><PendingTimerTableRow key={candidate.choice} value={entryVersion({...entry,description:decode(candidate.description)})} projects={projects} tags={tags} timeZone={timeZone} fullscreen={fullscreen} label={candidate.label} busy={choosing} choiceDisabled={!descriptions?.resolveInline} edge={index===0?"first":"last"} onUse={()=>void choose(candidate.choice)}/>)}
-   <TableRow className={entry?"md:hidden":undefined}><TableCell colSpan={9} className="whitespace-normal p-0"><section aria-label="Conflicting time entries" className="overflow-hidden rounded-lg border border-amber-500/40">{choices.map(candidate=><div key={candidate.choice} className="conflict-entry flex items-start justify-between gap-3 border-b px-4 py-3 last:border-b-0"><div><p className="text-xs text-muted-foreground">{candidate.label}</p><p className="mt-1 whitespace-pre-wrap">{decode(candidate.description)}</p></div><ConflictChoice onChoose={()=>void choose(candidate.choice)} busy={choosing} disabled={!descriptions?.resolveInline}/></div>)}</section></TableCell></TableRow>
+   {entry&&choices.map((candidate,index)=><PendingTimerTableRow key={candidate.choice} value={entryVersion({...entry,description:candidate.description})} projects={projects} tags={tags} timeZone={timeZone} fullscreen={fullscreen} label={candidate.label} busy={choosing} choiceDisabled={!descriptions?.resolveInline} edge={index===0?"first":"last"} onUse={()=>void choose(candidate.choice)}/>)}
+   <TableRow className={entry?"md:hidden":undefined}><TableCell colSpan={9} className="whitespace-normal p-0"><section aria-label="Conflicting time entries" className="overflow-hidden rounded-lg border border-amber-500/40">{choices.map(candidate=><div key={candidate.choice} className="conflict-entry flex items-start justify-between gap-3 border-b px-4 py-3 last:border-b-0"><div><p className="text-xs text-muted-foreground">{candidate.label}</p><p className="mt-1 whitespace-pre-wrap">{candidate.description}</p></div><ConflictChoice onChoose={()=>void choose(candidate.choice)} busy={choosing} disabled={!descriptions?.resolveInline}/></div>)}</section></TableCell></TableRow>
    {choiceError&&<TableRow><TableCell colSpan={9} role="alert">{choiceError}</TableCell></TableRow>}
   </>;
  }
