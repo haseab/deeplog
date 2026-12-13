@@ -39,8 +39,25 @@ async function performApiFetch(input: string | URL | Request, init?: RequestInit
   const traceDetails = { requestId: writeHeaders.get("x-deeplog-request-id") ?? undefined,
     entryId: Number(url.match(/\/time-entries\/(\d+)/)?.[1]) || undefined };
   let saveAttempt = 0;
+  let lostStartResponse = false;
   const send = async () => {
     saveAttempt++;
+    // Reconciliation can retire the protection while the phone sleeps. Check
+    // the original authenticated receipt before trying to publish it again.
+    if (lostStartResponse && traceDetails.requestId) {
+      const receipt = await fetch("/api/time-entries/requests?requestId=" + encodeURIComponent(traceDetails.requestId), {
+        headers: { [TRACKING_BACKEND_HEADER]: backend, "x-toggl-session-token": queuedToken ?? "" },
+        cache: "no-store", signal: init?.signal,
+      });
+      if (receipt.ok) {
+        const { entry } = await receipt.json();
+        if (Number.isSafeInteger(entry?.id) && entry.id > 0 && entry.start) {
+          const recovered = Response.json({ createdEntry: entry });
+          await prepared?.complete(recovered.clone()).catch(() => undefined);
+          return recovered;
+        }
+      }
+    }
     const finishPrepare = isEntryWrite ? traceSaveStage("write.prepare", {...traceDetails, count: saveAttempt}) : undefined;
     let protectedInit: RequestInit | undefined;
     try { protectedInit = prepared ? await prepared.prepare() : init; finishPrepare?.(); }
@@ -49,7 +66,10 @@ async function performApiFetch(input: string | URL | Request, init?: RequestInit
     progress?.("sending");
     const finishNetwork = isEntryWrite ? traceSaveStage("write.network", {...traceDetails, count: saveAttempt}) : undefined;
     try { result = await fetch(input instanceof Request ? input.clone() : input, protectedInit); finishNetwork?.("response", result.status); }
-    catch(error) { finishNetwork?.("failed"); prepared?.uncertain();progress?.("waiting"); throw error; }
+    catch(error) {
+      lostStartResponse = backend === "deeplog" && method === "POST" && url === "/api/time-entries" &&
+        typeof init?.body === "string" && JSON.parse(init.body)._deeplog_action === "start";
+      finishNetwork?.("failed"); prepared?.uncertain();progress?.("waiting"); throw error; }
     if (prepared) {
       const finishAck = traceSaveStage("write.local-ack", traceDetails);
       try { await prepared.complete(result); finishAck(); }

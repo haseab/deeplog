@@ -4,7 +4,7 @@ import { browserTrackingBackend } from "@/lib/tracking-backend";
 import { EntryWriteOrder } from "@/lib/entry-operation-order";
 import { prepareDescriptionUpload } from "@/lib/description-sync";
 
-import {entrySaveFeedback} from "@/lib/save-feedback";
+import {clearSaveFeedback, entrySaveFeedback} from "@/lib/save-feedback";
 import { apiFetch, togglRetryAt } from "@/lib/api-fetch";
 import { TogglRateLimitError } from "@/lib/toggl-rate-limit";
 
@@ -19,7 +19,7 @@ import { Button } from "@/components/ui/button";
 import { useEncryptionContext } from "./encryption-context";
 import { encryptDescription, decryptDescription } from "@/lib/encryption";
 import { isEncryptedDescription } from "@/lib/ai-summary";
-import { needsDescriptionUpload, acknowledgeDraft, refreshDescriptionConflict, resolveEditedDescription, type DescriptionDraft, type DescriptionHistory } from "@/lib/description-sync";
+import { sameDescription, needsDescriptionUpload, acknowledgeDraft, refreshDescriptionConflict, resolveEditedDescription, type DescriptionDraft, type DescriptionHistory } from "@/lib/description-sync";
 import { changeDraft, listDrafts, listHistory } from "@/lib/description-draft-store";
 import { bindingFromEvent } from "@/lib/keyboard-shortcuts";
 import { draftDiagnostic, recordSyncDiagnostic, setSyncDiagnosticAccount } from "@/lib/sync-diagnostics";
@@ -112,17 +112,21 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
     await refresh();
     channel.current?.postMessage("changed");
   }, [refresh]);
-  const acknowledgeEntryDescription = React.useCallback(async(id:number,from:string,to:string)=>{
-    const active=accountRef.current,key=`${active}:${id}`;
-    if(!active||from===to)return;
+  const rememberDescription = React.useCallback((key:string,from:string,to:string)=>{
+    if(from===to)return;
     const transitions=confirmedDescriptions.current.get(key)??new Map<string,string>();
     transitions.set(from,to);
     if(transitions.size>32)transitions.delete(transitions.keys().next().value!);
     confirmedDescriptions.current.set(key,transitions);
     if(confirmedDescriptions.current.size>2000)confirmedDescriptions.current.delete(confirmedDescriptions.current.keys().next().value!);
+  },[]);
+  const acknowledgeEntryDescription = React.useCallback(async(id:number,from:string,to:string)=>{
+    const active=accountRef.current,key=`${active}:${id}`;
+    if(!active||from===to)return;
+    rememberDescription(key,from,to);
     await changeDraft(key,current=>current&&current.status!=="conflict"?{...current,base:acknowledgedBase(key,current.base)}:current);
     await publish();
-  },[acknowledgedBase,publish]);
+  },[acknowledgedBase,publish,rememberDescription]);
   const schedule = React.useCallback(() => {
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => void work.current(), 1200);
@@ -239,10 +243,11 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
       let responseStatus: number | undefined;
       recordSyncDiagnostic({ event: "request.started", account: draft.account, entryId: draft.entryId, requestId, fields: { tabId: owner.current, reviewOnly, queueWaitMs: started - queuedAt, revision: draft.revision } });
       try {
+        const base = reviewOnly ? draft.base : acknowledgedBase(draft.key, draft.base);
         const response = await apiFetch(`/api/time-entries/${draft.entryId}/description`, {
           method: "POST", headers: { "Content-Type": "application/json", "x-toggl-session-token": tokenRef.current,
             "x-deeplog-sync-request-id": requestId, "x-deeplog-tab-id": owner.current, "x-deeplog-revision": String(draft.revision ?? 0) },
-          body: JSON.stringify({ account: draft.account, base: reviewOnly ? draft.base : acknowledgedBase(draft.key,draft.base), local: draft.local, reviewOnly, start: draft.start, ...(draft.uncertainUploads ? { uncertainUploads: draft.uncertainUploads } : {}) }), signal: AbortSignal.timeout(20000),
+          body: JSON.stringify({ account: draft.account, base, local: draft.local, reviewOnly, start: draft.start, ...(draft.uncertainUploads ? { uncertainUploads: draft.uncertainUploads } : {}) }), signal: AbortSignal.timeout(20000),
         });
         responseStatus = response.status;
         const data = await response.json();
@@ -251,7 +256,17 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
             remoteMatchesBase: data.description === draft.base, remoteMatchesLocal: data.description === draft.local, remoteMatchesSent: typeof data.description === "string" && data.description === draft.sent },
           texts: { base: draft.base, local: draft.local, remote: typeof data.description === "string" ? data.description : undefined, sent: draft.sent } });
         if (!response.ok && !(response.status===409&&(typeof data.description==="string"||data.deleted===true))) throw new Error(entrySaveFeedback(draft.entryId)?.message ?? data.error ?? `Sync failed (${response.status})`);
-        return { requestId, conflict: response.status === 409, remote: data.description as string | undefined, deleted: !!data.deleted, deletionConfirmed: !!data.deletionConfirmed, matchingEntry: data.matchingEntry as DescriptionDraft["matchingEntry"], start: data.start as string | undefined };
+        const matches = !data.deleted && typeof data.description === "string" &&
+          sameDescription(draft.local, data.description, draft.entryId, decode);
+        // Advance queued edits before releasing the per-entry write slot.
+        // A review read must never authorize an overwrite.
+        if (matches && !reviewOnly && draft.account === accountRef.current) {
+          rememberDescription(draft.key, base, data.description);
+          rememberDescription(draft.key, draft.local, data.description);
+        }
+        if (matches && entrySaveFeedback(draft.entryId)?.code === "DEEPLOG_DESCRIPTION_CONFLICT")
+          clearSaveFeedback(draft.entryId);
+        return { requestId, conflict: response.status === 409 && !matches, remote: data.description as string | undefined, deleted: !!data.deleted, deletionConfirmed: !!data.deletionConfirmed, matchingEntry: data.matchingEntry as DescriptionDraft["matchingEntry"], start: data.start as string | undefined };
       } catch (error) {
         recordSyncDiagnostic({ event: "request.failed", account: draft.account, entryId: draft.entryId, requestId,
           fields: { status: error instanceof TogglRateLimitError ? error.status : responseStatus, durationMs: Date.now() - started, errorType: error instanceof Error ? error.name : "Unknown", reviewOnly } });
@@ -259,7 +274,7 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
       }
     };
     return queued ? entryMutations.run([draft.entryId], send) : send();
-  }, [acknowledgedBase]);
+  }, [acknowledgedBase, decode, rememberDescription]);
   const notifySynced = (id: number, description: string) => window.dispatchEvent(new CustomEvent("deeplog-description-synced", { detail: { id, description } }));
 
   // Reserve immediately, before split/combine reserves its dependent write.
@@ -283,14 +298,14 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
           await changeDraft(snapshot.key, current => current && ({ ...current, status: "conflict", remote: result.remote, deleted: result.deleted, deletionConfirmed: result.deletionConfirmed, sent: undefined }));
           throw new Error("Resolve the description conflict before continuing.");
         }
-        await changeDraft(snapshot.key, current => current && acknowledgeDraft(current, snapshot, result.remote!));
+        await changeDraft(snapshot.key, current => current && acknowledgeDraft(current, snapshot, result.remote!, decode));
         notifySynced(id, result.remote!);
       } finally {
         await publish();
       }
     });
     void operation.run().catch(error => toast.error(error instanceof Error ? error.message : "Description sync failed"));
-  }, [request, publish]);
+  }, [request, publish, decode]);
 
   work.current = async () => {
     const active = accountRef.current;
@@ -306,7 +321,7 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
           conflictChecks.current.set(draft.key, Date.now());
           try {
             const check = await request(draft, true);
-            const updated = await changeDraft(draft.key, current => current && refreshDescriptionConflict(current, draft, check));
+            const updated = await changeDraft(draft.key, current => current && refreshDescriptionConflict(current, draft, check, decode));
             if (updated?.status === "synced") notifySynced(draft.entryId, updated.local);
             await publish();
           } catch { /* Keep the draft and last comparison until a read succeeds. */ }
@@ -324,7 +339,7 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
           if (result.conflict) {
             await changeDraft(snapshot.key, current => current && ({ ...current, status: "conflict", remote: result.remote, deleted: result.deleted, deletionConfirmed: result.deletionConfirmed, start: result.start ?? current.start, sent: undefined, uncertainUploads: undefined, error: undefined }));
           } else {
-            const acknowledged = await changeDraft(snapshot.key, current => current && acknowledgeDraft(current, snapshot, result.remote!));
+            const acknowledged = await changeDraft(snapshot.key, current => current && acknowledgeDraft(current, snapshot, result.remote!, decode));
             recordSyncDiagnostic({ event: "upload.acknowledged", account: active, entryId: id, requestId: result.requestId, ...draftDiagnostic(acknowledged),
               fields: { ...draftDiagnostic(acknowledged).fields, uploadedRevision: snapshot.revision, newerEditPresent: acknowledged?.revision !== snapshot.revision,
                 remoteMatchesCurrentLocal: result.remote === acknowledged?.local }, texts: { ...draftDiagnostic(acknowledged).texts, uploaded: snapshot.local, returned: result.remote } });
@@ -463,7 +478,7 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
       const start = check.start ?? (check.deleted ? draft?.start : undefined);
       if (start) {
         if (draft) {
-          await changeDraft(draft.key, current => current && refreshDescriptionConflict(current, draft, { ...check, start }));
+          await changeDraft(draft.key, current => current && refreshDescriptionConflict(current, draft, { ...check, start }, decode));
           await publish();
         }
         return navigate(start, check.deleted);
@@ -473,7 +488,7 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
         : "The original entry time is unavailable. Please try again when connected.");
     } catch (error) { if (reveal && revision === navigationRevision.current) toast.error(error instanceof Error ? error.message : "Could not locate entry"); }
     return false;
-  }, [drafts, request, publish]);
+  }, [drafts, request, publish, decode]);
   const openHistory = (index: number) => {
     setHistoryIndex(index); setSelected(null);
     if (history?.[index]) void navigateToEntry(history[index].entryId);
@@ -485,7 +500,7 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
     if (draft?.status === "conflict" && navigator.onLine) {
       try {
         const check = await request(draft, true);
-        const updated = await changeDraft(draft.key, current => current && refreshDescriptionConflict(current, draft, check));
+        const updated = await changeDraft(draft.key, current => current && refreshDescriptionConflict(current, draft, check, decode));
         if (updated?.status === "synced") {
           notifySynced(id, updated.local);
           setSelected(current => current === id ? null : current);
@@ -494,7 +509,7 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
         await publish();
       } catch (e) { toast.error((e as Error).message); }
     }
-  }, [drafts, request, publish, navigateToEntry]);
+  }, [drafts, request, publish, navigateToEntry, decode]);
 
   React.useEffect(() => {
     const handle = (event: KeyboardEvent) => {
@@ -549,7 +564,7 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
           if (navigator.onLine) {
             const check = await request(shown, true);
             if (!check.deleted) {
-              const updated = await changeDraft(shown.key, current => current && refreshDescriptionConflict(current, shown, check));
+              const updated = await changeDraft(shown.key, current => current && refreshDescriptionConflict(current, shown, check, decode));
               if (updated?.status === "synced") notifySynced(shown.entryId, updated.local);
               throw new Error("This entry is available in Toggl. The comparison has been refreshed; your draft was kept.");
             }
@@ -563,7 +578,7 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
         } else {
           const check = await request(shown, true);
           if (check.deleted || check.remote !== shown.remote) {
-            await changeDraft(shown.key, current => current && refreshDescriptionConflict(current, shown, check));
+            await changeDraft(shown.key, current => current && refreshDescriptionConflict(current, shown, check, decode));
             throw new Error(check.deleted ? "Toggl could not find this entry. Your draft is available to copy." : "Toggl changed again. Review the updated comparison.");
           }
           const local = choice === "toggl" ? check.remote! : shown.local;

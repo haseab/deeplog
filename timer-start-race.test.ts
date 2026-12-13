@@ -68,3 +68,61 @@ it("reads a queued timer's stop time and description when its POST can actually 
     expect(timeEntriesRef.current.filter(entryState.isRunningTimeEntry)).toHaveLength(1);
   } finally { release(); vi.useRealTimers(); }
 });
+
+import { EntryMutations, CURRENT_TIMER_RESOURCE } from "./src/lib/entry-mutations";
+
+const toastSource = table.slice(table.indexOf("  const showUpdateToast ="), table.indexOf("  React.useEffect(() => entryMutations.prepareWith"));
+function mutationHarness() {
+  const actions: (() => void)[] = [];
+  const context = {
+    React: { useCallback: (fn: unknown) => fn, useRef: (current: unknown) => ({current}) },
+    timeEntriesRef: {current: [{id: 11, stop: null}]}, toastDuration: 4000, CURRENT_TIMER_RESOURCE,
+    entryMutations: new EntryMutations(), setSearchNeedsRefresh: vi.fn(),
+    protectRollback: (_ids: number[], undo: () => void) => undo,
+    entryMutationVersionsRef: {current: new Map()}, entryRetryFunctions: {current: new Map()},
+    entrySyncStatusRef: {current: new Map()}, setEntrySyncStatus: vi.fn(),
+    localStorage: {getItem: () => "example"}, browserTrackingBackend: () => "deeplog",
+    toast: Object.assign((_message: string, options: {action:{onClick:()=>void}}) => actions.push(options.action.onClick),
+      {dismiss: vi.fn(), info: vi.fn(), error: vi.fn()}),
+    recordToastDiagnostic: vi.fn(), markToastSaving: vi.fn(), publishSaveFeedback: vi.fn(),
+    pendingEntryMutationsRef:{current:new Map()}, pendingEntryToastControllersRef:{current:new Map()},
+    pendingEntryToastFactoriesRef:{current:new Map()}, activeEditorEntryIdsRef:{current:new Map()},
+    clearSaveFeedback:vi.fn(),
+  };
+  const source = ts.transpileModule(toastSource, {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+  const queue = new Function(...Object.keys(context), source + ";return queueEntryMutation;")(...Object.values(context));
+  return {queue, actions};
+}
+
+it.each(["create","stop","time","time-alignment"])("dispatches %s immediately and serializes a single Undo behind the write", async kind => {
+  vi.useFakeTimers();
+  try {
+    const {queue, actions} = mutationHarness();
+    let finish!: () => void;
+    const save = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+    const reverse = vi.fn(async () => {});
+    queue("Change", 11, vi.fn(), save, undefined, kind, [], reverse);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(save).toHaveBeenCalledOnce();
+    actions[0]();
+    actions[0]();
+    expect(reverse).not.toHaveBeenCalled();
+    finish();
+    await vi.advanceTimersByTimeAsync(4100);
+    expect(reverse).toHaveBeenCalledOnce();
+    expect(save).toHaveBeenCalledOnce();
+  } finally { vi.useRealTimers(); }
+});
+
+it("keeps manual entry creation behind the original Undo delay", async () => {
+  vi.useFakeTimers();
+  try {
+    const {queue} = mutationHarness();
+    const save = vi.fn(async () => {});
+    queue("Manual", 11, vi.fn(), save, undefined, "create", []);
+    await vi.advanceTimersByTimeAsync(3999);
+    expect(save).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(save).toHaveBeenCalledOnce();
+  } finally { vi.useRealTimers(); }
+});

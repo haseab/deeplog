@@ -155,3 +155,20 @@ test("matching-entry suggestions stay separate from the missing draft and clear 
   assert.equal(refreshDescriptionConflict(suggested, suggested, { deleted: true }).matchingEntry, undefined);
   assert.equal(refreshDescriptionConflict(suggested, suggested, { deleted: false, remote: shown.local }).matchingEntry, undefined);
 });
+
+test("equal decoded descriptions adopt the saved representation without losing a newer edit", () => {
+  const decode = (value: string) => value.split(":")[1];
+  const shown = { ...draft, local: "a:notes", status: "conflict" as const };
+  const check = { remote: "b:notes", deleted: false };
+  const result = refreshDescriptionConflict(shown, shown, check, decode);
+  assert.equal(result.status, "synced");
+  assert.equal(result.base, check.remote);
+  assert.equal(result.local, check.remote);
+  assert.equal(acknowledgeDraft(shown, shown, check.remote, decode).status, "synced");
+  assert.equal(refreshDescriptionConflict(shown, shown, check, () => { throw Error("locked"); }).status, "conflict");
+  assert.equal(refreshDescriptionConflict(shown, shown, { ...check, deleted: true }, decode).status, "conflict");
+  assert.equal(refreshDescriptionConflict(shown, shown, { ...check, remote: "b:notes " }, decode).status, "conflict");
+  const newer = { ...shown, revision: 2, local: "c:changed" };
+  assert.equal(refreshDescriptionConflict(newer, shown, check, decode), newer);
+  assert.equal(acknowledgeDraft(newer, shown, check.remote, decode).local, newer.local);
+});

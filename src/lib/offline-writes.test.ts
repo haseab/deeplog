@@ -2,7 +2,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { connectedWrite, offlineWriteCount } from "./offline-writes";
 import { apiFetch } from "./api-fetch";
-vi.mock("./device-sync/transport",()=>({protectionNamespace:()=>"test-account",reserveProtectedWrite:(_url:unknown,init:RequestInit)=>({prepare:async()=>init,complete:async()=>{}})}));
+vi.mock("./device-sync/transport",()=>({protectionNamespace:()=>"test-account",reserveProtectedWrite:(_url:unknown,init:RequestInit)=>({prepare:async()=>init,complete:async()=>{},uncertain:()=>{}})}));
 vi.mock("./toast-diagnostics", () => ({recordToastDiagnostic:vi.fn()}));
 let online = true;
 Object.defineProperty(navigator, "onLine", {configurable:true,get:()=>online});
@@ -73,4 +73,22 @@ it("releases the queue after repeated online transport failures",async()=>{
  const rejected=expect(connectedWrite(send,{native:true,validate:()=>{}})).rejects.toThrow("Disconnected");
  await vi.advanceTimersByTimeAsync(16000);await rejected;
  expect(send).toHaveBeenCalledTimes(4);expect(offlineWriteCount()).toBe(0);
+});
+
+it("recovers a confirmed start by receipt without dispatching a duplicate after wake", async () => {
+  vi.useFakeTimers();
+  localStorage.setItem("deeplog.tracking-backend","deeplog");
+  const entry = { id: 42, start: "2026-01-01T00:00:00Z", stop: null, duration: -1 };
+  const network = vi.fn(async (url: string, init: RequestInit) => {
+    if (init.method === "POST") throw new TypeError("Response lost");
+    expect(url).toBe("/api/time-entries/requests?requestId=" + requestId);
+    return Response.json({ entry });
+  });
+  const requestId = crypto.randomUUID();
+  vi.stubGlobal("fetch", network);
+  const result = apiFetch("/api/time-entries", { method:"POST", headers:{"x-deeplog-request-id":requestId},
+    body: JSON.stringify({ _deeplog_action:"start", start:entry.start }) });
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(await (await result).json()).toEqual({createdEntry:entry});
+  expect(network).toHaveBeenCalledTimes(2);
 });
