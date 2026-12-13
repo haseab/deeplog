@@ -3,7 +3,8 @@ import * as React from "react";
 import {act} from "react";
 import {createRoot,type Root} from "react-dom/client";
 import {afterEach,beforeEach,expect,it,vi} from "vitest";
-vi.mock("@/contexts/description-drafts-context",()=>({useDescriptionDrafts:()=>null}));
+const drafts = vi.hoisted(() => vi.fn((): unknown => null));
+vi.mock("@/contexts/description-drafts-context",()=>({useDescriptionDrafts:drafts}));
 vi.mock("@/lib/sync-diagnostics",()=>({recordSyncDiagnostic:()=>{}}));
 import {EntrySaveFeedbackRow} from "./entry-save-feedback";
 import {publishSaveFeedback,setSaveFeedbackScope} from "@/lib/save-feedback";
@@ -34,4 +35,27 @@ it.each(["DEEPLOG_PROTECTION_RELEASED","DEEPLOG_PENDING_VERSION","DEEPLOG_STALE_
  await act(async()=>root.render(<table><tbody><EntrySaveFeedbackRow entryId={41} onRetry={()=>{}} onReview={()=>{}} onRefresh={()=>{}} onReconnect={()=>{}}/></tbody></table>));
  await act(async()=>publishSaveFeedback({entryId:41,phase:"conflict",code,message:"Internal synchronization warning"}));
  expect(host.textContent).toBe("");
+});
+
+it.each([
+ ["A 👩‍💻 ", "e\u0301", "Your change · 4 chars", "Saved entry · 1 char"],
+ ["", "locked", "Your change · 0 chars", "Saved entry"],
+ ["Shared prefix " + "x".repeat(100), "Shared prefix ", "Your change · 114 chars", "Saved entry · 14 chars"],
+])("compares complete decoded lengths on desktop and mobile (%s)", async (local, remote, mine, saved) => {
+ drafts.mockReturnValue({
+  drafts: new Map([[41, {status:"conflict",local:"local-wire",remote:"saved-wire"}]]),
+  decode: (value: string) => {
+   if (value === "local-wire") return local;
+   if (remote === "locked") throw Error("locked");
+   return remote;
+  },
+ });
+ try {
+  const entry = {id:41,description:"",start:"2026-01-01T12:00:00Z",stop:"2026-01-01T12:01:00Z",duration:60,
+   project_id:null,project_name:"",project_color:"",tags:[],tag_ids:[]};
+  await act(async()=>root.render(<table><tbody><EntrySaveFeedbackRow entry={entry} entryId={41} onRetry={vi.fn()} onReview={vi.fn()} onRefresh={vi.fn()} onReconnect={vi.fn()}/></tbody></table>));
+  for (const selector of [".description-cell p", ".conflict-entry p:first-child"]) {
+   expect(Array.from(host.querySelectorAll(selector), item => item.textContent)).toEqual([mine, saved]);
+  }
+ } finally { drafts.mockReset(); }
 });
