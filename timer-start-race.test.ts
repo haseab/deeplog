@@ -10,7 +10,7 @@ const table = readFileSync(new URL("./src/components/time-tracker-table.tsx", im
 const action = table.slice(table.indexOf("  const startNewTimeEntry ="), table.indexOf("  const handleCopyAndStartEntry ="));
 const compiled = ts.transpileModule(action, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 
-it("reads a queued timer's stop time and description when its POST can actually start", async () => {
+it.each(["toggl", "deeplog"])("reads queued desktop edits when the %s POST can start", async backend => {
   vi.useFakeTimers();
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
@@ -21,7 +21,8 @@ it("reads a queued timer's stop time and description when its POST can actually 
   const context = {
     protectEntryTransition: () => () => {},
     traceSaveStage: () => () => {},
-    browserTrackingBackend: () => "toggl",
+    browserTrackingBackend: () => backend,
+    isMobileTrackingLayout: () => false,
     CURRENT_TIMER_RESOURCE: -9000000000000000,
     React: { useCallback: (callback: unknown) => callback },
     console: { log: vi.fn(), error: vi.fn() },
@@ -72,10 +73,11 @@ it("reads a queued timer's stop time and description when its POST can actually 
 import { EntryMutations, CURRENT_TIMER_RESOURCE } from "./src/lib/entry-mutations";
 
 const toastSource = table.slice(table.indexOf("  const showUpdateToast ="), table.indexOf("  React.useEffect(() => entryMutations.prepareWith"));
-function mutationHarness() {
+function mutationHarness(mobile = true) {
   const actions: (() => void)[] = [];
   const context = {
     React: { useCallback: (fn: unknown) => fn, useRef: (current: unknown) => ({current}) },
+    isMobileTrackingLayout: () => mobile,
     timeEntriesRef: {current: [{id: 11, stop: null}]}, toastDuration: 4000, CURRENT_TIMER_RESOURCE,
     entryMutations: new EntryMutations(), setSearchNeedsRefresh: vi.fn(),
     protectRollback: (_ids: number[], undo: () => void) => undo,
@@ -94,7 +96,7 @@ function mutationHarness() {
   return {queue, actions};
 }
 
-it.each(["create","stop","time","time-alignment"])("dispatches %s immediately and serializes a single Undo behind the write", async kind => {
+it.each(["create","stop","time","time-alignment"])("dispatches mobile %s immediately and serializes a single Undo behind the write", async kind => {
   vi.useFakeTimers();
   try {
     const {queue, actions} = mutationHarness();
@@ -120,6 +122,30 @@ it("keeps manual entry creation behind the original Undo delay", async () => {
     const {queue} = mutationHarness();
     const save = vi.fn(async () => {});
     queue("Manual", 11, vi.fn(), save, undefined, "create", []);
+    await vi.advanceTimersByTimeAsync(3999);
+    expect(save).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(save).toHaveBeenCalledOnce();
+  } finally { vi.useRealTimers(); }
+});
+
+it.each(["create", "stop", "time", "time-alignment"])("delays desktop %s and allows cancellation without a write", async kind => {
+  vi.useFakeTimers();
+  try {
+    const {queue, actions} = mutationHarness(false);
+    const save = vi.fn(async () => {});
+    const reverse = vi.fn(async () => {});
+    const undo = vi.fn();
+    queue("Change", 11, undo, save, undefined, kind, [], reverse);
+    await vi.advanceTimersByTimeAsync(3999);
+    expect(save).not.toHaveBeenCalled();
+    actions[0]();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(undo).toHaveBeenCalledOnce();
+    expect(save).not.toHaveBeenCalled();
+    expect(reverse).not.toHaveBeenCalled();
+
+    queue("Change", 11, undo, save, undefined, kind, [], reverse);
     await vi.advanceTimersByTimeAsync(3999);
     expect(save).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);

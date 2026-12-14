@@ -4,6 +4,11 @@ import { trackerCacheScope, readTrackerCache, writeTrackerCache } from "@/lib/lo
 import { apiFetch } from "@/lib/api-fetch";
 import { isRunningTimeEntry } from "@/lib/time-entry-state";
 import type { TimeEntry, Project, Tag } from "@/types";
+const mobileQuery = "(max-width: 767px)";
+export function isMobileTrackingLayout() {
+  return typeof window !== "undefined" && window.matchMedia?.(mobileQuery)?.matches === true;
+}
+
 type Current = {
   id: number;
   description: string;
@@ -36,7 +41,7 @@ export function useMobileCurrentEntry(
     setRemoteGeneration(-1);
     remoteRevision.current = null;
     setUnavailable(false);
-    const media = window.matchMedia("(max-width: 767px)");
+    const media = window.matchMedia(mobileQuery);
     let disposed = false,
       inflight = false;
     let controller: AbortController | undefined;

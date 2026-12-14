@@ -23,7 +23,7 @@ import { isEncryptedDescription } from "@/lib/ai-summary";
 import { trackerCacheScope, readTrackerCache, writeTrackerCache } from "@/lib/local-tracker-cache";
 import { MobileEntryCard, type MobileEntryCardHandle } from "./mobile-entry-card";
 import { MobileTimeTracker } from "./mobile-time-tracker";
-import { useMobileCurrentEntry } from "@/hooks/use-mobile-current-entry";
+import { isMobileTrackingLayout, useMobileCurrentEntry } from "@/hooks/use-mobile-current-entry";
 import { deepLogFrontendHost } from "@/lib/frontend-runtime";
 import { openBbAnalytics } from "@/lib/bb-analytics";
 
@@ -3213,7 +3213,7 @@ export function TimeTrackerTable({
       reverse?: () => Promise<void>
     ) => {
       setSearchNeedsRefresh(true);
-      if (reverse) {
+      if (reverse && isMobileTrackingLayout()) {
         const resources = [...relatedEntryIds];
         if (!resources.includes(CURRENT_TIMER_RESOURCE) &&
             timeEntriesRef.current.some(row => row.id === entryId && !row.stop))
@@ -3245,7 +3245,8 @@ export function TimeTrackerTable({
       transaction.message = message;
       for (const id of relatedEntryIds) transaction.relatedEntryIds.add(id);
       if ([entryId,...relatedEntryIds].some(id=>timeEntriesRef.current.some(entry=>entry.id===id&&!entry.stop))) transaction.relatedEntryIds.add(CURRENT_TIMER_RESOURCE);
-      transaction.operations.set(operationKey, { apiCall, onCommit });
+      // Keep distinct desktop time edits separate while coalescing repeated edits.
+      transaction.operations.set(operationKey === "time" ? message : operationKey, { apiCall, onCommit });
       recordToastDiagnostic({ event: "mutation.queue", entryId, count: transaction.operations.size });
 
       // The optimistic row is intentionally ahead of Toggl until the quiet
@@ -5580,7 +5581,9 @@ export function TimeTrackerTable({
         setSelectedCell({ rowIndex: 0, cellIndex: isFullscreen ? 2 : 1 });
       }, 50);
 
-      // Manual entries retain the delayed transaction. Live timers start immediately.
+      // Capture the layout before queueing. Desktop edits made during Undo
+      // belong in the POST even if the viewport changes before dispatch.
+      const mobileStart = isRunning && isMobileTrackingLayout();
       const sessionToken = localStorage.getItem("toggl_session_token");
       let createdEntryId: number | null = null;
       let confirmedStart: TimeEntry | undefined;
@@ -5630,9 +5633,9 @@ export function TimeTrackerTable({
               },
               body: JSON.stringify({
                 description: finalDescription,
-                start: isRunning && browserTrackingBackend() === "deeplog" ? now : latestEntry.start,
+                start: mobileStart && browserTrackingBackend() === "deeplog" ? now : latestEntry.start,
                 ...(isRunning && browserTrackingBackend() === "deeplog" ? {_deeplog_action:"start"} : previousId !== undefined ? {previous_entry_id:previousId} : {}),
-                ...(!(isRunning && browserTrackingBackend() === "deeplog") && latestEntry.stop && { stop: latestEntry.stop }),
+                ...(!(mobileStart && browserTrackingBackend() === "deeplog") && latestEntry.stop && { stop: latestEntry.stop }),
                 ...projectSelection(latestEntry.project_name, projectsRef.current),
                 tag_ids: latestEntry.tags
                   .map((tagName) => {
