@@ -299,12 +299,13 @@ export async function status(ledger: Ledger) {
   const records = await ledger.list<Recording>("record-");
   const scans = await ledger.list<Scan>("scan-");
   return {
+    totalTranscripts: records.length,
     totalRecordings: records.length,
     counts: Object.fromEntries(["pending", "completed", "failed", "needs_review", "awaiting_transcript", "skipped"].map(state => [state, records.filter(record => record.status === state).length])),
     deliveredTasks: records.reduce((sum, record) => sum + record.tasks.filter(task => task.status === "delivered").length, 0),
     scans,
     issues: records.filter(record => record.status !== "completed" && record.status !== "skipped").map(record => ({
-      recordingId: record.id, status: record.status, lastEvent: record.events.at(-1),
+      transcriptId: record.id, recordingId: record.id, status: record.status, lastEvent: record.events.at(-1),
       tasks: record.tasks.filter(task => task.status !== "delivered" && task.status !== "superseded" && task.status !== "filtered"),
     })),
   };

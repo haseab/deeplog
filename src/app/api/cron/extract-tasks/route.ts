@@ -20,10 +20,10 @@ export async function GET(request: NextRequest) {
   try {
     const ledger = new Ledger(ledgerDirectory());
     // Atomic ledger records allow status reads while the worker owns the write lock.
-    const id = request.nextUrl.searchParams.get("recordingId");
+    const id = request.nextUrl.searchParams.get("transcriptId") ?? request.nextUrl.searchParams.get("recordingId");
     if (id) {
       const record = await ledger.record(id);
-      return record ? json(record) : json({ error: "Recording not found" }, 404);
+      return record ? json(record) : json({ error: "Transcript not found" }, 404);
     }
     return json({ ...(await status(ledger)), source: "archive", deliveryPaused: deliveryPaused(), archiveDiscovery: await archiveDiscoveryStatus(ledger), worker: await readWorkerState(ledger) });
   } catch (error) { return failure(error); }
@@ -70,16 +70,20 @@ export async function POST(request: NextRequest) {
         const result = await skipBacklog(ledger, body.skipRecordingIds, body.reason.trim());
         return json({ success: true, ...result, ...(await status(ledger)) });
       }
-      if (body.reprocessRecordingId !== undefined) {
-        if (typeof body.reprocessRecordingId !== "string" || !body.reprocessRecordingId) return json({ error: "reprocessRecordingId must be a recording ID" }, 400);
-        await reprocessRecording(ledger, body.reprocessRecordingId);
+      const reprocessId = body.reprocessTranscriptId !== undefined ? body.reprocessTranscriptId : body.reprocessRecordingId;
+      if (reprocessId !== undefined) {
+        if (typeof reprocessId !== "string" || !reprocessId.trim()) return json({ error: "Provide a transcript ID" }, 400);
+        await reprocessRecording(ledger, reprocessId);
         return json({ success: true, ...(await status(ledger)) });
       }
       if (body.resolveDelivery !== undefined) {
-        const input = body.resolveDelivery;
+        const delivery = body.resolveDelivery;
+        const input = delivery?.transcriptId !== undefined
+          ? { ...delivery, recordingId: delivery.transcriptId }
+          : delivery;
         if (!input || typeof input !== "object" || typeof input.recordingId !== "string" || typeof input.taskId !== "string" ||
           (input.todoistId !== undefined && (typeof input.todoistId !== "string" || !input.todoistId.trim())) ||
-          Boolean(input.todoistId) === (input.confirmNotCreated === true)) return json({ error: "Provide recordingId, taskId, and either todoistId or confirmNotCreated: true" }, 400);
+          Boolean(input.todoistId) === (input.confirmNotCreated === true)) return json({ error: "Provide transcriptId, taskId, and either todoistId or confirmNotCreated: true" }, 400);
         await resolveDelivery(ledger, input);
         return json({ success: true, ...(await status(ledger)) });
       }

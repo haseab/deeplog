@@ -1,5 +1,6 @@
 "use client";
 
+import { MobileDescriptionCounter } from "./mobile-description-counter";
 import * as React from "react";
 import { ChevronDown, Tags, X, Undo2, Redo2 } from "lucide-react";
 import { useTextHistory } from "@/hooks/use-text-history";
@@ -22,6 +23,7 @@ export function MobileEntryDescription({ inputRef, value, onClear, onValueChange
   const taps = React.useRef({ time: 0, x: 0, y: 0, count: 0, pending: 0 });
   const down = React.useRef<{ time: number; x: number; y: number } | null>(null);
   return <div className="relative w-full shrink-0" onKeyDownCapture={history.onKeyDown}>
+    <MobileDescriptionCounter inputRef={inputRef} value={value} />
     <textarea {...props} ref={inputRef} value={value} rows={1}
       name="description" aria-label="Activity description" aria-autocomplete="list"
       onChange={event => { history.change(event.currentTarget); onChange?.(event); }}

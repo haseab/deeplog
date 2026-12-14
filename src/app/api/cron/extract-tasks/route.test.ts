@@ -233,3 +233,19 @@ test('cron excludes configured project activity before analysis and delivery', (
   const version = record.versions.find((v: { hash: string }) => v.hash === record.currentVersion);
   assert.equal(version.analysisTranscript.contents.length, 0);
 }));
+
+test('transcript IDs and legacy aliases use the same existing ledger and reprocessing history', () => fixture(async directory => {
+  const ledger = new Ledger(directory);
+  await ledger.withLock(() => ingest(ledger, { id: 'source', startTime: '2026-11-01', contents: [{ type: 'blockquote', content: 'Send contract.' }] }));
+  for (const field of ['reprocessTranscriptId', 'reprocessRecordingId']) {
+    assert.equal((await POST(request({ [field]: 'source' }))).status, 200);
+    assert.equal((await POST(request({ [field]: null }))).status, 400);
+  }
+  const canonical = await (await GET(request(undefined, true, '?transcriptId=source'))).json();
+  const legacy = await (await GET(request(undefined, true, '?recordingId=source'))).json();
+  assert.deepEqual(canonical, legacy);
+  assert.equal(canonical.id, 'source'); assert.equal(canonical.versions.length, 3);
+  assert.equal(canonical.versions[0].transcript.contents[0].content, 'Send contract.');
+  const missing = await GET(request(undefined, true, '?transcriptId=missing'));
+  assert.equal(missing.status, 404); assert.equal((await missing.json()).error, 'Transcript not found');
+}));

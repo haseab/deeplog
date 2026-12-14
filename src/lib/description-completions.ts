@@ -12,7 +12,8 @@ export function searchDescriptionItems(query: string, limit = 20): RecentTimerEn
 
 export function searchDescriptionSections(completion: DescriptionCompletion, limit = 20): RecentTimerEntry[] {
   const candidates = new Map(readDescriptionItems(completion.section).map((item) => [item.description.toLocaleLowerCase(), item]));
-  for (const past of getRecentTimers()) {
+  const recentTimers = getRecentTimers();
+  for (const past of recentTimers) {
     const parts = descriptionSuggestions(past.description);
     const texts = completion.section === "activity" ? [parts.activity]
       : completion.section === "item" ? parts.items : [parts.context];
@@ -22,7 +23,7 @@ export function searchDescriptionSections(completion: DescriptionCompletion, lim
     }
   }
   const evidence = descriptionEvidence(completion);
-  const contextProjects = completion.section === "context" ? contextProjectSuggestions(completion) : new Map<string, number[]>();
+  const contextProjects = completion.section === "context" ? contextProjectSuggestions(completion, recentTimers) : new Map<string, number[]>();
   const removed = removedDescriptionItems(completion.section);
   const query = completion.query.trim().toLocaleLowerCase();
   return [...candidates.values()].map((item) => {

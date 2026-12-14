@@ -17,6 +17,7 @@ vi.mock("./src/contexts/encryption-context", () => ({
 vi.mock("./src/contexts/description-drafts-context", () => ({
   DescriptionDraftsProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
+import { DEEPLOG_SIGN_IN_REQUIRED_EVENT } from "./src/lib/tracking-backend";
 import Home from "./src/app/(timetracking)/page";
 import { configureDeepLogFrontend } from "./src/lib/frontend-runtime";
 import { browserTrackingBackend } from "./src/lib/tracking-backend";
@@ -107,4 +108,41 @@ it.each(["container", "window"] as const)("sizes the tracker to its %s viewport"
   expect(main.classList.contains("h-full")).toBe(viewport === "container");
   expect(main.classList.contains("h-dvh")).toBe(viewport === "window");
   expect(main.classList.contains("overflow-hidden")).toBe(viewport === "container");
+});
+
+it("ignores a stale private preference when a real Toggl credential is saved", async () => {
+  localStorage.setItem("toggl_session_token", "invented-public-session");
+  localStorage.setItem("deeplog.tracking-backend", "deeplog");
+  request.mockReturnValue(new Promise(() => {}));
+  await render();
+  expect(browserTrackingBackend()).toBe("toggl");
+  expect(host.querySelector('[data-testid="tracker"]')).not.toBeNull();
+});
+
+it("requires private sign-in on reload without restoring the saved Toggl account", async () => {
+  localStorage.setItem("toggl_session_token", "deeplog-storage");
+  localStorage.setItem("deeplog.saved-toggl-session", "invented-public-session");
+  request.mockResolvedValue(Response.json({ code: "DEEPLOG_SIGN_IN_REQUIRED" }, { status: 401 }));
+  await render();
+  expect(host.querySelector('a[href="/login"]')).not.toBeNull();
+  expect(host.querySelector('[data-testid="tracker"]')).toBeNull();
+  expect(browserTrackingBackend()).toBe("deeplog");
+  expect(localStorage.getItem("deeplog.saved-toggl-session")).toBe("invented-public-session");
+  expect(request).toHaveBeenCalledWith("/api/tracking/status", expect.objectContaining({
+    headers: { "x-deeplog-backend": "auto", "x-toggl-session-token": "deeplog-storage" },
+  }));
+});
+
+it("stops the tracker when a running private session expires, even during discovery", async () => {
+  localStorage.setItem("toggl_session_token", "deeplog-storage");
+  let resolve!: (response: Response) => void;
+  request.mockReturnValue(new Promise<Response>(done => { resolve = done; }));
+  await render();
+  expect(host.querySelector('[data-testid="tracker"]')).not.toBeNull();
+  await React.act(async () => window.dispatchEvent(new Event(DEEPLOG_SIGN_IN_REQUIRED_EVENT)));
+  expect(host.querySelector('[data-testid="tracker"]')).toBeNull();
+  expect(host.querySelector('a[href="/login"]')).not.toBeNull();
+  await React.act(async () => resolve(Response.json({ storage_enabled: false })));
+  expect(browserTrackingBackend()).toBe("deeplog");
+  expect(localStorage.getItem("toggl_session_token")).toBe("deeplog-storage");
 });

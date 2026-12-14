@@ -39,6 +39,7 @@ export default defineConfig({
       "mobile-tracking-ui.test.tsx",
       "mobile-entry-card.test.tsx",
       "tracking-home.test.tsx",
+      "src/lib/api-fetch-auth.test.ts",
       "mobile-current-entry.test.tsx",
       "entry-search-ui.test.ts",
       "bulk-transactions-ui.test.ts",

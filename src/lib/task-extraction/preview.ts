@@ -89,7 +89,7 @@ export async function previewBatch(input: { runId?: string; startDate?: string; 
         errors: [...version.chunks.flatMap(chunk => chunk.error ? [chunk.error] : []), ...(version.reviewError ? [version.reviewError] : [])],
         tasks: approvedTasks(version) };
     }).sort((a, b) => a.startTime.localeCompare(b.startTime));
-    return {
+    const report = {
       runId, dryRun: true as const, todoistEnabled: false as const,
       startDate: manifest.startDate, endDate: manifest.endDate,
       discoveryComplete: manifest.discoveryComplete, discoveryError,
@@ -100,6 +100,14 @@ export async function previewBatch(input: { runId?: string; startDate?: string; 
       unavailableRecordings: recordings.filter(record => record.state === "awaiting_transcript").length,
       taskCount: recordings.reduce((sum, record) => sum + record.tasks.length, 0),
       recordings,
+    };
+    return {
+      ...report,
+      transcripts: recordings,
+      totalTranscripts: report.totalRecordings,
+      extractedTranscripts: report.extractedRecordings,
+      failedTranscripts: report.failedRecordings,
+      unavailableTranscripts: report.unavailableRecordings,
     };
   });
 }
