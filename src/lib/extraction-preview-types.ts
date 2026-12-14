@@ -8,6 +8,11 @@ export type PreviewReport = {
   discoveryComplete: boolean;
   discoveryError?: string;
   complete: boolean;
+  totalTranscripts: number;
+  extractedTranscripts: number;
+  failedTranscripts: number;
+  unavailableTranscripts: number;
+  transcripts: PreviewReport["recordings"];
   totalRecordings: number;
   extractedRecordings: number;
   failedRecordings: number;

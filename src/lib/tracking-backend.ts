@@ -1,14 +1,18 @@
 export const TRACKING_BACKEND_HEADER = "x-deeplog-backend";
 export const NATIVE_TRACKING_TOKEN = "deeplog-storage";
 export const TRACKING_BACKEND_KEY = "deeplog.tracking-backend";
+export const DEEPLOG_SIGN_IN_REQUIRED_EVENT = "deeplog-sign-in-required";
 export type TrackingBackend = "toggl" | "deeplog";
 
 export function browserTrackingBackend(): TrackingBackend {
   try {
     if (typeof localStorage === "undefined" || typeof localStorage.getItem !== "function")
       return "toggl";
+    const token = localStorage.getItem("toggl_session_token");
+    // A real Toggl credential takes precedence over a stale private preference.
+    if (token && token !== NATIVE_TRACKING_TOKEN) return "toggl";
     return localStorage.getItem(TRACKING_BACKEND_KEY) === "deeplog" ||
-      localStorage.getItem("toggl_session_token") === NATIVE_TRACKING_TOKEN
+      token === NATIVE_TRACKING_TOKEN
       ? "deeplog"
       : "toggl";
   } catch {

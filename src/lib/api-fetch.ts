@@ -7,7 +7,7 @@ import { deviceAcknowledgements, observeDeviceAcknowledgements, publishDeviceAck
 import { acknowledgeDeletions,baseline } from "./device-sync/local";
 import { acknowledgeEntries, baselineReadVersion, observeEntries, observeCurrent, syncDevice, syncWriter } from "./device-sync/local";
 import { connectedWrite } from "./offline-writes";
-import { browserTrackingBackend, TRACKING_BACKEND_HEADER } from "./tracking-backend";
+import { browserTrackingBackend, DEEPLOG_SIGN_IN_REQUIRED_EVENT, TRACKING_BACKEND_HEADER } from "./tracking-backend";
 import { toast } from "./toast";
 import { TOGGL_RATE_LIMIT_CODE, TOGGL_QUOTA_LIMIT_CODE, TogglRateLimitError, retryAfterSeconds } from "./toggl-rate-limit";
 
@@ -89,7 +89,11 @@ async function performApiFetch(input: string | URL | Request, init?: RequestInit
   if (TRACKING_PUSH_ENABLED && isEntryWrite && response.ok && (backend === "deeplog" || response.headers.get("x-deeplog-storage") === "supabase") && typeof window !== "undefined" && browserTrackingBackend() === backend && localStorage.getItem("toggl_session_token") === queuedToken) window.dispatchEvent(new Event("deeplog-tracking-saved"));
   if(response.status===401){
     const data=await response.clone().json().catch(()=>null);
-    if(data?.code==="DEEPLOG_SIGN_IN_REQUIRED")toast.error("Sign in to DeepLog to access your saved history.",{id:"deeplog-sign-in"});
+    if (data?.code === "DEEPLOG_SIGN_IN_REQUIRED" && typeof window !== "undefined"
+      && backend === "deeplog" && browserTrackingBackend() === backend
+      && localStorage.getItem("toggl_session_token") === queuedToken) {
+      window.dispatchEvent(new Event(DEEPLOG_SIGN_IN_REQUIRED_EVENT));
+    }
   }
   if (response.ok && browserTrackingBackend() === backend && (typeof localStorage === "undefined" || localStorage.getItem("toggl_session_token") === queuedToken) && /\/api\/time-entries(?:[/?]|$)/.test(url)) {
     // A write from a different tab can finish during this read. Apply its

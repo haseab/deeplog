@@ -10,7 +10,8 @@ import {
 } from "@/lib/transcript-history";
 import * as chrono from "chrono-node";
 import { format } from "date-fns";
-import { Search } from "lucide-react";
+import { Search, Play, Pause, Loader2 } from "lucide-react";
+import { useTranscriptAudio } from "@/components/use-transcript-audio";
 import { usePathname, useRouter } from "next/navigation";
 import React from "react";
 
@@ -60,12 +61,14 @@ export function TranscriptHistory({
   initialFrom, initialTo,
 }: TranscriptHistoryProps) {
   const router = useRouter();
+  const { active: playingAudio, play: playAudio, stop: stopAudio, preload: preloadAudio, cancelPreload: cancelAudioPreload } = useTranscriptAudio();
   const listRequest = React.useRef<AbortController | null>(null);
   const [contentsLoading, setContentsLoading] = React.useState<Set<string>>(new Set());
   React.useEffect(() => () => listRequest.current?.abort(), []);
   const pathname = usePathname();
   const [nlpQuery, setNlpQuery] = React.useState<string>(initialQuery);
   const [activeQuery, setActiveQuery] = React.useState<string>(initialQuery);
+  React.useEffect(() => stopAudio(), [activeQuery, stopAudio]);
   const [transcriptions, setTranscriptions] = React.useState<Transcription[]>(
     []
   );
@@ -77,6 +80,48 @@ export function TranscriptHistory({
   const jumpInputRef = React.useRef<HTMLInputElement>(null);
   const transcriptContainerRef = React.useRef<HTMLDivElement>(null);
   const [jumpError, setJumpError] = React.useState<string | null>(null);
+  const [selectedLine, setSelectedLine] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    const rows = Array.from(transcriptContainerRef.current?.querySelectorAll<HTMLElement>("[data-transcript-line]") ?? []);
+    setSelectedLine(previous => rows.some(row => row.dataset.transcriptLine === previous)
+      ? previous : rows[0]?.dataset.transcriptLine ?? null);
+  }, [transcriptions]);
+
+  React.useEffect(() => {
+    const navigateLines = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || jumpDialogOpen || document.querySelector('[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]')) return;
+      const target = event.target instanceof HTMLElement ? event.target : null;
+      if (target?.closest('input, textarea, select, [contenteditable="true"], [role="textbox"], [role="combobox"], [role="menu"]')) return;
+      const rows = Array.from(transcriptContainerRef.current?.querySelectorAll<HTMLElement>("[data-transcript-line]") ?? []);
+      if (!rows.length) return;
+      const index = rows.findIndex(row => row.dataset.transcriptLine === selectedLine);
+      if (target?.closest("button, a") && !target.closest("[data-transcript-line]")) return;
+      if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey) {
+        if (index < 0) return;
+        if (event.repeat) { event.preventDefault(); return; }
+        event.preventDefault();
+        const playButton = rows[index].querySelector<HTMLButtonElement>("[data-play-transcript]");
+        if (playButton) playButton.click();
+        else toast.info("Saved audio is unavailable for this line.");
+        return;
+      }
+      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+      if (target?.closest("button, a") && !target.closest("[data-transcript-line]")) return;
+      let next: number;
+      if (event.key === "ArrowDown") next = index < 0 ? 0 : Math.min(rows.length - 1, index + 1);
+      else if (event.key === "ArrowUp") next = index < 0 ? rows.length - 1 : Math.max(0, index - 1);
+      else if (event.key === "Home") next = 0;
+      else if (event.key === "End") next = rows.length - 1;
+      else return;
+      event.preventDefault();
+      setSelectedLine(rows[next].dataset.transcriptLine!);
+      rows[next].focus({ preventScroll: true });
+      rows[next].scrollIntoView({ block: "nearest" });
+    };
+    document.addEventListener("keydown", navigateLines);
+    return () => document.removeEventListener("keydown", navigateLines);
+  }, [jumpDialogOpen, selectedLine]);
   // Store the original search time range for "load before" functionality
   // Use ref to avoid dependency issues in fetchTranscriptions
   const originalSearchRangeRef = React.useRef<{
@@ -523,6 +568,8 @@ export function TranscriptHistory({
     setJumpDialogOpen(false);
 
     requestAnimationFrame(() => {
+      setSelectedLine(closestTarget.element.dataset.transcriptLine ?? null);
+      closestTarget.element.focus({ preventScroll: true });
       scrollToAndHighlightTimestamp(closestTarget.element);
     });
 
@@ -655,11 +702,42 @@ export function TranscriptHistory({
 
               {/* Original transcript segment */}
               <div
-                className="flex items-start gap-2"
+                className={`group relative flex items-start gap-2 rounded-sm pr-9 outline-none ${selectedLine === transcription.id + ":" + (content.nodePath ?? content.ordinal ?? index) ? "ring-1 ring-foreground/60 bg-muted/30" : ""}`}
+                data-transcript-line={transcription.id + ":" + (content.nodePath ?? content.ordinal ?? index)}
+                tabIndex={selectedLine === transcription.id + ":" + (content.nodePath ?? content.ordinal ?? index) ? 0 : -1}
+                role="group"
+                aria-label="Transcript line"
+                aria-current={selectedLine === transcription.id + ":" + (content.nodePath ?? content.ordinal ?? index) ? "true" : undefined}
+                onFocus={() => {
+                  setSelectedLine(transcription.id + ":" + (content.nodePath ?? content.ordinal ?? index));
+                  if (/^(?:window:|preview:short-lines:)[a-f0-9]{64}$/.test(transcription.id) && content.startOffsetMs !== undefined) preloadAudio(transcription.id, content.startOffsetMs);
+                }}
+                onClick={event => {
+                  setSelectedLine(transcription.id + ":" + (content.nodePath ?? content.ordinal ?? index));
+                  if (!(event.target as HTMLElement).closest("button, a")) event.currentTarget.focus({ preventScroll: true });
+                }}
+                onMouseEnter={() => {
+                  if (/^(?:window:|preview:short-lines:)[a-f0-9]{64}$/.test(transcription.id) && content.startOffsetMs !== undefined) preloadAudio(transcription.id, content.startOffsetMs);
+                }}
+                onMouseLeave={cancelAudioPreload}
                 data-content-time={content.startOffsetMs !== undefined
                   ? new Date(new Date(transcription.startTime).getTime() + content.startOffsetMs).toISOString()
                   : undefined}
               >
+                {/^(?:window:|preview:short-lines:)[a-f0-9]{64}$/.test(transcription.id) && content.startOffsetMs !== undefined && (
+                  <button type="button" data-play-transcript
+                    aria-keyshortcuts="Meta+Enter Control+Enter"
+                    aria-label={playingAudio?.key === transcription.id + ":" + (content.ordinal ?? index) ? "Stop audio" : "Play audio for this line"}
+                    title={playingAudio?.key === transcription.id + ":" + (content.ordinal ?? index) ? "Stop audio" : "Play audio for this line"}
+                    onFocus={() => preloadAudio(transcription.id, content.startOffsetMs!)}
+                    onBlur={cancelAudioPreload}
+                    onClick={() => void playAudio(transcription.id, content.ordinal ?? index, content.startOffsetMs!, content.endOffsetMs)}
+                    className={`absolute right-0 top-0 flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring [@media(hover:none)]:opacity-100 ${playingAudio?.key === transcription.id + ":" + (content.ordinal ?? index) ? "opacity-100" : "opacity-0 group-hover:opacity-100"}`}>
+                    {playingAudio?.key === transcription.id + ":" + (content.ordinal ?? index)
+                      ? playingAudio.loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Pause className="h-4 w-4" />
+                      : <Play className="h-4 w-4" />}
+                  </button>
+                )}
                 {content.startOffsetMs !== undefined && (
                   <span className="text-xs text-muted-foreground font-mono min-w-[60px] mt-0.5"
                     title={content.timingPrecision === "window" ? "Recording window. Exact word times are unavailable." : undefined}>
@@ -749,7 +827,8 @@ export function TranscriptHistory({
         </DialogContent>
       </Dialog>
 
-      <div className="flex justify-end gap-2 mb-3">
+      <div className="flex flex-wrap items-center justify-end gap-2 mb-3">
+        <span className="mr-auto text-xs text-muted-foreground">↑↓ Select line · ⌘Enter / Ctrl+Enter Play or stop · Tab Page controls</span>
         <ExtractionPreviewDialog range={originalSearchRangeRef.current} />
         <Button variant="outline" size="sm" onClick={() => setJumpDialogOpen(true)}>
           Go to time

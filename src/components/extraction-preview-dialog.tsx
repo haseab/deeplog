@@ -47,7 +47,7 @@ export function ExtractionPreviewDialog({ range }: { range: { startTime: Date; e
         if (result.dryRun !== true || result.todoistEnabled !== false) throw new Error("Unexpected test response");
         setReport(result);
         runId = result.runId;
-        if (result.discoveryError || result.failedRecordings) { setError(result.discoveryError || "Some recordings failed extraction. Review the errors below, then resume to retry."); break; }
+        if (result.discoveryError || result.failedTranscripts) { setError(result.discoveryError || "Some transcripts failed extraction. Review the errors below, then resume to retry."); break; }
         if (result.complete) break;
       } while (!stop.current);
     } catch (error) { setError(error instanceof Error ? error.message : String(error)); }
@@ -70,7 +70,7 @@ export function ExtractionPreviewDialog({ range }: { range: { startTime: Date; e
     <DialogContent className="sm:max-w-3xl max-h-[90vh] overflow-y-auto">
       <DialogHeader>
         <DialogTitle>Test extraction over history</DialogTitle>
-        <DialogDescription>Read recordings and preview task candidates. No Todoist tasks are created, now or later. Uses OpenAI API credits.</DialogDescription>
+        <DialogDescription>Read transcripts and preview task candidates. No Todoist tasks are created, now or later. Uses OpenAI API credits.</DialogDescription>
       </DialogHeader>
       <form className="space-y-4" onSubmit={event => { event.preventDefault(); void run(); }}>
         <div className="grid gap-3 sm:grid-cols-2">
@@ -78,7 +78,7 @@ export function ExtractionPreviewDialog({ range }: { range: { startTime: Date; e
           <label className="text-sm space-y-1">End (local time)<Input aria-label="Test range end" type="datetime-local" value={end} disabled={running} onChange={event => { setEnd(event.target.value); setReport(null); }} required /></label>
         </div>
         <div className="flex gap-2">{[3, 7, 30].map(days => <Button key={days} type="button" size="sm" variant="outline" disabled={running} onClick={() => { const now = new Date(); dates(new Date(now.getTime() - days * 86400000), now); }}>Last {days} days</Button>)}</div>
-        <p className="text-xs text-muted-foreground">Tests all pages, not just the recordings loaded in the history view. Includes preceding-day recordings for boundary context. Results are temporary and expire after 24 hours or a server replacement.</p>
+        <p className="text-xs text-muted-foreground">Tests all pages, not just the transcripts loaded in the history view. Includes preceding-day transcripts for boundary context. Results are temporary and expire after 24 hours or a server replacement.</p>
         <div className="flex gap-2">
           <Button type="submit" disabled={running}>Run test</Button>
           {report && !report.complete && <Button type="button" variant="outline" disabled={running} onClick={() => void run(true)}>Resume test</Button>}
@@ -88,15 +88,15 @@ export function ExtractionPreviewDialog({ range }: { range: { startTime: Date; e
       <div role="status" aria-live="polite" className="text-sm">
         {running && <p>Testing in batches… Large ranges can take several minutes.</p>}
         {report && <div className="space-y-1 mt-2">
-          <p className="font-medium">{report.complete ? "Test complete" : "Partial results"}: {report.totalRecordings} recordings found · {report.extractedRecordings} extracted · {report.taskCount} task candidates</p>
-          <p>Discovery {report.discoveryComplete ? "complete" : "in progress"} · {report.failedRecordings} failed · {report.unavailableRecordings} awaiting transcript</p>
+          <p className="font-medium">{report.complete ? "Test complete" : "Partial results"}: {report.totalTranscripts} transcripts found · {report.extractedTranscripts} extracted · {report.taskCount} task candidates</p>
+          <p>Discovery {report.discoveryComplete ? "complete" : "in progress"} · {report.failedTranscripts} failed · {report.unavailableTranscripts} awaiting transcript</p>
         </div>}
       </div>
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-      {report?.complete && !report.totalRecordings && <p className="text-sm text-muted-foreground">No recordings were returned for this range.</p>}
-      {report?.recordings.map(record => <details key={record.id} className="border rounded-lg p-3 text-sm">
+      {report?.complete && !report.totalTranscripts && <p className="text-sm text-muted-foreground">No transcripts were returned for this range.</p>}
+      {report?.transcripts.map(record => <details key={record.id} className="border rounded-lg p-3 text-sm">
         <summary className="cursor-pointer">{format(new Date(record.startTime), "MMM d, yyyy h:mm a")} · {record.state.replaceAll("_", " ")} · {record.tasks.length} candidates · {record.chunksDone}/{record.chunks} chunks</summary>
-        <p className="text-xs text-muted-foreground mt-2 break-all">Recording {record.id}</p>
+        <p className="text-xs text-muted-foreground mt-2 break-all">Transcript {record.id}</p>
         {record.errors.map((message, i) => <p key={i} className="text-destructive mt-2">{message}</p>)}
         {record.tasks.length ? <ul className="list-disc pl-5 mt-2 space-y-1">{record.tasks.map((task, index) => <li key={index}>{task}</li>)}</ul> : <p className="mt-2 text-muted-foreground">{record.state === "extracted" ? "No actionable tasks found." : "No candidates extracted yet."}</p>}
       </details>)}

@@ -376,3 +376,12 @@ node tests/extraction-preview.mjs # local server at localhost:3020; mocked APIs
 npm run db:limitless:check -- --benchmark-rows=10000
 npx tsc --noEmit --incremental false
 ```
+
+## Transcript identifiers
+
+Use `?transcriptId=...` to inspect a transcript, `reprocessTranscriptId` to
+request another pass, and `resolveDelivery.transcriptId` to resolve an uncertain
+delivery. Existing recording IDs and field names continue to work against the
+same ledger. Status includes `totalTranscripts` and `issues[].transcriptId`.
+Preview responses expose the same results under `transcripts` and `recordings`
+with matching totals. Preview requests never deliver tasks.

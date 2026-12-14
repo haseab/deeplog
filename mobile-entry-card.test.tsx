@@ -802,3 +802,33 @@ it("keeps locked mobile entries closed when activated by the keyboard", async ()
   await React.act(async () => host.querySelector('[data-testid="mobile-entry-card"]')!.dispatchEvent(new CustomEvent("deeplog-mobile-edit", { detail: "entry" })));
   expect(document.querySelector('[role="dialog"]')).toBeNull();
 });
+
+it("shows used and remaining characters below the first visual line and hides them when the caret returns", async () => {
+  const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    // Model a narrow textarea: the mirror marker wraps after twelve characters.
+    const top = this.tagName === "SPAN" && this.textContent === "\u200b"
+      && (this.parentElement?.textContent?.length ?? 0) > 13 ? 40 : 0;
+    return { top, left: 0, right: 160, bottom: top + 20, width: 160, height: 20, x: 0, y: top, toJSON() {} };
+  });
+  try {
+    await React.act(async () => root.render(<MobileEntryCard {...props()} />));
+    await click("Edit entry");
+    await change("Activity description", "Short");
+    const input = document.querySelector<HTMLTextAreaElement>('[aria-label="Activity description"]')!;
+    const select = async (position: number) => React.act(async () => {
+      input.setSelectionRange(position, position);
+      input.dispatchEvent(new Event("select", { bubbles: true }));
+    });
+    await select(5);
+    expect(document.querySelector('[data-testid="description-character-counter"]')).toBeNull();
+    await change("Activity description", "A longer wrapped description");
+    await select(input.value.length);
+    expect(document.querySelector('[data-testid="description-character-counter"]')?.textContent).toBe("28 used · 2972 left");
+    await select(2);
+    expect(document.querySelector('[data-testid="description-character-counter"]')).toBeNull();
+    await change("Activity description", "a".repeat(3001));
+    await select(3001);
+    expect(document.querySelector('[data-testid="description-character-counter"]')?.textContent).toContain("1 over limit");
+    expect(input.value).toHaveLength(3001);
+  } finally { rect.mockRestore(); }
+});

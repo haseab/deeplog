@@ -275,3 +275,41 @@ it("keeps the project for newly remembered timers and full descriptions with lon
   const text = "Writing - Task - al";
   expect(searchDescriptionSections(descriptionCompletion(text, text.length)!)[0].projectId).toBe(7);
 });
+
+it("recovers legacy context projects by source ID even when recent descriptions were shortened", async () => {
+  const { descriptionCompletion } = await import("./description-sections");
+  const { searchDescriptionSections } = await import("./description-completions");
+  const { rememberDescriptionHistory } = await import("./description-history");
+  localStorage.setItem("deeplog_description_history_v1", JSON.stringify([
+    { id: 71, activity: "Building", items: ["Review layout"], context: "sample-context" },
+  ]));
+  localStorage.setItem("deeplog_recent_timers", JSON.stringify([
+    { id: 71, description: "Building", projectId: 7, tagIds: [], usageCount: 1 },
+  ]));
+  rememberDescriptionItems(["Building - Review layout - sample-context"]);
+  const text = "Building - Review layout - sample";
+  const search = () => searchDescriptionSections(descriptionCompletion(text, text.length)!);
+  expect(search().map(item => item.projectId)).toEqual([7]);
+  // Newer source data wins over the older recent-timer snapshot.
+  rememberDescriptionHistory([{ id: 71, description: "Building - Review layout - sample-context", project_id: 9 }]);
+  expect(search().map(item => item.projectId)).toEqual([9]);
+  rememberDescriptionHistory([{ id: 71, description: "Building - Review layout - sample-context", project_id: null }]);
+  expect(search().map(item => item.projectId)).toEqual([null]);
+});
+
+
+it("associates every cached third-section context with its project before history is populated", async () => {
+  const { descriptionCompletion } = await import("./description-sections");
+  const { searchDescriptionSections } = await import("./description-completions");
+  localStorage.setItem("deeplog_recent_timers", JSON.stringify([
+    { id: 81, description: "Building - Review layout - alpha", projectId: 7, tagIds: [], usageCount: 1 },
+    { id: 82, description: "Planning - Review roadmap - beta", projectId: 7, tagIds: [], usageCount: 1 },
+    { id: 83, description: "Writing - Draft report - gamma", projectId: 9, tagIds: [], usageCount: 1 },
+    { id: 84, description: "Reviewing - Read report - alpha", projectId: 9, tagIds: [], usageCount: 1 },
+  ]));
+  const text = "Building - New task - ";
+  const suggestions = searchDescriptionSections(descriptionCompletion(text, text.length)!);
+  expect(suggestions.filter(item => item.description === "alpha").map(item => item.projectId)).toEqual([7, 9]);
+  expect(suggestions.find(item => item.description === "beta")?.projectId).toBe(7);
+  expect(suggestions.find(item => item.description === "gamma")?.projectId).toBe(9);
+});

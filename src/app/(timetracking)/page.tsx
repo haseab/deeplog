@@ -1,6 +1,6 @@
 "use client";
 
-import { activateNativeTracking, activateTogglTracking, browserTrackingBackend, resetTrackingConnection, selectBrowserTrackingBackend } from "@/lib/tracking-backend";
+import { NATIVE_TRACKING_TOKEN, DEEPLOG_SIGN_IN_REQUIRED_EVENT, activateNativeTracking, activateTogglTracking, browserTrackingBackend, resetTrackingConnection, selectBrowserTrackingBackend } from "@/lib/tracking-backend";
 import { deepLogFrontendHost } from "@/lib/frontend-runtime";
 import { TimeTrackerTable } from "@/components/time-tracker-table";
 import { apiFetch } from "@/lib/api-fetch";
@@ -14,6 +14,7 @@ import { useSearchParams } from "next/navigation";
 
 function HomeContent() {
   const searchParams = useSearchParams();
+  const [signInRequired, setSignInRequired] = React.useState(false);
   const [connectionError, setConnectionError] = React.useState("");
   const [mounted, setMounted] = React.useState(false);
   const [hasCredentials, setHasCredentials] = React.useState<boolean>(false);
@@ -33,30 +34,49 @@ function HomeContent() {
   React.useEffect(() => {
     let disposed = false;
     const controller = new AbortController();
-    const savedSession = !!localStorage.getItem("toggl_session_token");
+    const initialToken = localStorage.getItem("toggl_session_token");
+    const savedSession = !!initialToken;
+    const requireSignIn = () => {
+      if (browserTrackingBackend() !== "deeplog") return;
+      setSignInRequired(true);
+      controller.abort();
+    };
+    window.addEventListener(DEEPLOG_SIGN_IN_REQUIRED_EVENT, requireSignIn);
+    const stale = () => disposed || controller.signal.aborted || initialToken !== localStorage.getItem("toggl_session_token");
     setHasCredentials(savedSession);
     setMounted(true);
     void (async () => {
       try {
         const response = await apiFetch("/api/tracking/status", {
-          headers: { "x-deeplog-backend": "auto" },
+          headers: {
+            "x-deeplog-backend": "auto",
+            ...(initialToken === NATIVE_TRACKING_TOKEN ? { "x-toggl-session-token": initialToken } : {}),
+          },
           signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
         });
-        if (disposed) return;
+        if (stale()) return;
+        if (response.status === 401 && (await response.clone().json().catch(() => null))?.code === "DEEPLOG_SIGN_IN_REQUIRED" && !stale()) {
+          requireSignIn();
+          return;
+        }
         if (!response.ok) throw Error("Could not check the tracking connection.");
         const status = await response.json();
-        if (disposed) return;
+        if (stale()) return;
         if (status.storage_enabled) {
           activateNativeTracking();
           setHasCredentials(true);
         } else setHasCredentials(!!activateTogglTracking());
       } catch {
-        if (disposed) return;
+        if (stale()) return;
         if (browserTrackingBackend() === "deeplog" && !savedSession) setConnectionError("Your DeepLog connection is temporarily unavailable. Try again.");
         else if (!savedSession) setHasCredentials(!!activateTogglTracking());
       } finally { if (!disposed) setMounted(true); }
     })();
-    return () => { disposed = true; controller.abort(); };
+    return () => {
+      disposed = true;
+      window.removeEventListener(DEEPLOG_SIGN_IN_REQUIRED_EVENT, requireSignIn);
+      controller.abort();
+    };
   }, []);
 
   const handleFullscreenChange = React.useCallback((fullscreen: boolean) => {
@@ -93,6 +113,15 @@ function HomeContent() {
   if (!mounted) {
     return null;
   }
+
+  if (signInRequired) return (
+    <main className="min-h-dvh grid place-items-center p-8">
+      <div className="space-y-4 text-center">
+        <p role="alert">Your DeepLog session has ended. Sign in to access your saved history.</p>
+        <a className="inline-block rounded-xl border px-5 py-3" href="/login">Sign in to DeepLog</a>
+      </div>
+    </main>
+  );
 
   if (connectionError) return <main className="min-h-screen grid place-items-center p-8"><div className="space-y-4 text-center"><p role="alert">{connectionError}</p><button className="rounded-xl border px-5 py-3" onClick={() => window.location.reload()}>Try again</button></div></main>;
 

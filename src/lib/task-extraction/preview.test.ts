@@ -29,7 +29,12 @@ test('arbitrary three-day preview follows every page and resumes without Todoist
   assert.equal(report.complete, false);
   for (let batch = 0; !report.complete && batch < 20; batch++) report = await previewBatch({ runId: report.runId }, 'source-key', reader, options);
   assert.equal(report.complete, true); assert.equal(report.totalRecordings, 6);
-  assert.equal(report.extractedRecordings, 6); assert.equal(report.taskCount, 6);
+  assert.equal(report.extractedRecordings, 6);
+  assert.deepEqual(report.transcripts, report.recordings);
+  assert.equal(report.totalTranscripts, report.totalRecordings);
+  assert.equal(report.extractedTranscripts, 6);
+  assert.equal(report.failedTranscripts, report.failedRecordings);
+  assert.equal(report.unavailableTranscripts, report.unavailableRecordings); assert.equal(report.taskCount, 6);
   assert.equal(fetches, 6); assert.equal(extracts, 6); assert.equal(creates, 0);
   await previewBatch({ runId: report.runId }, 'source-key', reader, options);
   assert.equal(fetches, 6); assert.equal(extracts, 6);
