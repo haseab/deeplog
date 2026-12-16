@@ -394,3 +394,30 @@ it("retains the unsaved entry when discard fails",async()=>{
  expect(localProtections(namespace).find(copy=>copy.id===row.id)?.state).toBe("active");
  expect(writes()).toHaveLength(0);
 });
+
+it("shows a pending stop and subsequent start without competing against their unchanged predecessor",async()=>{
+ const stop=draft({...saved,id:current.id,description:current.description},current);
+ const start={...draft({...current,id:-12,start:"2026-01-01T11:02:00Z"},null),runningBase:current};
+ api.mockImplementation(async url=>Response.json(url.endsWith("/current")?{entry:current}:current));
+ await mount([stop,start]);
+ expect(desktop()).toHaveLength(2);
+ expect(node.querySelector("[data-conflict-group-heading]")).toBeNull();
+ expect(writes()).toHaveLength(0);
+});
+it("still compares a new start with an independently changed predecessor",async()=>{
+ const start={...draft({...current,id:-12,start:"2026-01-01T11:02:00Z"},null),runningBase:{...current,description:"Earlier"}};
+ await mount([start]);
+ expect(desktop()).toHaveLength(2);
+ expect(node.querySelector("[data-conflict-group-heading]")).toBeTruthy();
+});
+it("recovers a single unsent switch at its original boundary",async()=>{
+ const local={...current,id:-12,start:"2026-01-01T11:02:00Z"};
+ const start={...draft(local,null),runningBase:current};
+ putProtection(namespace,start);
+ api.mockImplementation(async(_url,init)=>Response.json(init?.method
+   ?{createdEntry:{...local,id:91},stoppedEntry:{...current,stop:local.start,duration:3720}}
+   :{entry:current}));
+ await mount([start]);
+ await choose();
+ expect(JSON.parse(writes()[0][1].body).stopped_at).toBe(local.start);
+});

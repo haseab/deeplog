@@ -184,13 +184,19 @@ export async function acknowledgeLedger() {
   observeCurrent(running, readVersion);observeEntries(entries, readVersion);
   window.dispatchEvent(new Event("deeplog-timers-reconciled"));
 }
-async function pendingExchange(operation:"list"|"claim"|"discard",choice:Record<string,unknown>={}) {
+async function pendingExchange(operation:"list"|"claim"|"discard",choice:Record<string,unknown>={}):Promise<{account:string;versions:ProtectedVersion[];claimed:ProtectedVersion|null;error?:string}> {
  const selected=context;if(!selected)throw new Error("Connect your timer account first.");
  const headers=new Headers({"x-toggl-session-token":selected.token??"",[TRACKING_BACKEND_HEADER]:selected.backend,"x-deeplog-device-id":syncDevice()});
  if(operation!=="list")headers.set("Content-Type","application/json");
  const response=await fetch("/api/tracking/pending-versions",{method:operation==="list"?"GET":"POST",headers,cache:"no-store",signal:AbortSignal.timeout(20000),...(operation!=="list"?{body:JSON.stringify({operation,...choice})}:{})});
  if(context!==selected||selected.token!==localStorage.getItem("toggl_session_token")||selected.backend!==browserTrackingBackend())throw new Error("The timer account changed.");
  const data=await readTimerResponse(response,"Shared timer versions") as {account:string;versions:ProtectedVersion[];claimed:ProtectedVersion|null;error?:string};
+ // Server cleanup or the originating tab can settle a matching save
+ // during inspection. Refresh once, never discard a replacement version.
+ if(response.status===409 && operation==="discard" && typeof choice.id==="string"){
+   const latest=await pendingExchange("list");
+   if(!latest.versions.some(row=>row.id===choice.id))return latest;
+ }
  if(!response.ok)throw new Error(data.error??"Could not sync pending timer copies. Your local copies are retained.");
  if(data.account!==selected.account||!Array.isArray(data.versions)||!data.versions.every(validSnapshot)||(data.claimed!==null&&!validSnapshot(data.claimed)))throw new Error("Invalid shared timer copies.");
  copies=data.versions;window.dispatchEvent(new Event(PROTECTIONS_CHANGED));return data;

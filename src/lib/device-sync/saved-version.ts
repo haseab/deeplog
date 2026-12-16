@@ -1,4 +1,4 @@
-import { validVersion, type EntryVersion } from "./model";
+import { validVersion, type EntryVersion, type ProtectedVersion } from "./model";
 
 /** Compare saved content, allowing equivalent timestamp and running-clock encodings. */
 export function matchesSavedVersion(local: EntryVersion | null, saved: EntryVersion) {
@@ -58,4 +58,12 @@ export function matchesCreationReceipt(desired:EntryVersion, receipt:EntryVersio
     expected.duration=receipt.duration;
   }
   return matchesSavedVersion(expected,receipt);
+}
+
+/** A single unsent start following the exact running entry seen by its author. */
+export function followsRunningTimer(row: ProtectedVersion, current?: EntryVersion | null) {
+  return !!current && current.stop === null && row.entryId < 0 && !row.base &&
+    !row.dispatched && !row.creationUncertain && row.value?.stop === null &&
+    Date.parse(row.value.start) >= Date.parse(current.start) &&
+    matchesSavedVersion(row.runningBase ?? null, current);
 }
