@@ -263,3 +263,26 @@ it("refreshes the device watermark once without invalidating a healthy draft",as
  expect(requests).toEqual([1,41]);
  expect(localProtections(namespace)[0].protectionInvalid).toBeFalsy();
 });
+
+it("accepts a stale discard only after confirming the draft is gone",async()=>{
+  const {discardPendingVersion}=await import("./transport");
+  const row=captureProtection(namespace,41,value,value);
+  const fetch=vi.fn().mockResolvedValueOnce(Response.json({error:"Changed"},{status:409}))
+    .mockResolvedValueOnce(Response.json({account,versions:[],claimed:null}))
+    .mockResolvedValueOnce(Response.json({account,ledger:crypto.randomUUID(),sequence:0,devices:[],versions:[]}));
+  vi.stubGlobal("fetch",fetch);
+  await discardPendingVersion(row);
+  expect(fetch.mock.calls.map(([,init])=>init.method)).toEqual(["POST","GET","GET"]);
+});
+
+it("does not discard a newer pending version after refresh",async()=>{
+  const {discardPendingVersion}=await import("./transport");
+  const {pendingSnapshot}=await import("./snapshot");
+  const row=captureProtection(namespace,41,value,value);
+  const newer=pendingSnapshot({...row,version:row.version+1});
+  const fetch=vi.fn().mockResolvedValueOnce(Response.json({error:"Changed"},{status:409}))
+    .mockResolvedValueOnce(Response.json({account,versions:[newer],claimed:null}));
+  vi.stubGlobal("fetch",fetch);
+  await expect(discardPendingVersion(row)).rejects.toThrow("Changed");
+  expect(fetch.mock.calls.map(([,init])=>init.method)).toEqual(["POST","GET"]);
+});

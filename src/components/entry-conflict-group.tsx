@@ -1,6 +1,6 @@
 "use client";
 import * as React from "react";
-import { mergeEntryIntent } from "@/lib/device-sync/saved-version";
+import { followsRunningTimer, matchesSavedVersion, mergeEntryIntent } from "@/lib/device-sync/saved-version";
 import { auditTimer } from "@/lib/timer-audit";
 import type { EntryVersion, ProtectedVersion } from "@/lib/device-sync/model";
 import type { Project, Tag } from "@/types";
@@ -12,13 +12,13 @@ import { TableRow, TableCell } from "./ui/table";
 export type ConflictSnapshot = { saved: EntryVersion[]; current: EntryVersion | null };
 type Props = {
   rows: ProtectedVersion[]; projects: Project[]; tags: Tag[]; timeZone: string;
-  initialSnapshot?:ConflictSnapshot|null; fullscreen?: boolean; table?: boolean; busy: boolean; error?: string;
+  competingStarts:boolean; comparisonKey:string; initialSnapshot?:ConflictSnapshot|null; fullscreen?: boolean; table?: boolean; busy: boolean; error?: string;
   inspect: () => Promise<ConflictSnapshot>;
   discard: (rows: ProtectedVersion[]) => Promise<boolean>;
   choose: (row: ProtectedVersion | null, snapshot: ConflictSnapshot) => Promise<boolean>;
 };
 /** Show competing choices together; standalone drafts can also be discarded. */
-export function EntryConflictGroup({rows,projects,tags,timeZone,fullscreen=false,table,busy,error,inspect,choose,discard,initialSnapshot}:Props) {
+export function EntryConflictGroup({rows,competingStarts,comparisonKey,projects,tags,timeZone,fullscreen=false,table,busy,error,inspect,choose,discard,initialSnapshot}:Props) {
   const [snapshot,setSnapshot]=React.useState<ConflictSnapshot|null>(initialSnapshot??null);
   const [loadError,setLoadError]=React.useState("");
   const [revision,reload]=React.useReducer(n=>n+1,0);
@@ -30,9 +30,22 @@ export function EntryConflictGroup({rows,projects,tags,timeZone,fullscreen=false
     let active=true;setLoadError("");
     void inspectRef.current().then(value=>{if(active)setSnapshot(value);},failure=>{if(active)setLoadError(failure instanceof Error?failure.message:"Could not load entries.");});
     return()=>{active=false;};
-  },[signature,revision]);
+  },[signature,revision,comparisonKey]);
   const running=rows.some(row=>row.value?.stop===null);
-  const saved=React.useMemo(()=>running&&snapshot?.current?[snapshot.current]:snapshot?.saved??[],[running,snapshot]);
+  const saved=React.useMemo(()=>{
+    const alternatives=running&&snapshot?.current?[snapshot.current]:snapshot?.saved??[];
+    const [row]=rows;
+    const [previous]=alternatives;
+    // A queued timer switch can arrive as separate stop and start drafts.
+    // Keep the full snapshot for the pre-write check even when the unchanged
+    // predecessor is not a competing choice.
+    if(!competingStarts && rows.length===1 && alternatives.length===1 && previous.stop===null && row.value){
+      const stop=row.entryId===previous.id && row.value.stop &&
+        Date.parse(row.value.stop)>=Date.parse(previous.start) && matchesSavedVersion(row.base,previous);
+      if(stop || followsRunningTimer(row,previous))return [];
+    }
+    return alternatives;
+  },[rows,running,snapshot,competingStarts]);
   const allCandidates=React.useMemo(()=>{
   const alternatives=[...rows.map(row=>({key:row.id,row,value:row.value?mergeEntryIntent(row.base,row.value,snapshot?.saved.find(entry=>entry.id===row.entryId)):row.base,label:row.value?"":"Pending deletion"})),
     ...saved.map(value=>({key:`saved:${value.id}`,row:null,value,label:value.stop?"Saved entry":"Running now"}))];

@@ -7,7 +7,7 @@ import { Dialog,DialogContent,DialogHeader,DialogTitle,DialogDescription } from 
 import { Button } from "./ui/button";
 import { EntryConflictGroup,type ConflictSnapshot } from "./entry-conflict-group";
 import { conflictGroups } from "@/lib/device-sync/conflict-groups";
-import { changedFields,mergeEntryIntent,matchesSavedVersion,savedIntent } from "@/lib/device-sync/saved-version";
+import { followsRunningTimer,changedFields,mergeEntryIntent,matchesSavedVersion,savedIntent } from "@/lib/device-sync/saved-version";
 import { apiFetch } from "@/lib/api-fetch";
 import { clearSaveFeedback, responseFailure } from "@/lib/save-feedback";
 import { entryVersion,validVersion,type EntryVersion,type ProtectedVersion } from "@/lib/device-sync/model";
@@ -62,6 +62,8 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
   const hiddenEntries=new Set([...resolvingGroups.values()].flatMap(group=>[...group.ids].filter(id=>id<0&&id!==group.keepId)));
   const historyVersions=visibleVersions.filter(peer=>!resolvingIds.has(peer.entryId)&&!(hiddenRows.has(peer.id)&&hiddenSnapshots.current.get(peer.id)===signature(peer)));
   const groups=conflictGroups(historyVersions);
+  const competingStarts=groups.filter(group=>group.some(row=>row.value?.stop===null)).length>1;
+  const currentEntry=loadedEntries.find(entry=>entry.id>0 && !entry.stop);
   const groupFor=(row:ProtectedVersion)=>groups.find(group=>group.some(copy=>copy.id===row.id))??[row];
   const settle=async(rows:ProtectedVersion[])=>{
     const remote=rows.filter(isRemote);
@@ -117,7 +119,9 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
     if(!row.value||working.current.has(row.id))return false;
     working.current.add(row.id);setSelected(row);updateRow(row.id,{busy:true,phase:"queued",reviewing:false,error:""});
     const reviewed=mergeEntryIntent(row.base,row.value,snapshot?.saved.find(entry=>entry.id===row.entryId));
-    const actionTime=new Date().toISOString();
+    // Recover an interrupted switch at its recorded boundary, not at review time.
+    const actionTime=!competingStarts && peers.length===1 && followsRunningTimer(row,snapshot?.current)
+      ? reviewed.start : new Date().toISOString();
     const token=localStorage.getItem("toggl_session_token"),backend=browserTrackingBackend();
     let attempted=row,sourceId=row.id,sent=false,committed=false;
     const claimedPeers:ProtectedVersion[]=[];
@@ -256,6 +260,9 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
     const cached=peers.map(peer=>comparisonCache.current.get(`${namespace}:${peer.entryId}`));
     const initialSnapshot=cached.every(value=>value!==undefined)?{saved:[...new Map(cached.flatMap(value=>value?.saved?[[value.saved.id,value.saved] as const]:[])).values()],current:cached.find(value=>value?.current)?.current??null}:null;
     return <EntryConflictGroup key={peers.map(peer=>peer.id).join(":")} rows={peers} projects={projects} tags={tags} timeZone={timeZone} table={!!layout} fullscreen={layout?.fullscreen}
+      competingStarts={competingStarts}
+      comparisonKey={peers.some(peer=>peer.value?.stop===null || peer.base?.stop===null)
+        ? JSON.stringify([currentEntry?.id,currentEntry?.start]) : ""}
       initialSnapshot={initialSnapshot} busy={states.some(state=>state?.busy)} error={states.find(state=>state?.error)?.error}
       inspect={async()=>{
         const saved=new Map<number,EntryVersion>();let current:EntryVersion|null=null;const reads=new Map<string,Promise<Response>>();

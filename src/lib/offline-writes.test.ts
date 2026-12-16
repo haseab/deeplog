@@ -92,3 +92,17 @@ it("recovers a confirmed start by receipt without dispatching a duplicate after 
   expect(await (await result).json()).toEqual({createdEntry:entry});
   expect(network).toHaveBeenCalledTimes(2);
 });
+
+it.each(["TimeoutError","AbortError"])("keeps dependent native starts ordered after an internal %s",async name=>{
+  vi.useFakeTimers();
+  const events:string[]=[];
+  const send=vi.fn(async()=>{
+    events.push("first");
+    if(events.length===1)throw new DOMException("Interrupted",name);
+    return new Response("{}");
+  });
+  const result=connectedWrite(send,{native:true,validate:()=>{}}).then(()=>events.push("next"));
+  await vi.advanceTimersByTimeAsync(5000);
+  await result;
+  expect(events).toEqual(["first","first","next"]);
+});
