@@ -353,7 +353,7 @@ export function ExpandableDescription({
         }
 
         // Handle arrow keys when recent timers popover is open
-        if (showRecentTimers) {
+        if (showRecentTimers && completionContext) {
           // Handle Cmd/Ctrl + Enter to save and exit even when popover is open
           if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
             event.preventDefault();
@@ -384,9 +384,8 @@ export function ExpandableDescription({
             }
             return true;
           } else if (event.key === "Enter" && !event.metaKey && !event.ctrlKey && !event.shiftKey) {
-            // An edit can request suggestions even when long prose hides the popover.
             const selectedTimer = recentTimersRef.current[highlightedIndex];
-            if (!completionContext || !selectedTimer) return false;
+            if (!selectedTimer || !documentDescriptionCompletion(view.state.doc, view.state.selection.from)) return false;
             event.preventDefault();
             selectSuggestion(selectedTimer);
             return true;

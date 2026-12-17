@@ -72,7 +72,11 @@ export function documentDescriptionCompletion(doc: ProseMirrorNode, caret: numbe
     }
   });
   const offset = positions.findIndex((position) => position >= caret);
-  const completion = descriptionCompletion(text, offset < 0 ? text.length : offset);
+  const cursor = offset < 0 ? text.length : offset;
+  // A paragraph split leaves the caret before the untouched suffix. An empty
+  // query here would offer the whole history and replace that suffix on Enter.
+  if (text[cursor - 1] === "\n") return null;
+  const completion = descriptionCompletion(text, cursor);
   if (!completion) return null;
   return { ...completion, from: positions[completion.from] ?? doc.content.size - 1,
     to: positions[completion.to] ?? doc.content.size - 1 };
