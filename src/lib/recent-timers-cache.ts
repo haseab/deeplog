@@ -67,7 +67,7 @@ export function getRecentTimerDescription(description: string): string | null {
   return eligibleSegments.length > 0 ? eligibleSegments.join(" - ") : null;
 }
 
-function getTimerSignature(
+export function getTimerSignature(
   description: string,
   projectId: number | null,
   tagIds: number[]

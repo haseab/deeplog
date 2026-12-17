@@ -2,6 +2,7 @@
 import * as React from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { SyncQueueManager } from "./src/lib/sync-queue";
 import { MobileEntryCard } from "./src/components/mobile-entry-card";
 import * as suggestionsModule from "./src/lib/mobile-timer-suggestions";
 import { parseHumanDuration } from "./src/lib/human-duration";
@@ -290,7 +291,7 @@ it("cancels autocomplete and project/tag draft changes together",async()=>{
 
 
 it("uses the project color in the picker and suggestions and keeps actions out of the header", async () => {
-  const p = props(); p.actions = <button aria-label="Extra entry actions">More</button> as any;
+  const p = { ...props(), actions: <button aria-label="Extra entry actions">More</button> };
   await React.act(async () => root.render(<MobileEntryCard {...p}/>));
   await click("Edit entry");
   const drawer = document.querySelector<HTMLElement>("[data-mobile-entry-drawer]")!;
@@ -532,7 +533,7 @@ it("ticks the running editor with green digit animation without saving", async (
  const end=document.querySelector<HTMLInputElement>('[aria-label="End seconds"]')!;
  const duration=document.querySelector<HTMLInputElement>('[aria-label="Duration seconds"]')!;
  expect(end.value).toBe("13");expect(duration.value).toBe("13");
- const animate=vi.fn((..._args: unknown[])=>({cancel:vi.fn()}));Object.defineProperty(duration.parentElement!.querySelector('[data-time-digit-display]'),"animate",{value:animate,configurable:true});
+ const animate=vi.fn<(...args: unknown[]) => {cancel: () => void}>(()=>({cancel:vi.fn()}));Object.defineProperty(duration.parentElement!.querySelector('[data-time-digit-display]'),"animate",{value:animate,configurable:true});
  now+=1000;
  await React.act(async()=>{await new Promise(resolve=>setTimeout(resolve,1050));});
  expect(end.value).toBe("14");expect(duration.value).toBe("14");
@@ -831,4 +832,47 @@ it("shows used and remaining characters below the first visual line and hides th
     expect(document.querySelector('[data-testid="description-character-counter"]')?.textContent).toContain("1 over limit");
     expect(input.value).toHaveLength(3001);
   } finally { rect.mockRestore(); }
+});
+
+it("keeps a backdated timer edit open through confirmation and a fresh server row", async () => {
+  const queue = new SyncQueueManager();
+  const p = props();
+  const running = { ...entry, start: new Date(Date.parse(entry.stop) - 120_000).toISOString(), stop: "", duration: -1 };
+  const render = (row: TimeEntry) => React.act(async () => {
+    root.render(<MobileEntryCard {...p} key={queue.entryKey(row)} entry={row} />);
+  });
+  await render({ ...running, id: -1, tempId: -1 });
+  await click("Entry options");
+  await change("Start minutes", "23");
+  const minutes = () => document.querySelector<HTMLInputElement>('[aria-label="Start minutes"]');
+  const input = minutes()!;
+  expect(input.value).toBe("23");
+  queue.registerIdMapping(-1, running.id);
+  await render({ ...running, tempId: -1 });
+  await render(running);
+  expect(minutes()).toBe(input);
+  expect(minutes()?.value).toBe("23");
+  await render({ ...running, id: 42 });
+  expect(minutes()).toBeNull();
+});
+
+it.each([false, true])("focuses an empty description once and retains the split undo baseline (running=%s)", async running => {
+  const p = props();
+  const segment = running ? { ...entry, stop: "", duration: -1 } : entry;
+  const render = (prompt: boolean) => React.act(async () => {
+    root.render(<MobileEntryCard {...p} hideTrigger={running} entry={segment} promptDescription={prompt} />);
+  });
+  await render(true);
+  const input = document.querySelector<HTMLTextAreaElement>('[aria-label="Activity description"]')!;
+  expect(input.value).toBe("");
+  expect(document.activeElement).toBe(input);
+  expect(p.onDescription).not.toHaveBeenCalled();
+  await change("Activity description", "New activity");
+  await render(false);
+  expect(input.value).toBe("New activity");
+  await save();
+  expect(p.onDescription).toHaveBeenCalledWith("New activity", true, entry.description);
+  expect(p.onTime).not.toHaveBeenCalled();
+  await render(false);
+  expect(document.querySelector('[role="dialog"][data-state="open"]')).toBeNull();
 });

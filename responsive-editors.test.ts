@@ -499,3 +499,82 @@ it("keeps the shared entry shortcut handler available on mobile", () => {
   expect(source).toContain('handleCombineReverse(entry)');
   expect(source).toContain('handleSplit(entry)');
 });
+
+it("description: repeated Enter adds paragraphs when long prose disables suggestions", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await React.act(async () => root.render(React.createElement(ExpandableDescription, {
+      description: "Review - " + "sample ".repeat(51).trim(),
+      "data-testid": "prose-editor",
+    })));
+    await React.act(async () => {
+      host.querySelector('[data-testid="prose-editor"]')!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    const editor = (host.querySelector(".tiptap") as HTMLElement & { editor: Editor }).editor;
+    await React.act(async () => {
+      editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+      editor.commands.insertContent(".");
+    });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    const initial = editor.state.doc.childCount;
+    for (const added of [1, 2, 3]) {
+      await React.act(async () => {
+        editor.view.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 13, bubbles: true, cancelable: true }));
+      });
+      expect(editor.state.doc.childCount).toBe(initial + added);
+    }
+  } finally {
+    await React.act(async () => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("description: splitting prose twice keeps both paragraphs despite cached suggestions", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const storage = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value),
+  });
+  const { rememberDescriptionItems } = await import("./src/lib/description-item-cache");
+  rememberDescriptionItems(["Review - Example suggestion"]);
+  const scroll = HTMLElement.prototype.scrollIntoView;
+  HTMLElement.prototype.scrollIntoView = vi.fn();
+  vi.useFakeTimers();
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const before = "Review - First sentence.";
+  const after = "Second sentence.";
+  try {
+    await React.act(async () => root.render(React.createElement(ExpandableDescription, {
+      description: before + after, "data-testid": "split-editor",
+    })));
+    await React.act(async () => {
+      host.querySelector('[data-testid="split-editor"]')!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await React.act(async () => { vi.advanceTimersByTime(200); });
+    const editor = (host.querySelector(".tiptap") as HTMLElement & { editor: Editor }).editor;
+    await React.act(async () => { editor.commands.setTextSelection(before.length + 1); });
+    for (const lines of [[before, after], [before, "", after]]) {
+      await React.act(async () => {
+        editor.view.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 13, bubbles: true, cancelable: true }));
+      });
+      expect(editor.state.doc.content.content.map(node => node.textContent)).toEqual(lines);
+      expect(document.body.textContent).not.toContain("Example suggestion");
+    }
+    await React.act(async () => { editor.commands.insertContent("Exa"); });
+    expect(document.body.textContent).toContain("Example suggestion");
+  } finally {
+    await React.act(async () => root.unmount());
+    await React.act(async () => { vi.runOnlyPendingTimers(); });
+    host.remove();
+    HTMLElement.prototype.scrollIntoView = scroll;
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});

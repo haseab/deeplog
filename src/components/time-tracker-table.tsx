@@ -37,6 +37,7 @@ import { SearchBulkEditDialog, type SearchEntryEdit } from "./search-bulk-edit-d
 import { EntryViewContext } from "./entry-view-context";
 import { searchParamsForEntries, compareEntryOrder, type EntrySearch } from "@/lib/entry-search";
 import { useInfiniteScroll } from "@/hooks/use-infinite-scroll";
+import { mobileHistoryKey, refreshMobileStarts, updateMobileStart } from "@/lib/mobile-recent-timers";
 import { useLocalRecentTimers } from "@/hooks/use-local-recent-timers";
 import { undoStart, undoTimes } from "@/lib/timer-undo";
 import { saveTimeAlignment } from "@/lib/time-alignment";
@@ -1486,6 +1487,7 @@ const MemoizedTableRow = React.memo(
     isFullscreen,
     timeZone,
     mobileStartsLocked = false,
+    promptDescription = false,
   }: {
     entry: TimeEntry;
     rowIndex: number;
@@ -1574,9 +1576,9 @@ const MemoizedTableRow = React.memo(
     isFullscreen: boolean;
     timeZone: string;
     mobileStartsLocked?: boolean;
+    promptDescription?: boolean;
   }) {
     useTrackerRender("row",{entry,selection:selectedCell,hover:hoveredRowIndex,sync:syncStatus,projects,tags:availableTags,layout:isFullscreen,callbacks:onDescriptionSave,neighbors:previousEntries});
-    const stableEntryKey = entry.tempId ?? entry.id;
     const mobileProjectSelectorRef = React.useRef<{ open: () => void }>(null);
     const desktopProjectSelectorRef = React.useRef<ProjectSelectorHandle>(null);
 
@@ -1607,7 +1609,6 @@ const MemoizedTableRow = React.memo(
       <>
         {/* Mobile View */}
         <TableRow
-          key={`${stableEntryKey}-mobile`}
           data-entry-id={entry.id}
           onClickCapture={reviewPending}
           onDoubleClickCapture={reviewPending}
@@ -1632,6 +1633,7 @@ const MemoizedTableRow = React.memo(
               ref={mobileProjectSelectorRef}
               entry={entry} previousEntries={previousEntries} projects={projects} tags={availableTags} timeZone={timeZone}
               selected={isInSelectedRange} selectionMode={selectedRows.size > 0}
+              promptDescription={promptDescription}
               descriptionLocked={mobileStartsLocked}
               onSelect={() => onCheckboxToggle(rowIndex, false)}
               onDescription={onDescriptionSave(entry.id)}
@@ -1660,7 +1662,6 @@ const MemoizedTableRow = React.memo(
 
         {/* Desktop View */}
         <TableRow
-          key={stableEntryKey}
           data-entry-id={entry.id}
           onClickCapture={reviewPending}
           onDoubleClickCapture={reviewPending}
@@ -2037,7 +2038,8 @@ const MemoizedTableRow = React.memo(
       onRetrySyncEqual &&
       isFullscreenEqual &&
       timeZoneEqual &&
-      onCheckboxToggleEqual && prevProps.mobileStartsLocked === nextProps.mobileStartsLocked;
+      onCheckboxToggleEqual && prevProps.promptDescription === nextProps.promptDescription &&
+      prevProps.mobileStartsLocked === nextProps.mobileStartsLocked;
 
     // Debug logging (only for rows 1-3)
     if (
@@ -2832,6 +2834,12 @@ export function TimeTrackerTable({
   const [entriesToCombineMultiple, setEntriesToCombineMultiple] =
     React.useState<TimeEntry[]>([]);
   const [isReverseCombine, setIsReverseCombine] = React.useState(false);
+  // Only the first render of the new segment should open the composer.
+  const [descriptionPrompt, setDescriptionPrompt] = React.useState<number | null>(null);
+  React.useEffect(() => {
+    if (descriptionPrompt !== null) setDescriptionPrompt(null);
+  }, [descriptionPrompt]);
+
   const [splitDialogOpen, setSplitDialogOpen] = React.useState(false);
   const splitDialogOpenRef = React.useRef(false);
   const [entryToSplit, setEntryToSplit] = React.useState<TimeEntry | null>(
@@ -4525,6 +4533,7 @@ export function TimeTrackerTable({
       setSearchNeedsRefresh(true);
       entrySyncStatusRef.current = new Map(entrySyncStatusRef.current).set(entryToDelete.id, "pending");
       setEntrySyncStatus(new Map(entrySyncStatusRef.current));
+      const historyKey = mobileHistoryKey(bulkAccount);
       showUpdateToast("Deletion pending", entryToDelete.id, () => {
         restore();
         entrySyncStatusRef.current.delete(entryToDelete.id);
@@ -4538,6 +4547,7 @@ export function TimeTrackerTable({
         confirmed: () => {
           beginClientMutation();
           forgetRecentTimerEntry(entryToDelete.id);
+          updateMobileStart(historyKey, entryToDelete.id);
           toast.success("Entry deleted");
         },
       }), undefined, restore);
@@ -4562,7 +4572,7 @@ export function TimeTrackerTable({
         });
       }
     },
-    [showUpdateToast, beginClientMutation, selectedCell, timeEntries, setTimeEntries]
+    [showUpdateToast, beginClientMutation, selectedCell, timeEntries, setTimeEntries, bulkAccount]
   );
 
   const handleDeleteMultiple = React.useCallback((entries: TimeEntry[]) => {
@@ -5021,6 +5031,11 @@ export function TimeTrackerTable({
           return updatedEntries;
         }
       });
+
+      if (isMobileTrackingLayout()) {
+        // Extensions always create a new segment after the original.
+        setDescriptionPrompt(isReverse && !isNegativeSplit ? splitSnapshot.id : tempId);
+      }
 
       // A split keeps the original ID on the earlier segment and gives the
       // later segment a new ID. Since the table is newest-first, the later
@@ -5584,6 +5599,7 @@ export function TimeTrackerTable({
       // Capture the layout before queueing. Desktop edits made during Undo
       // belong in the POST even if the viewport changes before dispatch.
       const mobileStart = isRunning && isMobileTrackingLayout();
+      const historyKey = mobileStart ? mobileHistoryKey(bulkAccount) : "";
       const sessionToken = localStorage.getItem("toggl_session_token");
       let createdEntryId: number | null = null;
       let confirmedStart: TimeEntry | undefined;
@@ -5659,6 +5675,12 @@ export function TimeTrackerTable({
             if(!Number.isSafeInteger(confirmed?.id)||confirmed.id<=0||!confirmed.start)throw new Error("Timer creation was not confirmed.");
             recordSyncDiagnostic({ event: "timeline.create-response", entryId: confirmed.id,requestId:saveRequestId,
               fields: { temporaryId: tempId, status: response.status, running: isRunningTimeEntry(confirmed) } });
+            // Use the wire description so encrypted activities stay encrypted at rest.
+            if (historyKey) updateMobileStart(historyKey, confirmed.id, {
+              description: finalDescription,
+              projectId: latestEntry.project_id,
+              tagIds: latestEntry.tag_ids ?? [],
+            });
             return { createResult: created, latestEntry };
           };
 
@@ -5870,6 +5892,7 @@ export function TimeTrackerTable({
             ? { id: previousId, start: runningEntry.start, stop: confirmedStart.start } : null);
           await undoStart({ id, start: confirmedStart.start, stop: confirmedStart.stop || null },
             previous && { id: previous.id, start: previous.start, stop: previous.stop || null }, sessionToken || "");
+          updateMobileStart(historyKey, id);
           releaseRecovery?.();
           setTimeEntries(rows => rows.filter(row => row.id !== id).map(row =>
             row.id === previousId ? { ...row, stop: "", duration: -1 } : row));
@@ -5877,6 +5900,7 @@ export function TimeTrackerTable({
       );
     },
     [
+      bulkAccount,
       projects,
       availableTags,
       queueEntryMutation,
@@ -5914,14 +5938,18 @@ export function TimeTrackerTable({
         }
       }
 
+      const prompt = isMobileTrackingLayout() && isRunningTimeEntry(entry) &&
+        minutesAgo !== undefined && minutesAgo > 0 && minutesAgo <= 10080;
       startNewTimeEntry(
-        description,
+        prompt ? "" : description,
         entry.project_name || "No Project",
         entry.project_color || "#6b7280",
         entry.tags || [],
         undefined,
         minutesAgo === undefined,
-        minutesAgo === undefined ? undefined : new Date(Date.now() - (Number.isFinite(minutesAgo) && minutesAgo >= 0 && minutesAgo <= 10080 ? minutesAgo : 0) * 60000).toISOString()
+        minutesAgo === undefined ? undefined : new Date(Date.now() - (Number.isFinite(minutesAgo) && minutesAgo >= 0 && minutesAgo <= 10080 ? minutesAgo : 0) * 60000).toISOString(),
+        undefined,
+        prompt ? created => setDescriptionPrompt(created.id) : undefined
       );
     },
     [startNewTimeEntry, encryption, getCurrentEntries]
@@ -6189,6 +6217,7 @@ export function TimeTrackerTable({
       activeSyncAbortControllerRef.current?.abort();
       const syncAbortController = new AbortController();
       activeSyncAbortControllerRef.current = syncAbortController;
+      const historyKey = mobileHistoryKey(recoveryAccount.current);
       const mutationGenerationAtStart = clientMutationGenerationRef.current;
 
       // Only show main loading state for initial loads, not infinite scroll
@@ -6325,6 +6354,7 @@ export function TimeTrackerTable({
           if (resetData) {
             // Update recent timers cache with new entries
             updateRecentTimersCache(data.timeEntries);
+            refreshMobileStarts(historyKey, data.timeEntries);
 
             // Reconcile server data without discarding optimistic mutations.
             // Pending/syncing entries may not exist in Toggl's response yet,
@@ -9187,7 +9217,8 @@ export function TimeTrackerTable({
         onKeyDown={event => { if (contextId && ["PageUp", "PageDown", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) setContextScrollEnabled(true); }}
       >
         {mobileTimer.isMobile && mobileCurrent && <MobileEntryCard
-          key={`current-editor-${mobileCurrent.tempId ?? mobileCurrent.id}`}
+          key={`current-editor-${syncQueueRef.current.entryKey(mobileCurrent)}`}
+          promptDescription={descriptionPrompt === mobileCurrent.id}
           ref={currentEditorRef} hideTrigger entry={mobileCurrent} previousEntries={decryptedEntries}
           projects={projects} tags={availableTags} timeZone={timeZone}
           selected={false} selectionMode={false} descriptionLocked={encryption.isE2EEEnabled && !encryption.isUnlocked}
@@ -9202,7 +9233,7 @@ export function TimeTrackerTable({
             else handleDescriptionOrDurationEditorChange(mobileCurrent.id, open, field === "entry" ? "description" : field, instance);
           }}
         />}
-        {mobileTimer.isMobile && <MobileTimeTracker current={mobileCurrent} checking={mobileTimer.checking} onRetryCurrent={mobileTimer.retry} searchOpen={searchOpen} entries={decryptedEntries} projects={projects} tags={availableTags} account={bulkAccount} persistDraft={!encryption.isE2EEEnabled} locked={encryption.isE2EEEnabled && !encryption.isUnlocked} unavailable={mobileTimer.unavailable} onToday={mobileToday} onEditCurrent={() => {
+        {mobileTimer.isMobile && <MobileTimeTracker decode={descriptionDrafts?.decode} current={mobileCurrent} checking={mobileTimer.checking} onRetryCurrent={mobileTimer.retry} searchOpen={searchOpen} entries={decryptedEntries} projects={projects} tags={availableTags} account={bulkAccount} persistDraft={!encryption.isE2EEEnabled} locked={encryption.isE2EEEnabled && !encryption.isUnlocked} unavailable={mobileTimer.unavailable} onToday={mobileToday} onEditCurrent={() => {
             if (!mobileCurrent) return;
             if (bulk.store.isLocked(mobileCurrent.id)) { setBulkHistoryOpen(true); return; }
             // The current timer remains editable when filtering or recovery hides its history row.
@@ -9215,7 +9246,12 @@ export function TimeTrackerTable({
             if (bulk.store.hasUnsettled()) { toast.info("Finish or undo pending bulk edits before starting a timer."); return; }
             handleCopyAndStartEntry(mobileCurrent, minutes);
           }}
-          onSplitCurrent={() => { if (mobileCurrent) handleSplit(mobileCurrent); }}
+          onSplitCurrent={() => {
+            if (!mobileCurrent) return;
+            if (!timeEntriesRef.current.some(entry => entry.id === mobileCurrent.id))
+              setTimeEntries(entries => [mobileCurrent, ...entries]);
+            handleSplit(mobileCurrent);
+          }}
           onCombineCurrent={() => { if (mobileCurrent) handleCombine(mobileCurrent); }}
           onStart={input => {
             if (bulk.store.hasUnsettled() || (searchOpen && (pendingEntryMutationsRef.current.size || pendingCreateEntryIdsRef.current.size || [...(descriptionDrafts?.drafts.values() ?? [])].some(draft => draft.status !== "synced")))) {
@@ -9430,8 +9466,7 @@ export function TimeTrackerTable({
                     !searchMode && rowIndex > 0 ? decryptedEntries[rowIndex - 1] : null;
 
                   return (
-                    <React.Fragment key={entry.tempId ?? entry.id}>{descriptionDrafts?.drafts.get(entry.id)?.status!=="conflict"&&<MemoizedTableRow
-                      key={entry.tempId ?? entry.id}
+                    <React.Fragment key={syncQueueRef.current.entryKey(entry)}>{descriptionDrafts?.drafts.get(entry.id)?.status!=="conflict"&&<MemoizedTableRow
                       entry={entry}
                       timeZone={timeZone}
                       rowIndex={rowIndex}
@@ -9472,6 +9507,7 @@ export function TimeTrackerTable({
                       onCombineReverse={handleCombineReverse}
                       onStartEntry={handleCopyAndStartEntry}
                       onStopTimer={handleStopTimer}
+                      promptDescription={descriptionPrompt === entry.id && !isRunningTimeEntry(entry)}
                       mobileStartsLocked={encryption.isE2EEEnabled && !encryption.isUnlocked}
                       isPinned={isPinned(entry.id.toString())}
                       projects={projects}

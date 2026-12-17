@@ -353,7 +353,7 @@ export function ExpandableDescription({
         }
 
         // Handle arrow keys when recent timers popover is open
-        if (showRecentTimers) {
+        if (showRecentTimers && completionContext) {
           // Handle Cmd/Ctrl + Enter to save and exit even when popover is open
           if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
             event.preventDefault();
@@ -384,10 +384,10 @@ export function ExpandableDescription({
             }
             return true;
           } else if (event.key === "Enter" && !event.metaKey && !event.ctrlKey && !event.shiftKey) {
-            event.preventDefault();
-            // Trigger selection of highlighted item
             const selectedTimer = recentTimersRef.current[highlightedIndex];
-            if (selectedTimer) selectSuggestion(selectedTimer);
+            if (!selectedTimer || !documentDescriptionCompletion(view.state.doc, view.state.selection.from)) return false;
+            event.preventDefault();
+            selectSuggestion(selectedTimer);
             return true;
           } else if (event.key === "Escape") {
             event.preventDefault();

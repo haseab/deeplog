@@ -20,6 +20,8 @@ import {
 import type { TimeEntry, Project, Tag } from "@/types";
 import { parseHumanDuration } from "@/lib/human-duration";
 import { MobileProjectChoices, MobileTagChoices } from "./mobile-entry-pickers";
+import { frequentMobileTimers, mobileHistoryKey } from "@/lib/mobile-recent-timers";
+import { descriptionCompletion } from "@/lib/description-sections";
 import { mobileTimerSuggestions } from "@/lib/mobile-timer-suggestions";
 import { useRecentTimerRevision } from "@/hooks/use-recent-timer-revision";
 import type { RecentTimerEntry } from "@/lib/recent-timers-cache";
@@ -35,6 +37,7 @@ type Props = {
   projects: Project[];
   tags: Tag[];
   account: string;
+  decode?: (text: string, id: number) => string;
   persistDraft: boolean;
   locked: boolean;
   unavailable: boolean;
@@ -73,6 +76,7 @@ export function MobileTimeTracker({
   projects,
   tags,
   account,
+  decode,
   persistDraft,
   locked,
   unavailable,
@@ -113,11 +117,24 @@ export function MobileTimeTracker({
   const [highlighted, setHighlighted] = React.useState(0);
   React.useEffect(() => { if (open) { setPicker(null); setCaret(descriptionRef.current?.selectionStart ?? 0); setHighlighted(0); } }, [open]);
   const recentRevision = useRecentTimerRevision();
-  const { completion, suggestions: allSuggestions } = React.useMemo(
-    () => { void recentRevision; return open && descriptionFocused && !locked ? mobileTimerSuggestions(description, caret, entries) : { completion: null, suggestions: [] }; },
-    [description, caret, entries, open, locked, recentRevision, descriptionFocused],
-  );
-  const { visible: suggestions, scrollRef, onScroll } = useSuggestionPages(allSuggestions, JSON.stringify([open, description, descriptionFocused, picker, completion?.section, completion?.from]), highlighted, setHighlighted);
+  const historyKey = mobileHistoryKey(account);
+  const mobileRecents = !manual && !description.trim();
+  const mobileStarts = React.useMemo(() => {
+    void recentRevision;
+    return open && !locked && !manual
+      ? frequentMobileTimers(historyKey, decode ?? (text => text), entries)
+      : [];
+  }, [open, locked, manual, historyKey, decode, entries, recentRevision]);
+  const { completion, suggestions: allSuggestions } = React.useMemo(() => {
+    void recentRevision;
+    if (!open || !descriptionFocused || locked) return { completion: null, suggestions: [] };
+    if (mobileRecents) return {
+      completion: descriptionCompletion(description, caret),
+      suggestions: mobileStarts,
+    };
+    return mobileTimerSuggestions(description, caret, entries, undefined, mobileStarts);
+  }, [description, caret, entries, open, locked, recentRevision, descriptionFocused, mobileRecents, mobileStarts]);
+  const { visible: suggestions, scrollRef, onScroll } = useSuggestionPages(allSuggestions, JSON.stringify([open, manual, historyKey, description, descriptionFocused, picker, completion?.section, completion?.from]), highlighted, setHighlighted);
   const selectSuggestion = (suggestion: RecentTimerEntry) => {
     if (!completion) return;
     const sectionOnly = completion.section !== "activity";
@@ -312,12 +329,12 @@ export function MobileTimeTracker({
               {picker === "project" ? <MobileProjectChoices projects={projects} value={projects.find(p => p.id === projectId)?.name || "No Project"} onChange={name => { setProjectId(projects.find(p => p.name === name)?.id ?? null); setPicker(null); descriptionRef.current?.focus({ preventScroll: true }); }} />
                 : picker === "tags" ? <><div className="flex items-center justify-between"><span className="text-xs text-muted-foreground">Choose tags</span><Button type="button" variant="ghost" size="sm" onClick={() => { setPicker(null); descriptionRef.current?.focus({ preventScroll: true }); }}>Done</Button></div><MobileTagChoices names={tags.map(t => t.name)} value={tags.filter(t => tagIds.includes(t.id)).map(t => t.name)} onChange={names => setTagIds(tags.filter(t => names.includes(t.name)).map(t => t.id))} /></>
                 : !descriptionFocused ? <p className="px-2 py-2 text-xs text-muted-foreground">Tap the description to see suggestions.</p> : <>
-                  <p className="px-2 py-1 text-xs text-muted-foreground">{completion?.section === "item" ? "Description items" : completion?.section === "context" ? "Contexts" : description.trim() ? "Suggestions" : "Frequently used"}</p>
+                  <p className="px-2 py-1 text-xs text-muted-foreground">{completion?.section === "item" ? "Description items" : completion?.section === "context" ? "Contexts" : description.trim() ? "Suggestions" : mobileRecents ? "Frequently used on mobile" : "Frequently used"}</p>
                   <div id="mobile-timer-suggestions" role="group" aria-label="Activity suggestions">
                     {suggestions.map((suggestion, index) => <button data-suggestion-index={index} key={JSON.stringify([suggestion.description, suggestion.projectId, suggestion.tagIds])} type="button" onPointerDown={event => event.preventDefault()} onMouseDown={event => event.preventDefault()} onClick={() => selectSuggestion(suggestion)} className={`flex min-h-11 w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left ${index === highlighted ? "bg-accent/60" : "hover:bg-accent/40"}`}>
                       <span className="min-w-0 flex-1"><span className="block truncate text-sm">{suggestion.description}</span>{(completion?.section === "activity" || (completion?.section === "context" && projects.some(project => project.id === suggestion.projectId))) && <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"><span aria-hidden="true" className="size-2 shrink-0 rounded-full" style={{ backgroundColor: projects.find(p => p.id === suggestion.projectId)?.color || "#6b7280" }}/><span className="truncate">{projects.find(p => p.id === suggestion.projectId)?.name || "No Project"}</span></span>}</span>
                     </button>)}
-                    {!suggestions.length && <p className="px-2 py-2 text-xs text-muted-foreground">{description.trim() ? "New activity. Ready to start." : "Type an activity to get started."}</p>}
+                    {!suggestions.length && <p className="px-2 py-2 text-xs text-muted-foreground">{description.trim() ? "New activity. Ready to start." : mobileRecents ? "Type to search all timers or start a new activity." : "Type an activity to get started."}</p>}
                   </div>
                 </>}
               {manual && <label className="mt-2 block space-y-1 text-sm"><span>Duration · ending now</span><input name="duration" aria-label="Duration" type="text" required value={minutes} onFocus={e => e.currentTarget.select()} onChange={e => setMinutes(e.target.value)} placeholder="30m or 1h 15m" className="h-10 w-full rounded-lg border bg-background px-3 text-base" /></label>}
