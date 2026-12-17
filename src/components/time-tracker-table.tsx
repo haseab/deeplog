@@ -1486,6 +1486,7 @@ const MemoizedTableRow = React.memo(
     isFullscreen,
     timeZone,
     mobileStartsLocked = false,
+    promptDescription = false,
   }: {
     entry: TimeEntry;
     rowIndex: number;
@@ -1574,6 +1575,7 @@ const MemoizedTableRow = React.memo(
     isFullscreen: boolean;
     timeZone: string;
     mobileStartsLocked?: boolean;
+    promptDescription?: boolean;
   }) {
     useTrackerRender("row",{entry,selection:selectedCell,hover:hoveredRowIndex,sync:syncStatus,projects,tags:availableTags,layout:isFullscreen,callbacks:onDescriptionSave,neighbors:previousEntries});
     const mobileProjectSelectorRef = React.useRef<{ open: () => void }>(null);
@@ -1630,6 +1632,7 @@ const MemoizedTableRow = React.memo(
               ref={mobileProjectSelectorRef}
               entry={entry} previousEntries={previousEntries} projects={projects} tags={availableTags} timeZone={timeZone}
               selected={isInSelectedRange} selectionMode={selectedRows.size > 0}
+              promptDescription={promptDescription}
               descriptionLocked={mobileStartsLocked}
               onSelect={() => onCheckboxToggle(rowIndex, false)}
               onDescription={onDescriptionSave(entry.id)}
@@ -2034,7 +2037,8 @@ const MemoizedTableRow = React.memo(
       onRetrySyncEqual &&
       isFullscreenEqual &&
       timeZoneEqual &&
-      onCheckboxToggleEqual && prevProps.mobileStartsLocked === nextProps.mobileStartsLocked;
+      onCheckboxToggleEqual && prevProps.promptDescription === nextProps.promptDescription &&
+      prevProps.mobileStartsLocked === nextProps.mobileStartsLocked;
 
     // Debug logging (only for rows 1-3)
     if (
@@ -2829,6 +2833,12 @@ export function TimeTrackerTable({
   const [entriesToCombineMultiple, setEntriesToCombineMultiple] =
     React.useState<TimeEntry[]>([]);
   const [isReverseCombine, setIsReverseCombine] = React.useState(false);
+  // Only the first render of the new segment should open the composer.
+  const [descriptionPrompt, setDescriptionPrompt] = React.useState<number | null>(null);
+  React.useEffect(() => {
+    if (descriptionPrompt !== null) setDescriptionPrompt(null);
+  }, [descriptionPrompt]);
+
   const [splitDialogOpen, setSplitDialogOpen] = React.useState(false);
   const splitDialogOpenRef = React.useRef(false);
   const [entryToSplit, setEntryToSplit] = React.useState<TimeEntry | null>(
@@ -5019,6 +5029,11 @@ export function TimeTrackerTable({
         }
       });
 
+      if (isMobileTrackingLayout()) {
+        // Extensions always create a new segment after the original.
+        setDescriptionPrompt(isReverse && !isNegativeSplit ? splitSnapshot.id : tempId);
+      }
+
       // A split keeps the original ID on the earlier segment and gives the
       // later segment a new ID. Since the table is newest-first, the later
       // segment occupies the row that remains visibly selected. Keep shortcut
@@ -5911,14 +5926,18 @@ export function TimeTrackerTable({
         }
       }
 
+      const prompt = isMobileTrackingLayout() && isRunningTimeEntry(entry) &&
+        minutesAgo !== undefined && minutesAgo > 0 && minutesAgo <= 10080;
       startNewTimeEntry(
-        description,
+        prompt ? "" : description,
         entry.project_name || "No Project",
         entry.project_color || "#6b7280",
         entry.tags || [],
         undefined,
         minutesAgo === undefined,
-        minutesAgo === undefined ? undefined : new Date(Date.now() - (Number.isFinite(minutesAgo) && minutesAgo >= 0 && minutesAgo <= 10080 ? minutesAgo : 0) * 60000).toISOString()
+        minutesAgo === undefined ? undefined : new Date(Date.now() - (Number.isFinite(minutesAgo) && minutesAgo >= 0 && minutesAgo <= 10080 ? minutesAgo : 0) * 60000).toISOString(),
+        undefined,
+        prompt ? created => setDescriptionPrompt(created.id) : undefined
       );
     },
     [startNewTimeEntry, encryption, getCurrentEntries]
@@ -9185,6 +9204,7 @@ export function TimeTrackerTable({
       >
         {mobileTimer.isMobile && mobileCurrent && <MobileEntryCard
           key={`current-editor-${syncQueueRef.current.entryKey(mobileCurrent)}`}
+          promptDescription={descriptionPrompt === mobileCurrent.id}
           ref={currentEditorRef} hideTrigger entry={mobileCurrent} previousEntries={decryptedEntries}
           projects={projects} tags={availableTags} timeZone={timeZone}
           selected={false} selectionMode={false} descriptionLocked={encryption.isE2EEEnabled && !encryption.isUnlocked}
@@ -9212,7 +9232,12 @@ export function TimeTrackerTable({
             if (bulk.store.hasUnsettled()) { toast.info("Finish or undo pending bulk edits before starting a timer."); return; }
             handleCopyAndStartEntry(mobileCurrent, minutes);
           }}
-          onSplitCurrent={() => { if (mobileCurrent) handleSplit(mobileCurrent); }}
+          onSplitCurrent={() => {
+            if (!mobileCurrent) return;
+            if (!timeEntriesRef.current.some(entry => entry.id === mobileCurrent.id))
+              setTimeEntries(entries => [mobileCurrent, ...entries]);
+            handleSplit(mobileCurrent);
+          }}
           onCombineCurrent={() => { if (mobileCurrent) handleCombine(mobileCurrent); }}
           onStart={input => {
             if (bulk.store.hasUnsettled() || (searchOpen && (pendingEntryMutationsRef.current.size || pendingCreateEntryIdsRef.current.size || [...(descriptionDrafts?.drafts.values() ?? [])].some(draft => draft.status !== "synced")))) {
@@ -9468,6 +9493,7 @@ export function TimeTrackerTable({
                       onCombineReverse={handleCombineReverse}
                       onStartEntry={handleCopyAndStartEntry}
                       onStopTimer={handleStopTimer}
+                      promptDescription={descriptionPrompt === entry.id && !isRunningTimeEntry(entry)}
                       mobileStartsLocked={encryption.isE2EEEnabled && !encryption.isUnlocked}
                       isPinned={isPinned(entry.id.toString())}
                       projects={projects}

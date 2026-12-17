@@ -855,3 +855,24 @@ it("keeps a backdated timer edit open through confirmation and a fresh server ro
   await render({ ...running, id: 42 });
   expect(minutes()).toBeNull();
 });
+
+it.each([false, true])("focuses an empty description once and retains the split undo baseline (running=%s)", async running => {
+  const p = props();
+  const segment = running ? { ...entry, stop: "", duration: -1 } : entry;
+  const render = (prompt: boolean) => React.act(async () => {
+    root.render(<MobileEntryCard {...p} hideTrigger={running} entry={segment} promptDescription={prompt} />);
+  });
+  await render(true);
+  const input = document.querySelector<HTMLTextAreaElement>('[aria-label="Activity description"]')!;
+  expect(input.value).toBe("");
+  expect(document.activeElement).toBe(input);
+  expect(p.onDescription).not.toHaveBeenCalled();
+  await change("Activity description", "New activity");
+  await render(false);
+  expect(input.value).toBe("New activity");
+  await save();
+  expect(p.onDescription).toHaveBeenCalledWith("New activity", true, entry.description);
+  expect(p.onTime).not.toHaveBeenCalled();
+  await render(false);
+  expect(document.querySelector('[role="dialog"][data-state="open"]')).toBeNull();
+});

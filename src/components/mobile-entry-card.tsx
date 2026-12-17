@@ -33,6 +33,7 @@ type Field = "entry" | "description" | "time" | "duration" | "project" | "tags";
 export type MobileEntryCardHandle = { open: (field?: Field) => void };
 type Props = {
   hideTrigger?: boolean;
+  promptDescription?: boolean;
   entry: TimeEntry;
   previousEntries?: TimeEntry[];
   projects: Project[];
@@ -94,6 +95,7 @@ export const MobileEntryCard = React.forwardRef<MobileEntryCardHandle, Props>(
     {
       entry,
       hideTrigger = false,
+      promptDescription = false,
       previousEntries = [],
       projects,
       tags,
@@ -152,14 +154,14 @@ export const MobileEntryCard = React.forwardRef<MobileEntryCardHandle, Props>(
     const editingRef = React.useRef(onEditing);
     editingRef.current = onEditing;
     const zone = React.useRef(timeZone);
-    const show = (next: Field) => {
+    const show = (next: Field, blank = false) => {
       if (entry.bulkLocked || (descriptionLocked && (next === "description" || next === "entry"))) return;
       trigger.current = document.activeElement as HTMLElement;
       baseline.current = text;
       setInputFocused(false);
       setNow(Date.now());
       zone.current = timeZone;
-      setDescription(text);
+      setDescription(blank ? "" : text);
       setStart(localValue(entry.start, timeZone));
       setStop(entry.stop ? localValue(entry.stop, timeZone) : "");
       setStartChoice("");
@@ -190,6 +192,10 @@ export const MobileEntryCard = React.forwardRef<MobileEntryCardHandle, Props>(
     const cardRef = React.useRef<HTMLDivElement>(null);
     const showRef = React.useRef(show);
     showRef.current = show;
+    React.useLayoutEffect(() => {
+      // Keep the saved description as the undo baseline for a split segment.
+      if (promptDescription) showRef.current("description", true);
+    }, [promptDescription]);
     React.useEffect(() => {
       const card = cardRef.current;
       const edit = (event: Event) => {
