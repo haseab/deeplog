@@ -384,10 +384,11 @@ export function ExpandableDescription({
             }
             return true;
           } else if (event.key === "Enter" && !event.metaKey && !event.ctrlKey && !event.shiftKey) {
-            event.preventDefault();
-            // Trigger selection of highlighted item
+            // An edit can request suggestions even when long prose hides the popover.
             const selectedTimer = recentTimersRef.current[highlightedIndex];
-            if (selectedTimer) selectSuggestion(selectedTimer);
+            if (!completionContext || !selectedTimer) return false;
+            event.preventDefault();
+            selectSuggestion(selectedTimer);
             return true;
           } else if (event.key === "Escape") {
             event.preventDefault();
