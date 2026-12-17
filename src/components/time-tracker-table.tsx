@@ -37,6 +37,7 @@ import { SearchBulkEditDialog, type SearchEntryEdit } from "./search-bulk-edit-d
 import { EntryViewContext } from "./entry-view-context";
 import { searchParamsForEntries, compareEntryOrder, type EntrySearch } from "@/lib/entry-search";
 import { useInfiniteScroll } from "@/hooks/use-infinite-scroll";
+import { mobileHistoryKey, refreshMobileStarts, updateMobileStart } from "@/lib/mobile-recent-timers";
 import { useLocalRecentTimers } from "@/hooks/use-local-recent-timers";
 import { undoStart, undoTimes } from "@/lib/timer-undo";
 import { saveTimeAlignment } from "@/lib/time-alignment";
@@ -4532,6 +4533,7 @@ export function TimeTrackerTable({
       setSearchNeedsRefresh(true);
       entrySyncStatusRef.current = new Map(entrySyncStatusRef.current).set(entryToDelete.id, "pending");
       setEntrySyncStatus(new Map(entrySyncStatusRef.current));
+      const historyKey = mobileHistoryKey(bulkAccount);
       showUpdateToast("Deletion pending", entryToDelete.id, () => {
         restore();
         entrySyncStatusRef.current.delete(entryToDelete.id);
@@ -4545,6 +4547,7 @@ export function TimeTrackerTable({
         confirmed: () => {
           beginClientMutation();
           forgetRecentTimerEntry(entryToDelete.id);
+          updateMobileStart(historyKey, entryToDelete.id);
           toast.success("Entry deleted");
         },
       }), undefined, restore);
@@ -4569,7 +4572,7 @@ export function TimeTrackerTable({
         });
       }
     },
-    [showUpdateToast, beginClientMutation, selectedCell, timeEntries, setTimeEntries]
+    [showUpdateToast, beginClientMutation, selectedCell, timeEntries, setTimeEntries, bulkAccount]
   );
 
   const handleDeleteMultiple = React.useCallback((entries: TimeEntry[]) => {
@@ -5596,6 +5599,7 @@ export function TimeTrackerTable({
       // Capture the layout before queueing. Desktop edits made during Undo
       // belong in the POST even if the viewport changes before dispatch.
       const mobileStart = isRunning && isMobileTrackingLayout();
+      const historyKey = mobileStart ? mobileHistoryKey(bulkAccount) : "";
       const sessionToken = localStorage.getItem("toggl_session_token");
       let createdEntryId: number | null = null;
       let confirmedStart: TimeEntry | undefined;
@@ -5671,6 +5675,12 @@ export function TimeTrackerTable({
             if(!Number.isSafeInteger(confirmed?.id)||confirmed.id<=0||!confirmed.start)throw new Error("Timer creation was not confirmed.");
             recordSyncDiagnostic({ event: "timeline.create-response", entryId: confirmed.id,requestId:saveRequestId,
               fields: { temporaryId: tempId, status: response.status, running: isRunningTimeEntry(confirmed) } });
+            // Use the wire description so encrypted activities stay encrypted at rest.
+            if (historyKey) updateMobileStart(historyKey, confirmed.id, {
+              description: finalDescription,
+              projectId: latestEntry.project_id,
+              tagIds: latestEntry.tag_ids ?? [],
+            });
             return { createResult: created, latestEntry };
           };
 
@@ -5882,6 +5892,7 @@ export function TimeTrackerTable({
             ? { id: previousId, start: runningEntry.start, stop: confirmedStart.start } : null);
           await undoStart({ id, start: confirmedStart.start, stop: confirmedStart.stop || null },
             previous && { id: previous.id, start: previous.start, stop: previous.stop || null }, sessionToken || "");
+          updateMobileStart(historyKey, id);
           releaseRecovery?.();
           setTimeEntries(rows => rows.filter(row => row.id !== id).map(row =>
             row.id === previousId ? { ...row, stop: "", duration: -1 } : row));
@@ -5889,6 +5900,7 @@ export function TimeTrackerTable({
       );
     },
     [
+      bulkAccount,
       projects,
       availableTags,
       queueEntryMutation,
@@ -6205,6 +6217,7 @@ export function TimeTrackerTable({
       activeSyncAbortControllerRef.current?.abort();
       const syncAbortController = new AbortController();
       activeSyncAbortControllerRef.current = syncAbortController;
+      const historyKey = mobileHistoryKey(recoveryAccount.current);
       const mutationGenerationAtStart = clientMutationGenerationRef.current;
 
       // Only show main loading state for initial loads, not infinite scroll
@@ -6341,6 +6354,7 @@ export function TimeTrackerTable({
           if (resetData) {
             // Update recent timers cache with new entries
             updateRecentTimersCache(data.timeEntries);
+            refreshMobileStarts(historyKey, data.timeEntries);
 
             // Reconcile server data without discarding optimistic mutations.
             // Pending/syncing entries may not exist in Toggl's response yet,
@@ -9219,7 +9233,7 @@ export function TimeTrackerTable({
             else handleDescriptionOrDurationEditorChange(mobileCurrent.id, open, field === "entry" ? "description" : field, instance);
           }}
         />}
-        {mobileTimer.isMobile && <MobileTimeTracker current={mobileCurrent} checking={mobileTimer.checking} onRetryCurrent={mobileTimer.retry} searchOpen={searchOpen} entries={decryptedEntries} projects={projects} tags={availableTags} account={bulkAccount} persistDraft={!encryption.isE2EEEnabled} locked={encryption.isE2EEEnabled && !encryption.isUnlocked} unavailable={mobileTimer.unavailable} onToday={mobileToday} onEditCurrent={() => {
+        {mobileTimer.isMobile && <MobileTimeTracker decode={descriptionDrafts?.decode} current={mobileCurrent} checking={mobileTimer.checking} onRetryCurrent={mobileTimer.retry} searchOpen={searchOpen} entries={decryptedEntries} projects={projects} tags={availableTags} account={bulkAccount} persistDraft={!encryption.isE2EEEnabled} locked={encryption.isE2EEEnabled && !encryption.isUnlocked} unavailable={mobileTimer.unavailable} onToday={mobileToday} onEditCurrent={() => {
             if (!mobileCurrent) return;
             if (bulk.store.isLocked(mobileCurrent.id)) { setBulkHistoryOpen(true); return; }
             // The current timer remains editable when filtering or recovery hides its history row.

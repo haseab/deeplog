@@ -1,11 +1,11 @@
 import type { TimeEntry } from "@/types";
-import { fuzzyMatch, searchRecentTimers, type RecentTimerEntry } from "./recent-timers-cache";
+import { fuzzyMatch, getTimerSignature, searchRecentTimers, type RecentTimerEntry } from "./recent-timers-cache";
 import { searchDescriptionSections } from "./description-completions";
 import { descriptionCompletion } from "./description-sections";
 import { isRunningTimeEntry } from "./time-entry-state";
 
 /** Use the same section completion and frequency-ranked history as the desktop editor. */
-export function mobileTimerSuggestions(description: string, caret: number, entries: TimeEntry[], projectId?: number | null) {
+export function mobileTimerSuggestions(description: string, caret: number, entries: TimeEntry[], projectId?: number | null, mobileStarts: RecentTimerEntry[] = []) {
   const completion = descriptionCompletion(description, caret);
   if (!completion) return { completion, suggestions: [] as RecentTimerEntry[] };
   if (completion.section !== "activity") {
@@ -18,10 +18,14 @@ export function mobileTimerSuggestions(description: string, caret: number, entri
   const past = new Map<string, RecentTimerEntry>();
   for (const entry of entries) {
     if (entry.bulkLocked || isRunningTimeEntry(entry) || !entry.description.trim()) continue;
-    const key = JSON.stringify([entry.description, entry.project_id, [...(entry.tag_ids ?? [])].sort()]);
+    const key = getTimerSignature(entry.description, entry.project_id, entry.tag_ids ?? []);
     const existing = past.get(key);
     if (existing) existing.usageCount++;
     else past.set(key, { id: entry.id, description: entry.description, projectId: entry.project_id, tagIds: entry.tag_ids ?? [], usageCount: 1 });
+  }
+  for (const timer of mobileStarts) {
+    const key = getTimerSignature(timer.description, timer.projectId, timer.tagIds);
+    if (!past.has(key)) past.set(key, timer);
   }
   const fallback = [...past.values()].map(timer => ({ timer, match: fuzzyMatch(completion.query, timer.description) }))
     .filter(({ match }) => match.matches)
@@ -31,7 +35,7 @@ export function mobileTimerSuggestions(description: string, caret: number, entri
   const suggestions = [...cached, ...fallback].filter(timer => {
     if (projectScoped && timer.projectId !== projectId) return false;
     if (!timer.description.trim()) return false;
-    const key = JSON.stringify([timer.description, timer.projectId, [...timer.tagIds].sort()]);
+    const key = getTimerSignature(timer.description, timer.projectId, timer.tagIds);
     if (seen.has(key)) return false;
     seen.add(key); return true;
   }).slice(0, limit);

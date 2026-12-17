@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MobileProjectChoices } from "./src/components/mobile-entry-pickers";
 import { type MobileTimerInput, MobileTimeTracker } from "./src/components/mobile-time-tracker";
+import { mobileHistoryKey, refreshMobileStarts, updateMobileStart } from "./src/lib/mobile-recent-timers";
 import type { TimeEntry } from "./src/types";
 let host: HTMLDivElement, root: ReturnType<typeof createRoot>;
 const entry: TimeEntry = {
@@ -120,6 +121,7 @@ it("selects frequent work into the draft without starting until submitted", asyn
   await React.act(async () => root.render(<MobileTimeTracker {...p} />));
   await click(button("Start timer"));
   expect(document.activeElement).toBe(document.querySelector("textarea"));
+  await setInput(document.querySelector("textarea")!, "Example");
   await click(document.querySelector("#mobile-timer-suggestions button")!);
   expect(document.querySelector("textarea")?.value).toBe(entry.description);
   expect(p.onStart).not.toHaveBeenCalled();
@@ -140,11 +142,13 @@ it("retains an editable draft when a start is rejected", async () => {
   expect(document.querySelector("textarea")?.value).toBe("Keep this note");
 });
 
-it("keeps recents out of history and available inside the new timer drawer", async () => {
+it("excludes unattributed history until a search is typed", async () => {
   const p = props();
   await React.act(async () => root.render(<MobileTimeTracker {...p} />));
   expect(host.querySelector("details")).toBeNull();
   await click(button("Start timer"));
+  expect(document.querySelector("#mobile-timer-suggestions button")).toBeNull();
+  await setInput(document.querySelector("textarea")!, "Exam");
   expect(document.querySelector("#mobile-timer-suggestions")?.textContent).toContain(entry.description);
   await React.act(async () => root.render(<MobileTimeTracker {...p} searchOpen />));
   expect(host.textContent).not.toContain("Pick up again");
@@ -205,15 +209,40 @@ it("completes a description section for a new activity while preserving its chos
   await React.act(async () => { document.querySelector("form")!.dispatchEvent(new Event("submit", {bubbles:true,cancelable:true})); });
   expect(p.onStart).toHaveBeenCalledWith(expect.objectContaining({projectId:31, description:"New activity - Sample roadmap"}));
 });
-it("ranks cached descriptions by frequency with their project combinations", async () => {
+it("ranks only mobile starts, breaks ties by recency and searches all timers on input", async () => {
   localStorage.setItem("deeplog_recent_timers", JSON.stringify([
-    {id:101,description:"Occasional work",projectId:null,tagIds:[],usageCount:1},
-    {id:102,description:"Frequent work",projectId:31,tagIds:[51],usageCount:12},
+    {id:101,description:"Desktop only",projectId:null,tagIds:[],usageCount:100},
   ]));
+  const key = mobileHistoryKey(props().account);
+  const frequent = {description:"Frequent work",projectId:31,tagIds:[51,52]};
+  updateMobileStart(key, 102, frequent);
+  updateMobileStart(key, 103, {...frequent,tagIds:[52,51]});
+  updateMobileStart(key, 104, {...frequent,description:"Earlier"});
+  updateMobileStart(key, 105, {...frequent,description:"Later"});
+  updateMobileStart(key, 105, {...frequent,description:"Later"});
+  updateMobileStart(mobileHistoryKey("other-account"), 106, {...frequent,description:"Elsewhere"});
   await React.act(async () => root.render(<MobileTimeTracker {...props()} />));
   await click(button("Start timer"));
-  expect(document.querySelector("#mobile-timer-suggestions button")?.textContent).toContain("Frequent work");
-  expect(document.querySelector("#mobile-timer-suggestions button")?.textContent).toContain("Example project");
+  const labels = () => [...document.querySelectorAll("#mobile-timer-suggestions button")].map(b => b.textContent);
+  expect(labels()).toEqual(["Frequent workExample project","LaterExample project","EarlierExample project"]);
+  await React.act(async () => updateMobileStart(key, 103));
+  expect(labels()[0]).toContain("Later");
+  await setInput(document.querySelector("textarea")!, "Frequent");
+  expect(labels()[0]).toContain("Frequent work");
+  await setInput(document.querySelector("textarea")!, "Desk");
+  expect(labels()[0]).toContain("Desktop only");
+  await setInput(document.querySelector("textarea")!, "");
+  expect(labels()).toHaveLength(3);
+});
+
+it("learns a blank mobile start's later description without importing desktop rows", async () => {
+  const key = mobileHistoryKey(props().account);
+  updateMobileStart(key, entry.id, {description:"",projectId:null,tagIds:[]});
+  refreshMobileStarts(key, [entry, {...entry,id:200,description:"Other activity"}]);
+  await React.act(async () => root.render(<MobileTimeTracker {...props()} entries={[]} />));
+  await click(button("Start timer"));
+  expect(document.querySelectorAll("#mobile-timer-suggestions button")).toHaveLength(1);
+  expect(document.querySelector("#mobile-timer-suggestions button")?.textContent).toContain(entry.description);
 });
 
 
@@ -300,6 +329,11 @@ it("fills the visible screen for new and past timers and stays above the keyboar
 
 it("pages new-timer activities, items and contexts in tens and resets on search and reopen", async () => {
   const { updateRecentTimersCache } = await import("./src/lib/recent-timers-cache");
+  for (let index = 0; index < 25; index++) {
+    updateMobileStart(mobileHistoryKey(props().account), 100 + index, {
+      description: `Task ${index} - Detail ${index} - Context ${index}`, projectId: 31, tagIds: [],
+    });
+  }
   updateRecentTimersCache(Array.from({ length: 25 }, (_, index) => ({
     id: 100 + index, description: `Task ${index} - Detail ${index} - Context ${index}`, project_id: 31, tag_ids: [],
   })));

@@ -10,7 +10,8 @@ const table = readFileSync(new URL("./src/components/time-tracker-table.tsx", im
 const action = table.slice(table.indexOf("  const startNewTimeEntry ="), table.indexOf("  const handleCopyAndStartEntry ="));
 const compiled = ts.transpileModule(action, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 
-it.each(["toggl", "deeplog"])("reads queued desktop edits when the %s POST can start", async backend => {
+it.each(["toggl", "deeplog"])("reads queued desktop edits when the %s POST can start and attributes only confirmed mobile starts", async backend => {
+  let mobile = true;
   vi.useFakeTimers();
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
@@ -22,7 +23,10 @@ it.each(["toggl", "deeplog"])("reads queued desktop edits when the %s POST can s
     protectEntryTransition: () => () => {},
     traceSaveStage: () => () => {},
     browserTrackingBackend: () => backend,
-    isMobileTrackingLayout: () => false,
+    isMobileTrackingLayout: () => mobile,
+    bulkAccount: "example-account",
+    mobileHistoryKey: (account: string) => account,
+    updateMobileStart: vi.fn(),
     CURRENT_TIMER_RESOURCE: -9000000000000000,
     React: { useCallback: (callback: unknown) => callback },
     console: { log: vi.fn(), error: vi.fn() },
@@ -53,6 +57,7 @@ it.each(["toggl", "deeplog"])("reads queued desktop edits when the %s POST can s
   const start = new Function(...Object.keys(context), `${compiled}; return startNewTimeEntry;`)(...Object.values(context));
   try {
     start("First", undefined, undefined, undefined, undefined, false);
+    mobile = false;
     const first = commits[0]();
     await vi.waitFor(() => expect(writes).toHaveLength(1));
     start("Second", undefined, undefined, undefined, undefined, false);
@@ -63,8 +68,12 @@ it.each(["toggl", "deeplog"])("reads queued desktop edits when the %s POST can s
     const stoppedSecond = timeEntriesRef.current.find(entry => entry.id === secondId)!;
     timeEntriesRef.current = timeEntriesRef.current.map(entry => entry.id === secondId ? { ...entry, description: "Updated while queued" } : entry);
     expect(writes).toHaveLength(1);
+    expect(context.updateMobileStart).not.toHaveBeenCalled();
     release();
     await Promise.all([first, second]);
+    expect(context.updateMobileStart).toHaveBeenCalledExactlyOnceWith(
+      "example-account", 1, expect.objectContaining({ description: "First" })
+    );
     expect(writes[1]).toMatchObject({ stop: stoppedSecond.stop, description: "Updated while queued" });
     expect(timeEntriesRef.current.filter(entryState.isRunningTimeEntry)).toHaveLength(1);
   } finally { release(); vi.useRealTimers(); }
