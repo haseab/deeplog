@@ -291,7 +291,7 @@ it("cancels autocomplete and project/tag draft changes together",async()=>{
 
 
 it("uses the project color in the picker and suggestions and keeps actions out of the header", async () => {
-  const p = props(); p.actions = <button aria-label="Extra entry actions">More</button> as any;
+  const p = { ...props(), actions: <button aria-label="Extra entry actions">More</button> };
   await React.act(async () => root.render(<MobileEntryCard {...p}/>));
   await click("Edit entry");
   const drawer = document.querySelector<HTMLElement>("[data-mobile-entry-drawer]")!;
@@ -533,7 +533,7 @@ it("ticks the running editor with green digit animation without saving", async (
  const end=document.querySelector<HTMLInputElement>('[aria-label="End seconds"]')!;
  const duration=document.querySelector<HTMLInputElement>('[aria-label="Duration seconds"]')!;
  expect(end.value).toBe("13");expect(duration.value).toBe("13");
- const animate=vi.fn((..._args: unknown[])=>({cancel:vi.fn()}));Object.defineProperty(duration.parentElement!.querySelector('[data-time-digit-display]'),"animate",{value:animate,configurable:true});
+ const animate=vi.fn<(...args: unknown[]) => {cancel: () => void}>(()=>({cancel:vi.fn()}));Object.defineProperty(duration.parentElement!.querySelector('[data-time-digit-display]'),"animate",{value:animate,configurable:true});
  now+=1000;
  await React.act(async()=>{await new Promise(resolve=>setTimeout(resolve,1050));});
  expect(end.value).toBe("14");expect(duration.value).toBe("14");
