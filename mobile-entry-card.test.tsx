@@ -2,6 +2,7 @@
 import * as React from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { SyncQueueManager } from "./src/lib/sync-queue";
 import { MobileEntryCard } from "./src/components/mobile-entry-card";
 import * as suggestionsModule from "./src/lib/mobile-timer-suggestions";
 import { parseHumanDuration } from "./src/lib/human-duration";
@@ -831,4 +832,26 @@ it("shows used and remaining characters below the first visual line and hides th
     expect(document.querySelector('[data-testid="description-character-counter"]')?.textContent).toContain("1 over limit");
     expect(input.value).toHaveLength(3001);
   } finally { rect.mockRestore(); }
+});
+
+it("keeps a backdated timer edit open through confirmation and a fresh server row", async () => {
+  const queue = new SyncQueueManager();
+  const p = props();
+  const running = { ...entry, start: new Date(Date.parse(entry.stop) - 120_000).toISOString(), stop: "", duration: -1 };
+  const render = (row: TimeEntry) => React.act(async () => {
+    root.render(<MobileEntryCard {...p} key={queue.entryKey(row)} entry={row} />);
+  });
+  await render({ ...running, id: -1, tempId: -1 });
+  await click("Entry options");
+  await change("Start minutes", "23");
+  const minutes = () => document.querySelector<HTMLInputElement>('[aria-label="Start minutes"]');
+  const input = minutes()!;
+  expect(input.value).toBe("23");
+  queue.registerIdMapping(-1, running.id);
+  await render({ ...running, tempId: -1 });
+  await render(running);
+  expect(minutes()).toBe(input);
+  expect(minutes()?.value).toBe("23");
+  await render({ ...running, id: 42 });
+  expect(minutes()).toBeNull();
 });

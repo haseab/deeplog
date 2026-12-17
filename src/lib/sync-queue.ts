@@ -43,6 +43,14 @@ export class SyncQueueManager {
   // Map of temp ID -> real ID (once known)
   private idMap: Map<number, number> = new Map();
 
+  // Server snapshots omit tempId. Keep the original React key for this
+  // queue's lifetime, independently of redirects from combined entries.
+  private readonly createdKeys = new Map<number, number>();
+
+  entryKey(entry: { id: number; tempId?: number }): number {
+    return entry.tempId ?? this.createdKeys.get(entry.id) ?? entry.id;
+  }
+
   // Map of entry ID -> sync status
   private syncStatusMap: Map<number, SyncStatus> = new Map();
 
@@ -73,6 +81,7 @@ export class SyncQueueManager {
    */
   registerIdMapping(tempId: number, realId: number): void {
     this.idMap.set(tempId, realId);
+    if (this.isTempId(tempId) && realId > 0) this.createdKeys.set(realId, tempId);
 
     // Move queued operations from temp ID to real ID key
     const queuedOps = this.queue.get(tempId);
@@ -330,6 +339,7 @@ export class SyncQueueManager {
   clear(): void {
     this.queue.clear();
     this.idMap.clear();
+    this.createdKeys.clear();
     this.syncStatusMap.clear();
   }
 

@@ -1576,7 +1576,6 @@ const MemoizedTableRow = React.memo(
     mobileStartsLocked?: boolean;
   }) {
     useTrackerRender("row",{entry,selection:selectedCell,hover:hoveredRowIndex,sync:syncStatus,projects,tags:availableTags,layout:isFullscreen,callbacks:onDescriptionSave,neighbors:previousEntries});
-    const stableEntryKey = entry.tempId ?? entry.id;
     const mobileProjectSelectorRef = React.useRef<{ open: () => void }>(null);
     const desktopProjectSelectorRef = React.useRef<ProjectSelectorHandle>(null);
 
@@ -1607,7 +1606,6 @@ const MemoizedTableRow = React.memo(
       <>
         {/* Mobile View */}
         <TableRow
-          key={`${stableEntryKey}-mobile`}
           data-entry-id={entry.id}
           onClickCapture={reviewPending}
           onDoubleClickCapture={reviewPending}
@@ -1660,7 +1658,6 @@ const MemoizedTableRow = React.memo(
 
         {/* Desktop View */}
         <TableRow
-          key={stableEntryKey}
           data-entry-id={entry.id}
           onClickCapture={reviewPending}
           onDoubleClickCapture={reviewPending}
@@ -9187,7 +9184,7 @@ export function TimeTrackerTable({
         onKeyDown={event => { if (contextId && ["PageUp", "PageDown", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) setContextScrollEnabled(true); }}
       >
         {mobileTimer.isMobile && mobileCurrent && <MobileEntryCard
-          key={`current-editor-${mobileCurrent.tempId ?? mobileCurrent.id}`}
+          key={`current-editor-${syncQueueRef.current.entryKey(mobileCurrent)}`}
           ref={currentEditorRef} hideTrigger entry={mobileCurrent} previousEntries={decryptedEntries}
           projects={projects} tags={availableTags} timeZone={timeZone}
           selected={false} selectionMode={false} descriptionLocked={encryption.isE2EEEnabled && !encryption.isUnlocked}
@@ -9430,8 +9427,7 @@ export function TimeTrackerTable({
                     !searchMode && rowIndex > 0 ? decryptedEntries[rowIndex - 1] : null;
 
                   return (
-                    <React.Fragment key={entry.tempId ?? entry.id}>{descriptionDrafts?.drafts.get(entry.id)?.status!=="conflict"&&<MemoizedTableRow
-                      key={entry.tempId ?? entry.id}
+                    <React.Fragment key={syncQueueRef.current.entryKey(entry)}>{descriptionDrafts?.drafts.get(entry.id)?.status!=="conflict"&&<MemoizedTableRow
                       entry={entry}
                       timeZone={timeZone}
                       rowIndex={rowIndex}
