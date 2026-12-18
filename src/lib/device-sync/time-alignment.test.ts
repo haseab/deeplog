@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { entrySaveFeedback } from "../save-feedback";
+import { alignedEntry } from "../entry-time-rollback";
 import { saveTimeAlignment } from "../time-alignment";
 import { baseline, localProtections, observeEntries, selectBaselineAccount } from "./local";
 import { entryVersion } from "./model";
@@ -84,4 +85,37 @@ it("retains every local version and its original baseline when another session r
   expect(localProtections(namespace).filter(row => row.state === "active")).toHaveLength(3);
   expect(baseline(41)).toEqual(entries[0]);
   for (const {id} of entries) expect(entrySaveFeedback(id)?.message).toContain("Another editing session on this device");
+});
+
+it("keeps a rounded neighbor out of the pending drafts and atomic alignment", async () => {
+  const fetch = server();
+  vi.stubGlobal("fetch", fetch);
+  const earlier = { ...entries[0], start: "2026-01-01T10:00:00.200Z", stop: "2026-01-01T11:00:00Z" };
+  const edited = { ...entries[1], stop: "2026-01-01T12:00:00Z" };
+  const running = { ...entries[2], stop: "", duration: -1 };
+  const before = [running, edited, earlier];
+  observeEntries(before);
+  const boundary = "2026-01-01T11:56:00.001Z";
+  const after = [
+    alignedEntry(running, { ...running, start: boundary }),
+    alignedEntry(edited, { ...edited, stop: boundary }),
+    alignedEntry(earlier, { ...earlier, stop: new Date(edited.start).toISOString(), duration: 3599 }),
+  ];
+  expect(after[2]).toBe(earlier);
+  const patches = after.filter((row, index) => row !== before[index])
+    .map(({ id, start, stop }) => ({ id, start, stop: stop || null }));
+  await saveTimeAlignment(patches, NATIVE_TRACKING_TOKEN);
+  expect(localProtections(namespace).some(row => row.entryId === earlier.id)).toBe(false);
+  const writes = fetch.mock.calls.filter(([url]) => url === "/api/time-entries/align");
+  expect(writes).toHaveLength(1);
+  expect(JSON.parse(String(writes[0][1].body)).rows).toMatchObject([
+    { id: running.id, start: boundary, stop: null },
+    { id: edited.id, stop: boundary },
+  ]);
+});
+
+it("preserves subsecond boundary changes even if duration rounds to the same second", () => {
+  const original = { start: entries[0].start, stop: "2026-01-01T11:00:00Z", duration: 3600 };
+  const moved = { ...original, stop: "2026-01-01T11:00:00.001Z" };
+  expect(alignedEntry(original, moved)).toBe(moved);
 });

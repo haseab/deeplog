@@ -1,9 +1,12 @@
 import type { TimeEntry } from "@/types";
 
-export function sameEntryTimes(a: TimeEntry, b: TimeEntry) {
-  return Date.parse(a.start) === Date.parse(b.start) &&
-    (a.stop ? Date.parse(a.stop) : null) === (b.stop ? Date.parse(b.stop) : null) &&
-    (a.stop ? a.duration === b.duration : a.duration < 0 && b.duration < 0);
+// Alignment writes only start and stop. Analytics can round a fractional
+// second differently from the editor, even for an already aligned neighbor.
+export function alignedEntry<T extends Pick<TimeEntry, "start" | "stop">>(original: T, proposed: T): T {
+  const sameStart = Date.parse(original.start) === Date.parse(proposed.start);
+  const sameStop = (original.stop ? Date.parse(original.stop) : null) ===
+    (proposed.stop ? Date.parse(proposed.stop) : null);
+  return sameStart && sameStop ? original : proposed;
 }
 
 /** Undo an alignment without restoring a stale snapshot of the whole timeline. */

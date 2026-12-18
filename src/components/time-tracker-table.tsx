@@ -5,7 +5,7 @@ import { TRACKING_PUSH_ENABLED } from "@/lib/cross-device-sync";
 import { useTrackingChanges } from "@/hooks/use-tracking-changes";
 import { mergeTrackingChanges, type TrackingChanges } from "@/lib/tracking-changes";
 import {useTrackerPerformance,useTrackerRender} from "@/lib/tracker-performance";
-import { sameEntryTimes, restoreEntryTimes } from "@/lib/entry-time-rollback";
+import { alignedEntry, restoreEntryTimes } from "@/lib/entry-time-rollback";
 import { traceSaveStage } from "../lib/save-trace";
 import { useSaveStatusDiagnostics } from "../hooks/use-save-status-diagnostics";
 import { useTimelineToolbar } from "@/hooks/use-timeline-toolbar";
@@ -4112,23 +4112,23 @@ export function TimeTrackerTable({
         const updatedEntries = currentEntries.map((e) => {
           if (e.id === entryId) {
             // Update current entry
-            return {
+            return alignedEntry(e, {
               ...e,
               start: newStart.toISOString(),
               stop: newEnd ? newEnd.toISOString() : "",
               duration: newDuration,
-            };
+            });
           }
 
           // Align the previous entry's end to the current entry's start.
           if (shouldAdjustPrevious && prevEntry && e.id === prevEntry.id) {
             const prevStart = new Date(prevEntry.start);
             const newPrevDuration = Math.floor((newStart.getTime() - prevStart.getTime()) / 1000);
-            return {
+            return alignedEntry(e, {
               ...e,
               stop: newStart.toISOString(),
               duration: newPrevDuration,
-            };
+            });
           }
 
           // Align the next entry's start to the current entry's end.
@@ -4137,20 +4137,17 @@ export function TimeTrackerTable({
             const newNextDuration = nextStop
               ? Math.floor((nextStop.getTime() - newEnd!.getTime()) / 1000)
               : nextEntry.duration;
-            return {
+            return alignedEntry(e, {
               ...e,
               start: newEnd!.toISOString(),
               duration: newNextDuration,
-            };
+            });
           }
 
           return e;
         });
 
-        const changedEntries = updatedEntries.filter((updated, index) => {
-          const original = currentEntries[index];
-          return !sameEntryTimes(updated,original);
-        });
+        const changedEntries = updatedEntries.filter((updated, index) => updated !== currentEntries[index]);
         if (!changedEntries.length) return currentEntries;
         const changedIds = new Set(changedEntries.map(entry => entry.id));
         const sessionToken = localStorage.getItem("toggl_session_token");
@@ -4174,14 +4171,16 @@ export function TimeTrackerTable({
           ? "Start time adjusted."
           : "Duration updated.";
 
+        // The edited row can already be aligned while a neighbor moves.
+        const ownerId = changedIds.has(entryId) ? entryId : changedEntries[0].id;
         queueEntryMutation(
           message,
-          entryId,
+          ownerId,
           () => setTimeEntries(current => restoreEntryTimes(current,originalEntries,[...changedIds])),
           () => saveTimeAlignment(changedEntries.map(entry => ({ id: syncQueueRef.current.getRealId(entry.id)??entry.id, start: entry.start, stop: entry.stop || null })), sessionToken || ""),
           undefined,
           "time-alignment",
-          [...changedIds].filter(id => id !== entryId),
+          [...changedIds].filter(id => id !== ownerId),
           reverseTimes(originalEntries, updatedEntries, [...changedIds])
         );
 
