@@ -83,7 +83,7 @@ export function TimeEditor({
   const endTimeSecondsRef = React.useRef<HTMLInputElement>(null);
 
   // Notify parent of editing state changes
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     onEditingChange?.(isOpen, editorInstanceId);
   }, [isOpen, onEditingChange, editorInstanceId]);
 
@@ -98,8 +98,8 @@ export function TimeEditor({
     [editorInstanceId]
   );
 
-  // Initialize values when opening
-  React.useEffect(() => {
+  // Initialize values before the popover selects the hours field.
+  React.useLayoutEffect(() => {
     if (isOpen) {
       const start = getZonedParts(startTime, timeZone);
       setStartDateValue(formatDateInTimeZone(startTime, timeZone));
@@ -124,12 +124,6 @@ export function TimeEditor({
       setEndDisambiguation(null);
       setStartIsAmbiguous(false);
       setEndIsAmbiguous(false);
-
-      // Focus the start time hours input first
-      setTimeout(() => {
-        startTimeHoursRef.current?.focus();
-        startTimeHoursRef.current?.select();
-      }, 100);
     }
   }, [isOpen, startTime, endTime, timeZone]);
 
@@ -582,52 +576,38 @@ export function TimeEditor({
         if (field === "startMinutes") {
           e.preventDefault();
           e.stopPropagation();
-          setTimeout(() => {
-            startTimeHoursRef.current?.focus();
-            startTimeHoursRef.current?.select();
-          }, 0);
+          startTimeHoursRef.current?.focus();
+          startTimeHoursRef.current?.select();
         } else if (field === "startSeconds") {
           e.preventDefault();
           e.stopPropagation();
-          setTimeout(() => {
-            startTimeMinutesRef.current?.focus();
-            startTimeMinutesRef.current?.select();
-          }, 0);
+          startTimeMinutesRef.current?.focus();
+          startTimeMinutesRef.current?.select();
         } else if (field === "endHours") {
           e.preventDefault();
           e.stopPropagation();
-          setTimeout(() => {
-            startTimeSecondsRef.current?.focus();
-            startTimeSecondsRef.current?.select();
-          }, 0);
+          startTimeSecondsRef.current?.focus();
+          startTimeSecondsRef.current?.select();
         } else if (field === "endMinutes") {
           e.preventDefault();
           e.stopPropagation();
-          setTimeout(() => {
-            endTimeHoursRef.current?.focus();
-            endTimeHoursRef.current?.select();
-          }, 0);
+          endTimeHoursRef.current?.focus();
+          endTimeHoursRef.current?.select();
         } else if (field === "endSeconds") {
           e.preventDefault();
           e.stopPropagation();
-          setTimeout(() => {
-            endTimeMinutesRef.current?.focus();
-            endTimeMinutesRef.current?.select();
-          }, 0);
+          endTimeMinutesRef.current?.focus();
+          endTimeMinutesRef.current?.select();
         } else if (field === "startDate") {
           e.preventDefault();
           e.stopPropagation();
-          setTimeout(() => {
-            endTimeSecondsRef.current?.focus();
-            endTimeSecondsRef.current?.select();
-          }, 0);
+          endTimeSecondsRef.current?.focus();
+          endTimeSecondsRef.current?.select();
         } else if (field === "endDate") {
           e.preventDefault();
           e.stopPropagation();
-          setTimeout(() => {
-            startDateInputRef.current?.focus();
-            startDateInputRef.current?.select();
-          }, 0);
+          startDateInputRef.current?.focus();
+          startDateInputRef.current?.select();
         } else if (field === "startHours") {
           // Shift+Tab from first field: close and navigate to previous cell
           e.preventDefault();
@@ -753,7 +733,12 @@ export function TimeEditor({
         </Button>
       </PopoverTrigger>
       <PopoverContent
-        data-row-editor-content="true"
+        rowEditor
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          startTimeHoursRef.current?.focus();
+          startTimeHoursRef.current?.select();
+        }}
         className="w-auto p-4 border-border/60"
         align="start"
         side="bottom"

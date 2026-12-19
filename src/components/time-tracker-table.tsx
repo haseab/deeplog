@@ -278,8 +278,8 @@ const MemoizedActionsMenu = React.memo(ActionsMenu, (prevProps, nextProps) => {
 });
 
 // Memoized TableCell wrappers to prevent cell re-renders when only selectedCell changes for other cells
-// Row positions must invalidate every cell: click handlers capture rowIndex even
-// when the entry data and selection appearance stay unchanged after a reorder.
+// Cell selection styles use the row's render snapshot. Event handlers resolve
+// positions against the committed list, even if the row skipped a render.
 const MemoizedProjectCell = React.memo(
   function MemoizedProjectCell({
     entry,
@@ -713,6 +713,8 @@ const MemoizedDurationCell = React.memo(
     onDurationChangeWithForcePush,
     onDurationChangeWithStartTimeAdjustmentAndForcePush,
     setIsEditingCell,
+    navigateToNextCell,
+    navigateToPrevCell,
     navigateToAdjacentRow,
     prevEntryEnd,
     nextEntryStart,
@@ -746,6 +748,8 @@ const MemoizedDurationCell = React.memo(
             onDurationChangeWithStartTimeAdjustmentAndForcePush(entry.id)(newDuration)
           }
           onEditingChange={(editing, instanceId) => setIsEditingCell(entry.id, editing, "duration", instanceId)}
+          onNavigateNext={navigateToNextCell}
+          onNavigatePrev={navigateToPrevCell}
           onNavigateVertical={navigateToAdjacentRow}
           prevEntryEnd={prevEntryEnd}
           nextEntryStart={nextEntryStart}
@@ -1431,6 +1435,34 @@ const MemoizedPinnedEntries = React.memo(function MemoizedPinnedEntries({
   );
 });
 
+type RowLocation = { index: number; id: number };
+
+function useRowLocation(entries: TimeEntry[], queue: SyncQueueManager) {
+  const locations = React.useRef(new Map<number, RowLocation>());
+  // Publish after commit so an interrupted render cannot redirect a click.
+  // Use the React key, which survives a temporary ID becoming a server ID.
+  React.useLayoutEffect(() => {
+    const next = new Map<number, RowLocation>();
+    entries.forEach((entry, index) => {
+      next.set(queue.entryKey(entry), { index, id: entry.id });
+    });
+    locations.current = next;
+  }, [entries, queue]);
+  return React.useCallback((key: number) => locations.current.get(key), []);
+}
+
+// A draft acknowledgement replaces getCurrentEntries and therefore the
+// copy/start callback. Rows only invoke it from events, never during render.
+function useRowStart(handler: (entry: TimeEntry, minutesAgo?: number) => void) {
+  const latest = React.useRef(handler);
+  React.useLayoutEffect(() => {
+    latest.current = handler;
+  }, [handler]);
+  return React.useCallback((entry: TimeEntry, minutesAgo?: number) => {
+    latest.current(entry, minutesAgo);
+  }, []);
+}
+
 const MemoizedTableRow = React.memo(
   function TableRowComponent({
     entry,
@@ -1439,8 +1471,11 @@ const MemoizedTableRow = React.memo(
     previousEntries,
     nextEntryStart,
     selectedCell,
-    onSelectCell,
-    onCheckboxToggle,
+    rowKey,
+    mobileLayout,
+    locateRow,
+    onSelectCell: selectCell,
+    onCheckboxToggle: toggleCheckbox,
     selectedRows,
     hoveredRowIndex,
     onRowMouseEnter,
@@ -1499,6 +1534,9 @@ const MemoizedTableRow = React.memo(
     hoveredRowIndex: number | null;
     onSelectCell: (rowIndex: number, cellIndex: number) => void;
     onCheckboxToggle: (rowIndex: number, shiftKey: boolean) => void;
+    rowKey: number;
+    mobileLayout: boolean;
+    locateRow: (key: number) => RowLocation | undefined;
     onRowMouseEnter: (rowIndex: number) => void;
     onRowMouseLeave: () => void;
     onDescriptionSave: (entryId: number) => (newDescription: string, notify?: boolean, undoDescription?: string) => void;
@@ -1579,6 +1617,27 @@ const MemoizedTableRow = React.memo(
     promptDescription?: boolean;
   }) {
     useTrackerRender("row",{entry,selection:selectedCell,hover:hoveredRowIndex,sync:syncStatus,projects,tags:availableTags,layout:isFullscreen,callbacks:onDescriptionSave,neighbors:previousEntries});
+    // Child cells may retain a callback from before a prepend or combine.
+    // Ignore their captured index and drop events for removed entries.
+    const onSelectCell = (_index: number, column: number) => {
+      const row = locateRow(rowKey);
+      if (row) selectCell(row.index, column);
+    };
+    const onCheckboxToggle = (_index: number, shift: boolean) => {
+      const row = locateRow(rowKey);
+      if (row) toggleCheckbox(row.index, shift);
+    };
+    const enterRow = () => {
+      const row = locateRow(rowKey);
+      if (row) onRowMouseEnter(row.index);
+    };
+    const leaveDescription = () => {
+      const row = locateRow(rowKey);
+      if (row) navigateFromDescription(row.id, row.index);
+    };
+
+    // Preserve the drawer and its draft across a resize until it closes.
+    const [mobileEditing, setMobileEditing] = React.useState(false);
     const mobileProjectSelectorRef = React.useRef<{ open: () => void }>(null);
     const desktopProjectSelectorRef = React.useRef<ProjectSelectorHandle>(null);
 
@@ -1608,7 +1667,7 @@ const MemoizedTableRow = React.memo(
     return (
       <>
         {/* Mobile View */}
-        <TableRow
+        {(mobileLayout || mobileEditing) && <TableRow
           data-entry-id={entry.id}
           onClickCapture={reviewPending}
           onDoubleClickCapture={reviewPending}
@@ -1622,7 +1681,7 @@ const MemoizedTableRow = React.memo(
             isInSelectedRange &&
               "bg-foreground/5 ring-1 ring-inset ring-foreground/60"
           )}
-          onMouseEnter={() => onRowMouseEnter(rowIndex)}
+          onMouseEnter={enterRow}
           onMouseLeave={onRowMouseLeave}
           onPointerDownCapture={() => onSelectCell(rowIndex, selectedCell?.rowIndex === rowIndex ? selectedCell.cellIndex : (isFullscreen ? 2 : 1))}
           onFocusCapture={() => onSelectCell(rowIndex, selectedCell?.rowIndex === rowIndex ? selectedCell.cellIndex : (isFullscreen ? 2 : 1))}
@@ -1643,6 +1702,7 @@ const MemoizedTableRow = React.memo(
               onSplit={() => onSplit(entry)} onCombine={() => onCombine(entry)}
               onStart={minutesAgo => onStartEntry(entry, minutesAgo)} onStop={() => onStopTimer(entry)}
               onEditing={(field, open, instance) => {
+                setMobileEditing(open);
                 if (field === "time") setIsTimeEditorOpen(entry.id, open, instance);
                 else if (field === "project") setIsProjectSelectorOpen(entry.id, open, instance);
                 else if (field === "tags") setIsTagSelectorOpen(entry.id, open, instance);
@@ -1658,11 +1718,12 @@ const MemoizedTableRow = React.memo(
             />
             {aiSummaryStatus && <p className="px-9 pb-2 text-xs text-muted-foreground">{aiSummaryStatus === "processing" ? "Generating summary…" : aiSummaryStatus === "updated" ? "Summary updated" : "Summary failed"}</p>}
           </TableCell>
-        </TableRow>
+        </TableRow>}
 
         {/* Desktop View */}
         <TableRow
           data-entry-id={entry.id}
+          data-keyboard-selected={selectedCell?.rowIndex === rowIndex || undefined}
           onClickCapture={reviewPending}
           onDoubleClickCapture={reviewPending}
           onKeyDownCapture={reviewPending}
@@ -1674,7 +1735,7 @@ const MemoizedTableRow = React.memo(
             isInSelectedRange &&
               "bg-foreground/5 ring-1 ring-inset ring-foreground/60"
           )}
-          onMouseEnter={() => onRowMouseEnter(rowIndex)}
+          onMouseEnter={enterRow}
           onMouseLeave={onRowMouseLeave}
         >
           <TableCell className="px-2 w-8 md:table-cell hidden">
@@ -1738,9 +1799,7 @@ const MemoizedTableRow = React.memo(
                 onSelectCell={onSelectCell}
                 onDescriptionSave={onDescriptionSave}
                 setIsEditingCell={setIsEditingCell}
-                navigateToNextCell={() =>
-                  navigateFromDescription(entry.id, rowIndex)
-                }
+                navigateToNextCell={leaveDescription}
                 navigateToAdjacentRow={navigateToAdjacentRow}
                 projects={projects}
                 availableTags={availableTags}
@@ -1771,9 +1830,7 @@ const MemoizedTableRow = React.memo(
                 onSelectCell={onSelectCell}
                 onDescriptionSave={onDescriptionSave}
                 setIsEditingCell={setIsEditingCell}
-                navigateToNextCell={() =>
-                  navigateFromDescription(entry.id, rowIndex)
-                }
+                navigateToNextCell={leaveDescription}
                 navigateToAdjacentRow={navigateToAdjacentRow}
                 projects={projects}
                 availableTags={availableTags}
@@ -1839,6 +1896,8 @@ const MemoizedTableRow = React.memo(
               onDurationChangeWithStartTimeAdjustmentAndForcePush
             }
             setIsEditingCell={setIsEditingCell}
+            navigateToNextCell={navigateToNextCell}
+            navigateToPrevCell={navigateToPrevCell}
             navigateToAdjacentRow={navigateToAdjacentRow}
             prevEntryEnd={prevEntryEnd}
             nextEntryStart={nextEntryStart}
@@ -1949,7 +2008,8 @@ const MemoizedTableRow = React.memo(
       (prevEntry.tag_ids?.length || 0) === (nextEntry.tag_ids?.length || 0) &&
       (prevEntry.tag_ids || []).every((id, i) => id === (nextEntry.tag_ids || [])[i]);
 
-    const rowIndexEqual = prevProps.rowIndex === nextProps.rowIndex;
+    // Only visible checkboxes render the numeric position (accessible label).
+    const positionLabelChanged = nextShouldShow && prevProps.rowIndex !== nextProps.rowIndex;
 
     const previousEntriesEqual = (prevProps.previousEntries?.length ?? 0) === (nextProps.previousEntries?.length ?? 0) &&
       (prevProps.previousEntries ?? []).every((entry, index) => entry === nextProps.previousEntries?.[index]);
@@ -2006,7 +2066,8 @@ const MemoizedTableRow = React.memo(
 
     const shouldNotRerender =
       entryEqual &&
-      rowIndexEqual &&
+      prevProps.mobileLayout === nextProps.mobileLayout &&
+      !positionLabelChanged &&
       prevEntryEndEqual &&
       previousEntriesEqual &&
       nextEntryStartEqual &&
@@ -2049,7 +2110,7 @@ const MemoizedTableRow = React.memo(
     ) {
       const changedProps = [];
       if (!entryEqual) changedProps.push("entry");
-      if (!rowIndexEqual) changedProps.push("rowIndex");
+      if (positionLabelChanged) changedProps.push("rowIndex");
       if (!prevEntryEndEqual) changedProps.push("prevEntryEnd");
       if (!nextEntryStartEqual) changedProps.push("nextEntryStart");
       if (!isPinnedEqual) changedProps.push("isPinned");
@@ -2868,6 +2929,7 @@ export function TimeTrackerTable({
 
   // Sync queue manager for handling operations on temp IDs
   const syncQueueRef = React.useRef<SyncQueueManager>(new SyncQueueManager());
+  const locateRow = useRowLocation(decryptedEntries, syncQueueRef.current);
   const activeSyncAbortControllerRef = React.useRef<AbortController | null>(
     null
   );
@@ -5591,9 +5653,9 @@ export function TimeTrackerTable({
       // Select the new entry for immediate editing (description cell)
       // In fullscreen: cellIndex 2 (Date, Project, Description)
       // In normal mode: cellIndex 1 (Date, Description)
-      if (focusDescription) setTimeout(() => {
+      if (focusDescription) {
         setSelectedCell({ rowIndex: 0, cellIndex: isFullscreen ? 2 : 1 });
-      }, 50);
+      }
 
       // Capture the layout before queueing. Desktop edits made during Undo
       // belong in the POST even if the viewport changes before dispatch.
@@ -5953,6 +6015,8 @@ export function TimeTrackerTable({
     },
     [startNewTimeEntry, encryption, getCurrentEntries]
   );
+
+  const startFromRow = useRowStart(handleCopyAndStartEntry);
 
   const handleStopTimer = React.useCallback(async (entry: TimeEntry, onUndo?: () => void) => {
     auditTimer("stop-requested", entry.id, { temporary: entry.id < 0 });
@@ -6571,128 +6635,20 @@ export function TimeTrackerTable({
         return;
       }
 
-      // Use requestAnimationFrame to defer DOM queries to next tick
-      requestAnimationFrame(() => {
-        // Column mapping depends on fullscreen mode
-        // Normal mode: Date(0), Description(1), Project(2), Tags(3), Time(4), Duration(5), Actions(6)
-        // Fullscreen mode: Date(0), Project(1), Description(2), Tags(3), Time(4), Duration(5), Actions(6)
-
-        if (isFullscreen) {
-          switch (cellIndex) {
-            case 1: // Project (fullscreen)
-              // In fullscreen, use the desktop view (not mobile view)
-              const projectElementFS = document.querySelector(
-                `[data-entry-id="${entry.id}"]:not(.md\\:hidden) [data-testid="project-selector"]`
-              ) as HTMLElement;
-              if (projectElementFS) {
-                projectElementFS.click();
-              }
-              break;
-            case 2: // Description (fullscreen)
-              // In fullscreen, use the desktop view (not mobile view)
-              const descriptionElementFS = document.querySelector(
-                `[data-entry-id="${entry.id}"]:not(.md\\:hidden) [data-testid="expandable-description"]`
-              ) as HTMLElement;
-              if (descriptionElementFS) {
-                descriptionElementFS.click();
-              }
-              break;
-            case 3: // Tags (fullscreen)
-              // In fullscreen, use the desktop view (not mobile view)
-              const tagElementFS = document.querySelector(
-                `[data-entry-id="${entry.id}"]:not(.md\\:hidden) [data-testid="tag-selector"]`
-              ) as HTMLElement;
-              if (tagElementFS) {
-                tagElementFS.click();
-              }
-              break;
-            case 4: // Time (fullscreen)
-              // In fullscreen, use the desktop view (not mobile view)
-              const timeElementFS = document.querySelector(
-                `[data-entry-id="${entry.id}"]:not(.md\\:hidden) [data-testid="time-editor"]`
-              ) as HTMLElement;
-              if (timeElementFS) {
-                timeElementFS.click();
-              }
-              break;
-            case 5: // Duration (fullscreen)
-              // In fullscreen, use the desktop view (not mobile view)
-              const durationElementFS = document.querySelector(
-                `[data-entry-id="${entry.id}"]:not(.md\\:hidden) [data-testid="duration-editor"]`
-              ) as HTMLElement;
-              if (durationElementFS) {
-                durationElementFS.click();
-              }
-              break;
-            case 6: // Actions (fullscreen)
-              // In fullscreen, use the desktop view (not mobile view)
-              const menuElementFS = document.querySelector(
-                `[data-entry-id="${entry.id}"]:not(.md\\:hidden) [data-testid="actions-menu"]`
-              ) as HTMLElement;
-              if (menuElementFS) {
-                menuElementFS.click();
-              }
-              break;
-          }
-        } else {
-          switch (cellIndex) {
-            case 1: // Description (normal)
-              // Query for visible desktop row only (not mobile)
-              const descriptionElement = document.querySelector(
-                `[data-entry-id="${entry.id}"]:not(.md\\:hidden) [data-testid="expandable-description"]`
-              ) as HTMLElement;
-              if (descriptionElement) {
-                descriptionElement.click();
-              }
-              break;
-            case 2: // Project (normal)
-              // Query for visible desktop row only (not mobile)
-              const projectElement = document.querySelector(
-                `[data-entry-id="${entry.id}"]:not(.md\\:hidden) [data-testid="project-selector"]`
-              ) as HTMLElement;
-              if (projectElement) {
-                projectElement.click();
-              }
-              break;
-            case 3: // Tags (normal)
-              // Query for visible desktop row only (not mobile)
-              const tagElement = document.querySelector(
-                `[data-entry-id="${entry.id}"]:not(.md\\:hidden) [data-testid="tag-selector"]`
-              ) as HTMLElement;
-              if (tagElement) {
-                tagElement.click();
-              }
-              break;
-            case 4: // Time (normal)
-              // Query for visible desktop row only (not mobile)
-              const timeElement = document.querySelector(
-                `[data-entry-id="${entry.id}"]:not(.md\\:hidden) [data-testid="time-editor"]`
-              ) as HTMLElement;
-              if (timeElement) {
-                timeElement.click();
-              }
-              break;
-            case 5: // Duration (normal)
-              // Query for visible desktop row only (not mobile)
-              const durationElement = document.querySelector(
-                `[data-entry-id="${entry.id}"]:not(.md\\:hidden) [data-testid="duration-editor"]`
-              ) as HTMLElement;
-              if (durationElement) {
-                durationElement.click();
-              }
-              break;
-            case 6: // Actions (normal)
-              // Query for visible desktop row only (not mobile)
-              const menuElement = document.querySelector(
-                `[data-entry-id="${entry.id}"]:not(.md\\:hidden) [data-testid="actions-menu"]`
-              ) as HTMLElement;
-              if (menuElement) {
-                menuElement.click();
-              }
-              break;
-          }
-        }
-      });
+      const editors = [
+        null,
+        isFullscreen ? "project-selector" : "expandable-description",
+        isFullscreen ? "expandable-description" : "project-selector",
+        "tag-selector",
+        "time-editor",
+        "duration-editor",
+        "actions-menu",
+      ];
+      const editor = editors[cellIndex];
+      if (!editor) return;
+      tableRef.current?.querySelector<HTMLElement>(
+        `tr[data-entry-id="${entry.id}"].md\\:table-row [data-testid="${editor}"]`
+      )?.click();
     },
     [isFullscreen, timeEntriesRef] // Need isFullscreen to determine column mapping
   );
@@ -6711,58 +6667,35 @@ export function TimeTrackerTable({
     [activateCell, isFullscreen, openProject]
   );
 
+  // Keep the callback stable for memoized rows. Only activate a destination
+  // that actually committed, after the previous editor has unmounted.
+  const committedCell = React.useRef(selectedCell);
+  const pendingTab = React.useRef<SelectedCell>(null);
+  React.useLayoutEffect(() => {
+    committedCell.current = selectedCell;
+    const target = pendingTab.current;
+    pendingTab.current = null;
+    if (target && target === selectedCell) {
+      activateCell(target.rowIndex, target.cellIndex);
+    }
+  }, [selectedCell, activateCell]);
+
   const navigateToNextCell = React.useCallback(
     (wrapToSameRow = false) => {
-      // Store current cell info before updating state
-      let shouldAutoOpen = false;
-      let targetRowIndex = 0;
-      let targetCellIndex = 0;
-
-      setSelectedCell((currentSelectedCell) => {
-        if (!currentSelectedCell) return null;
-
-        const maxCellIndex = 6; // 7 columns: checkbox(-1), date(0), project(1), tags(2), description(3), time(4), duration(5), actions(6)
-        const currentEntriesLength = timeEntriesRef.current.length;
-
-        if (currentSelectedCell.cellIndex < maxCellIndex) {
-          const nextCellIndex = currentSelectedCell.cellIndex + 1;
-
-          // Check if we should auto-open project selector (1), tag selector (2), description (3), time editor (4), or duration editor (5)
-          if (
-            nextCellIndex === 1 ||
-            nextCellIndex === 2 ||
-            nextCellIndex === 3 ||
-            nextCellIndex === 4 ||
-            nextCellIndex === 5
-          ) {
-            shouldAutoOpen = true;
-            targetRowIndex = currentSelectedCell.rowIndex;
-            targetCellIndex = nextCellIndex;
-          }
-
-          return {
-            ...currentSelectedCell,
-            cellIndex: nextCellIndex,
-          };
-        } else if (wrapToSameRow) {
-          // When Option+Tab is pressed at the end, wrap to checkbox (-1) of same row
-          targetRowIndex = currentSelectedCell.rowIndex;
-          targetCellIndex = -1;
-          return { rowIndex: currentSelectedCell.rowIndex, cellIndex: -1 };
-        } else if (currentSelectedCell.rowIndex < currentEntriesLength - 1) {
-          // When wrapping to next row, start at checkbox (-1)
-          return { rowIndex: currentSelectedCell.rowIndex + 1, cellIndex: -1 };
-        }
-
-        return currentSelectedCell; // No change if at the end
-      });
-
-      // Call activateCell AFTER state update, outside the callback
-      if (shouldAutoOpen) {
-        setTimeout(() => activateCell(targetRowIndex, targetCellIndex), 0);
+      const current = committedCell.current;
+      if (!current) return;
+      const { rowIndex, cellIndex } = current;
+      if (cellIndex < 6) {
+        const next = { rowIndex, cellIndex: cellIndex + 1 };
+        if (next.cellIndex >= 1 && next.cellIndex <= 5) pendingTab.current = next;
+        setSelectedCell(next);
+      } else if (wrapToSameRow) {
+        setSelectedCell({ rowIndex, cellIndex: -1 });
+      } else if (rowIndex + 1 < timeEntriesRef.current.length) {
+        setSelectedCell({ rowIndex: rowIndex + 1, cellIndex: -1 });
       }
     },
-    [activateCell, timeEntriesRef]
+    [timeEntriesRef]
   );
 
   const navigateToPrevCell = React.useCallback(() => {
@@ -7926,7 +7859,7 @@ export function TimeTrackerTable({
         const viewportMiddle = containerRect.top + containerRect.height / 2;
         const rows = container.querySelectorAll("[data-entry-id]");
 
-        let targetRowIndex = 0;
+        let targetEntryId: number | undefined;
         let closestDistance = Infinity;
 
         for (let i = 0; i < rows.length; i++) {
@@ -7945,12 +7878,14 @@ export function TimeTrackerTable({
 
             if (distance < closestDistance) {
               closestDistance = distance;
-              targetRowIndex = i;
+              targetEntryId = Number(row.dataset.entryId);
             }
           }
         }
 
-        // Set selector to the row closest to middle, keeping current cell index if possible
+        // An open mobile drawer can keep two DOM rows for one entry.
+        const targetRowIndex = timeEntries.findIndex(entry => entry.id === targetEntryId);
+        if (targetRowIndex < 0) return;
         setSelectedCell({
           rowIndex: targetRowIndex,
           cellIndex: selectedCell?.cellIndex ?? 0,
@@ -9464,11 +9399,15 @@ export function TimeTrackerTable({
                   const nextEntry =
                     !searchMode && rowIndex > 0 ? decryptedEntries[rowIndex - 1] : null;
 
+                  const rowKey = syncQueueRef.current.entryKey(entry);
                   return (
-                    <React.Fragment key={syncQueueRef.current.entryKey(entry)}>{descriptionDrafts?.drafts.get(entry.id)?.status!=="conflict"&&<MemoizedTableRow
+                    <React.Fragment key={rowKey}>{descriptionDrafts?.drafts.get(entry.id)?.status!=="conflict"&&<MemoizedTableRow
                       entry={entry}
                       timeZone={timeZone}
                       rowIndex={rowIndex}
+                      rowKey={rowKey}
+                      mobileLayout={mobileTimer.isMobile}
+                      locateRow={locateRow}
                       previousEntries={searchMode ? undefined : decryptedEntries.slice(rowIndex + 1, rowIndex + 2)}
                       prevEntryEnd={prevEntry?.stop || null}
                       nextEntryStart={nextEntry?.start || null}
@@ -9504,7 +9443,7 @@ export function TimeTrackerTable({
                       onSplit={handleSplit}
                       onCombine={handleCombine}
                       onCombineReverse={handleCombineReverse}
-                      onStartEntry={handleCopyAndStartEntry}
+                      onStartEntry={startFromRow}
                       onStopTimer={handleStopTimer}
                       promptDescription={descriptionPrompt === entry.id && !isRunningTimeEntry(entry)}
                       mobileStartsLocked={encryption.isE2EEEnabled && !encryption.isUnlocked}

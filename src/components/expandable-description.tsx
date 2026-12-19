@@ -58,9 +58,26 @@ interface ExpandableDescriptionProps {
   "data-testid"?: string;
 }
 
-export function ExpandableDescription({
+// Every draft change publishes a new context value. Resolve just this row
+// here so unrelated drafts never rebuild its editor or Markdown preview.
+export function ExpandableDescription(props: ExpandableDescriptionProps) {
+  const drafts = useDescriptionDrafts();
+  const { entryId, description } = props;
+  return <DescriptionEditor
+    {...props}
+    description={entryId === undefined ? description : drafts?.getDescription(entryId, description) ?? description}
+    getDescription={drafts?.getDescription}
+    hasPendingDescriptionToast={drafts?.hasPendingDescriptionToast}
+    offlineDrafting={!!entryId && entryId > 0 && !!drafts}
+  />;
+}
+
+const DescriptionEditor = React.memo(function DescriptionEditor({
   entryId,
-  description: serverDescription,
+  description: snapshot,
+  getDescription,
+  offlineDrafting,
+  hasPendingDescriptionToast,
   onSave,
   onEditingChange,
   onNavigateNext,
@@ -69,16 +86,19 @@ export function ExpandableDescription({
   availableTags = [],
   onRecentTimerSelect,
   "data-testid": dataTestId,
-}: ExpandableDescriptionProps) {
-  const drafts = useDescriptionDrafts();
-  const description = entryId === undefined ? serverDescription : drafts?.getDescription(entryId, serverDescription) ?? serverDescription;
+}: ExpandableDescriptionProps & {
+  getDescription?: (id: number, fallback: string) => string;
+  offlineDrafting: boolean;
+  hasPendingDescriptionToast?: (id: number) => boolean;
+}) {
+  // Closing and immediately reopening can precede the draft publication.
+  const description = entryId === undefined ? snapshot : getDescription?.(entryId, snapshot) ?? snapshot;
   const autosaveRef = React.useRef(onSave);
   autosaveRef.current = onSave;
   React.useEffect(() => {
     recordToastDiagnostic({ event: "editor.mounted", entryId, editor: "description" });
     return () => recordToastDiagnostic({ event: "editor.unmounted", entryId, editor: "description" });
   }, [entryId]);
-  const offlineDrafting = !!entryId && entryId > 0 && !!drafts;
   const editorInstanceId = React.useId();
   const [isEditing, setIsEditing] = React.useState(false);
   const [showLinkDialog, setShowLinkDialog] = React.useState(false);
@@ -128,10 +148,18 @@ export function ExpandableDescription({
     to: number;
   } | null>(null);
 
+  // ProseMirror documents are immutable. Selection, update, autosave and
+  // explicit save can all read the same document in a single keystroke.
+  const markdown = React.useRef<{ doc: Editor["state"]["doc"]; value: string } | null>(null);
+  const pendingFocus = React.useRef<{ from: number; to: number } | "end" | null>(null);
   const getMarkdownContent = React.useCallback(() => {
-    if (!editorRef.current) return "";
-    const html = editorRef.current.getHTML();
-    return descriptionHtmlToMarkdown(html);
+    const editor = editorRef.current;
+    if (!editor) return "";
+    const doc = editor.state.doc;
+    if (markdown.current?.doc !== doc) {
+      markdown.current = { doc, value: descriptionHtmlToMarkdown(editor.getHTML()) };
+    }
+    return markdown.current.value;
   }, []);
 
   const rememberSelection = React.useCallback(() => {
@@ -200,11 +228,15 @@ export function ExpandableDescription({
   }, [isEditing, description, getMarkdownContent, onSave, rememberSelection]);
 
   // Update character count when editor content changes
+  const completionInput = React.useRef<{ doc: Editor["state"]["doc"]; from: number } | null>(null);
   const updateCharCount = React.useCallback(() => {
     if (editorRef.current) {
+      const { doc, selection: { from } } = editorRef.current.state;
+      if (completionInput.current?.doc === doc && completionInput.current.from === from) return;
+      completionInput.current = { doc, from };
       const content = getMarkdownContent();
       setCurrentCharCount(content.length);
-      const completion = documentDescriptionCompletion(editorRef.current.state.doc, editorRef.current.state.selection.from);
+      const completion = documentDescriptionCompletion(doc, from);
       setCompletionContext(completion);
       setSearchQuery(completion?.section === "activity" ? completion.activity : completion?.query ?? "");
     }
@@ -257,6 +289,7 @@ export function ExpandableDescription({
     }
   }, []);
 
+  const initialContent = React.useMemo(() => markdownToHtml(description), [description, markdownToHtml]);
   const editor = useEditor({
     immediatelyRender: false,
     extensions: [
@@ -278,7 +311,7 @@ export function ExpandableDescription({
         },
       }),
     ],
-    content: markdownToHtml(description),
+    content: initialContent,
     editorProps: {
       attributes: {
         class: `description-editor prose prose-sm dark:prose-invert max-w-none focus:outline-none min-h-[24px] p-3 border rounded-md resize-none leading-tight transition-all duration-200 ${
@@ -531,10 +564,9 @@ export function ExpandableDescription({
 
     let animationFrame: number | null = null;
     const scheduleMeasurement = () => {
-      if (animationFrame !== null) {
-        window.cancelAnimationFrame(animationFrame);
-      }
+      if (animationFrame !== null) return;
       animationFrame = window.requestAnimationFrame(() => {
+        animationFrame = null;
         updateCaretLine(editor);
       });
     };
@@ -616,7 +648,7 @@ export function ExpandableDescription({
     if (!isEditing) {
       const previousSelection = closedSelectionRef.current;
       const resumeSelection = entryId !== undefined &&
-        drafts?.hasPendingDescriptionToast(entryId) &&
+        hasPendingDescriptionToast?.(entryId) &&
         previousSelection?.entryId === entryId &&
         previousSelection.description === description
           ? previousSelection
@@ -639,19 +671,22 @@ export function ExpandableDescription({
       setShowRecentTimers(true);
       setHighlightedIndex(0);
 
-      // Focus the editor after a short delay to ensure it's rendered
-      setTimeout(() => {
-        if (document.activeElement?.closest('[role="dialog"]')) return;
-        if (resumeSelection && editor) {
-          editor.chain().setTextSelection({ from: resumeSelection.from, to: resumeSelection.to }).focus().run();
-        } else {
-          editor?.commands.focus("end");
-        }
-        updateCharCount();
-        if (editor) updateCaretLine(editor);
-      }, 100);
+      completionInput.current = null;
+      pendingFocus.current = resumeSelection ?? "end";
     }
   };
+
+  React.useLayoutEffect(() => {
+    if (!isEditing || !editor || !pendingFocus.current) return;
+    const target = pendingFocus.current;
+    pendingFocus.current = null;
+    if (document.activeElement?.closest('[role="dialog"]') || editor.isDestroyed) return;
+    // EditorContent has attached its view. Set the caret before the first
+    // paint, without a delayed callback that could steal the next click.
+    editor.commands.setTextSelection(target === "end" ? editor.state.doc.content.size : target);
+    editor.view.focus();
+    updateCharCount();
+  }, [isEditing, editor, updateCharCount]);
 
   const saveAndExit = async (synchronous = false) => {
     if (editor) {
@@ -994,4 +1029,4 @@ export function ExpandableDescription({
       </div>
     </div>
   );
-}
+});

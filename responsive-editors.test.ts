@@ -131,7 +131,7 @@ it("description: resumes the caret during its pending toast, then opens at the e
   const root = createRoot(host);
   const open = async () => {
     await React.act(async () => host.querySelector('[data-testid="description"]')!.dispatchEvent(new MouseEvent("click", { bubbles: true })));
-    await React.act(async () => { vi.advanceTimersByTime(200); });
+    expect(document.activeElement).toBe(host.querySelector(".tiptap"));
     return (host.querySelector(".tiptap") as HTMLElement & { editor: Editor }).editor;
   };
   const close = async () => {
@@ -575,6 +575,104 @@ it("description: splitting prose twice keeps both paragraphs despite cached sugg
     host.remove();
     HTMLElement.prototype.scrollIntoView = scroll;
     vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("row editors commit and hand off focus without waiting for animation timers", async () => {
+  const { ProjectSelector } = await import("./src/components/project-selector");
+  const { TagSelector } = await import("./src/components/tag-selector");
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  vi.useFakeTimers();
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const project = vi.fn();
+  const tags = vi.fn();
+  const prev = vi.fn();
+  const next = vi.fn();
+  const open = async (id: string, placeholder: string) => {
+    await React.act(async () => host.querySelector<HTMLElement>(`[data-testid="${id}"]`)!.click());
+    expect(document.activeElement?.getAttribute("placeholder")).toBe(placeholder);
+    expect(document.activeElement?.closest("[data-row-editor-content]")?.className).not.toContain("animate-out");
+  };
+  const press = async (key: string, shiftKey = false) => {
+    await React.act(async () => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, shiftKey, bubbles: true, cancelable: true }));
+    });
+  };
+  try {
+    await React.act(async () => root.render(React.createElement(React.Fragment, null,
+      React.createElement(ProjectSelector, {
+        "data-testid": "project", currentProject: "", onProjectChange: project,
+        projects: [{ id: 1, name: "Alpha", color: "#123456" }, { id: 2, name: "Beta", color: "#234567" }],
+      }),
+      React.createElement(TagSelector, {
+        "data-testid": "tags", currentTags: [], availableTags: [{ id: 3, name: "Review" }],
+        onTagsChange: tags, onNavigatePrev: prev, onNavigateNext: next,
+      }),
+    )));
+    await open("project", "Search projects...");
+    await press("ArrowDown");
+    await press("Enter");
+    expect(project).toHaveBeenCalledWith("Beta");
+    expect(document.querySelector("[data-row-editor-content]")).toBeNull();
+    await open("tags", "Search tags...");
+    await React.act(async () => { vi.advanceTimersByTime(200); });
+    expect(document.activeElement?.getAttribute("placeholder")).toBe("Search tags...");
+    await press("Enter", true);
+    expect(tags).toHaveBeenCalledWith(["Review"]);
+    await press("Tab", true);
+    expect(prev).toHaveBeenCalledTimes(1);
+    await open("tags", "Search tags...");
+    await press("Tab");
+    expect(next).toHaveBeenCalledTimes(1);
+  } finally {
+    await React.act(async () => root.unmount());
+    host.remove();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("duration Tab exits at either boundary and saves once", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const prev = vi.fn();
+  const next = vi.fn();
+  const save = vi.fn();
+  const tab = async (shiftKey = false) => {
+    const event = new KeyboardEvent("keydown", { key: "Tab", shiftKey, bubbles: true, cancelable: true });
+    await React.act(async () => { document.activeElement!.dispatchEvent(event); });
+    expect(event.defaultPrevented).toBe(true);
+  };
+  try {
+    await React.act(async () => root.render(React.createElement(DurationEditor, {
+      duration: 60, startTime: "2026-01-01T12:00:00Z", endTime: "2026-01-01T12:01:00Z",
+      onNavigatePrev: prev, onNavigateNext: next, onSave: save, "data-testid": "duration",
+    })));
+    const open = () => React.act(async () => host.querySelector<HTMLElement>('[data-testid="duration"]')!.click());
+    await open();
+    await tab(true);
+    expect(prev).toHaveBeenCalledTimes(1);
+    expect(save).not.toHaveBeenCalled();
+    await open();
+    await tab();
+    await tab();
+    expect(document.activeElement).toBe(host.querySelectorAll("input")[2]);
+    await React.act(async () => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+    });
+    await tab();
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledWith(61);
+  } finally {
+    await React.act(async () => root.unmount());
+    host.remove();
     vi.unstubAllGlobals();
   }
 });
