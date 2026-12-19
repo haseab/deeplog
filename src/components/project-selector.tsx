@@ -258,12 +258,7 @@ export const ProjectSelector = React.forwardRef<
   const handleOpenChange = React.useCallback(
     (open: boolean) => {
       setIsOpen(open);
-      if (open) {
-        // Focus search input when opening
-        setTimeout(() => {
-          searchInputRef.current?.focus();
-        }, 100);
-      } else {
+      if (!open) {
         // Reset state when closing
         setSearchTerm("");
         setHighlightedIndex(0);
@@ -315,7 +310,11 @@ export const ProjectSelector = React.forwardRef<
         </Button>
       </PopoverTrigger>
       <PopoverContent
-        data-row-editor-content="true"
+        rowEditor
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          searchInputRef.current?.focus();
+        }}
         className="w-auto min-w-[var(--radix-popover-trigger-width)] max-w-80 p-0 border-border/60"
         align="start"
       >

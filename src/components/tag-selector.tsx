@@ -47,7 +47,6 @@ export function TagSelector({
   const [searchTerm, setSearchTerm] = React.useState("");
   const [internalIsOpen, setInternalIsOpen] = React.useState(false);
   const [highlightedIndex, setHighlightedIndex] = React.useState(0);
-  const [isChanging, setIsChanging] = React.useState(false);
   const searchInputRef = React.useRef<HTMLInputElement>(null);
   const [isCreating, setIsCreating] = React.useState(false);
   const [newTagName, setNewTagName] = React.useState("");
@@ -146,15 +145,10 @@ export function TagSelector({
     setSearchTerm(e.target.value);
   };
 
-  const handleToggleTag = async (
+  const handleToggleTag = (
     tagName: string,
     dismissAfterToggle = false
   ) => {
-    setIsChanging(true);
-
-    // Brief delay for smooth animation
-    await new Promise((resolve) => setTimeout(resolve, 150));
-
     const newTags = currentTags.includes(tagName)
       ? currentTags.filter((tag) => tag !== tagName)
       : [...currentTags, tagName];
@@ -162,7 +156,6 @@ export function TagSelector({
     onTagsChange?.(newTags);
     setSearchTerm("");
     setHighlightedIndex(0);
-    setIsChanging(false);
     
     // Enter dismisses after toggling; Shift+Enter keeps the multi-select
     // workflow open. Mouse selection continues to follow closeOnSelect.
@@ -171,13 +164,9 @@ export function TagSelector({
     }
   };
 
-  const handleRemoveTag = async (tagName: string) => {
-    setIsChanging(true);
-    await new Promise((resolve) => setTimeout(resolve, 100));
-
+  const handleRemoveTag = (tagName: string) => {
     const newTags = currentTags.filter((tag) => tag !== tagName);
     onTagsChange?.(newTags);
-    setIsChanging(false);
   };
 
   const createTag = async (tagName: string) => {
@@ -275,7 +264,7 @@ export function TagSelector({
         if (e.metaKey && canCreateSearchTag && !isCreatingTag) {
           void createTag(trimmedSearchTerm);
         } else if (allOptions[highlightedIndex]) {
-          void handleToggleTag(
+          handleToggleTag(
             allOptions[highlightedIndex].name,
             !e.shiftKey
           );
@@ -288,13 +277,8 @@ export function TagSelector({
         setIsOpen(false);
         setSearchTerm("");
         setHighlightedIndex(0);
-        setTimeout(() => {
-          if (e.shiftKey) {
-            onNavigatePrev?.();
-          } else {
-            onNavigateNext?.();
-          }
-        }, 100);
+        if (e.shiftKey) onNavigatePrev?.();
+        else onNavigateNext?.();
         break;
       case "Escape":
         e.preventDefault();
@@ -307,12 +291,7 @@ export function TagSelector({
 
   const handleOpenChange = (open: boolean) => {
     setIsOpen(open);
-    if (open) {
-      // Focus search input when opening
-      setTimeout(() => {
-        searchInputRef.current?.focus();
-      }, 100);
-    } else {
+    if (!open) {
       // Reset state when closing
       setSearchTerm("");
       setHighlightedIndex(0);
@@ -328,7 +307,6 @@ export function TagSelector({
           className={cn(
             "w-full justify-start border-none shadow-none hover:bg-accent/40 focus:ring-0 focus:ring-offset-0 focus-visible:ring-0 focus-visible:ring-offset-0 h-auto p-2 rounded-md transition-all duration-200 group",
             "hover:scale-[1.01] active:scale-[0.99]",
-            isChanging && "opacity-60 scale-[0.99]"
           )}
         >
           <div className="flex items-center w-full min-h-[20px]">
@@ -383,7 +361,11 @@ export function TagSelector({
         </Button>
       </PopoverTrigger>
       <PopoverContent
-        data-row-editor-content="true"
+        rowEditor
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          searchInputRef.current?.focus();
+        }}
         className="w-auto min-w-[var(--radix-popover-trigger-width)] max-w-80 p-0 border-border/60"
         align="start"
         side="bottom"

@@ -119,6 +119,8 @@ export interface MemoizedDurationCellProps {
     entryId: number
   ) => (newDuration: number) => void;
   setIsEditingCell: (entryId: number, editing: boolean, editorType?: "description" | "duration", instanceId?: string) => void;
+  navigateToNextCell: () => void;
+  navigateToPrevCell: () => void;
   navigateToAdjacentRow: (direction: "up" | "down" | "left" | "right") => void;
   prevEntryEnd?: string | null;
   nextEntryStart?: string | null;

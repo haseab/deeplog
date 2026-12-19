@@ -41,13 +41,8 @@ export function CombineEntryDialog({
   const combineButtonRef = React.useRef<HTMLButtonElement>(null);
   const cancelButtonRef = React.useRef<HTMLButtonElement>(null);
 
-  React.useEffect(() => {
-    if (open) {
-      const timer = setTimeout(() => {
-        combineButtonRef.current?.focus();
-      }, 100);
-      return () => clearTimeout(timer);
-    }
+  React.useLayoutEffect(() => {
+    if (open) combineButtonRef.current?.focus({ preventScroll: true });
   }, [open, reverse]);
 
   if (!currentEntry || !previousEntry) return null;
@@ -88,7 +83,11 @@ export function CombineEntryDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <EntryActionContent open={open} onDismiss={() => onOpenChange(false)} mobileMaxHeight={640} footer={
+      <EntryActionContent open={open} onOpenAutoFocus={event => {
+        if (!combineButtonRef.current) return;
+        event.preventDefault();
+        combineButtonRef.current.focus({ preventScroll: true });
+      }} onDismiss={() => onOpenChange(false)} mobileMaxHeight={640} footer={
         <DialogFooter className="gap-3 sm:gap-0">
           <Button
             ref={cancelButtonRef}

@@ -14,6 +14,8 @@ interface DurationEditorProps {
   onSaveWithForcePush?: (duration: number) => void; // Align next entry's start to this entry's end
   onSaveWithStartTimeAdjustmentAndForcePush?: (duration: number) => void; // Align previous entry's end to this entry's start
   onEditingChange?: (isEditing: boolean, instanceId: string) => void;
+  onNavigatePrev?: () => void;
+  onNavigateNext?: () => void;
   onNavigateVertical?: (direction: "up" | "down" | "left" | "right") => void;
   prevEntryEnd?: string | null; // End time of the previous entry (chronologically before)
   nextEntryStart?: string | null; // Start time of the next entry (chronologically after)
@@ -29,6 +31,8 @@ export function DurationEditor({
   onSaveWithForcePush,
   onSaveWithStartTimeAdjustmentAndForcePush,
   onEditingChange,
+  onNavigatePrev,
+  onNavigateNext,
   onNavigateVertical,
   prevEntryEnd,
   nextEntryStart,
@@ -104,7 +108,7 @@ export function DurationEditor({
   }, [duration, endTime, isEditing, keepSecondsLive, startTime]);
 
   // Notify parent of editing state changes
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     onEditingChange?.(isEditing, editorInstanceId);
   }, [isEditing, onEditingChange, editorInstanceId]);
 
@@ -137,13 +141,13 @@ export function DurationEditor({
     setSeconds(s.toString().padStart(2, "0"));
     setKeepSecondsLive(duration === -1 && !endTime);
     setIsEditing(true);
-
-    // Focus hours field
-    setTimeout(() => {
-      hoursRef.current?.focus();
-      hoursRef.current?.select();
-    }, 0);
   };
+
+  React.useLayoutEffect(() => {
+    if (!isEditing) return;
+    hoursRef.current?.focus();
+    hoursRef.current?.select();
+  }, [isEditing]);
 
   const handleSave = () => {
     const h = parseInt(hours) || 0;
@@ -331,41 +335,42 @@ export function DurationEditor({
         handleSave();
       }
     } else if (e.key === "Tab") {
+      const leave = e.shiftKey
+        ? field === "hours" && onNavigatePrev
+        : field === "seconds" && onNavigateNext;
+      if (leave) {
+        e.preventDefault();
+        e.stopPropagation();
+        handleSave();
+        leave();
+        return;
+      }
       if (e.shiftKey) {
         // Shift+Tab (backwards)
         if (field === "minutes") {
           e.preventDefault();
           e.stopPropagation();
-          setTimeout(() => {
-            hoursRef.current?.focus();
-            hoursRef.current?.select();
-          }, 0);
+          hoursRef.current?.focus();
+          hoursRef.current?.select();
         } else if (field === "seconds") {
           e.preventDefault();
           e.stopPropagation();
-          setTimeout(() => {
-            minutesRef.current?.focus();
-            minutesRef.current?.select();
-          }, 0);
+          minutesRef.current?.focus();
+          minutesRef.current?.select();
         }
       } else {
         // Tab (forward)
         if (field === "hours") {
           e.preventDefault();
           e.stopPropagation();
-          setTimeout(() => {
-            minutesRef.current?.focus();
-            minutesRef.current?.select();
-          }, 0);
+          minutesRef.current?.focus();
+          minutesRef.current?.select();
         } else if (field === "minutes") {
           e.preventDefault();
           e.stopPropagation();
-          setTimeout(() => {
-            secondsRef.current?.focus();
-            secondsRef.current?.select();
-          }, 0);
+          secondsRef.current?.focus();
+          secondsRef.current?.select();
         }
-        // For seconds, let Tab continue naturally to next cell
       }
     } else if (e.key === "Escape") {
       e.preventDefault();

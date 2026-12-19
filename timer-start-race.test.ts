@@ -60,7 +60,9 @@ it.each(["toggl", "deeplog"])("reads queued desktop edits when the %s POST can s
     mobile = false;
     const first = commits[0]();
     await vi.waitFor(() => expect(writes).toHaveLength(1));
-    start("Second", undefined, undefined, undefined, undefined, false);
+    expect(context.setSelectedCell).not.toHaveBeenCalled();
+    start("Second");
+    expect(context.setSelectedCell).toHaveBeenCalledWith({ rowIndex: 0, cellIndex: 1 });
     const secondId = timeEntriesRef.current[0].id;
     const second = commits[1]();
     expect(pendingCreates.current.has(secondId)).toBe(true);
