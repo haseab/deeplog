@@ -17,6 +17,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import {
   Popover,
@@ -32,7 +33,7 @@ import {
 import { SharingSettings } from "@/components/sharing-settings";
 import { BbAnalyticsSettings } from "@/components/bb-analytics-settings";
 import { KeyboardShortcutSettings } from "@/components/keyboard-shortcut-settings";
-import { Settings, Keyboard, Eye, EyeOff, Key, AlertTriangle, LayoutGrid, Shield, Check, ChevronsUpDown, Search, ChevronDown } from "lucide-react";
+import { Settings, Keyboard, Eye, EyeOff, Key, AlertTriangle, LayoutGrid, Shield, Check, ChevronsUpDown, Search } from "lucide-react";
 import { toast } from "@/lib/toast";
 import { useTheme } from "next-themes";
 import { useEncryptionContext } from "@/contexts/encryption-context";
@@ -435,12 +436,18 @@ export function AppSettings({
         <DialogTitle className="sr-only">Settings</DialogTitle>
         <div className="shrink-0 border-b px-5 pb-4 pt-5 md:hidden">
           <p className="mb-3 text-sm font-semibold tracking-wide">Settings</p>
-          <div className="relative">
-            <select aria-label="Settings section" value={activeSection} onChange={event => setActiveSection(event.target.value as SettingsSection)} className="h-11 w-full appearance-none rounded-xl border bg-muted/30 py-2 pl-3 pr-10 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring">
-              {menuItems.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
-            </select>
-            <ChevronDown aria-hidden="true" className="pointer-events-none absolute right-3 top-3.5 size-4 text-muted-foreground" />
-          </div>
+          <Select value={activeSection} onValueChange={value => setActiveSection(value as SettingsSection)}>
+            <SelectTrigger aria-label="Settings section" className="w-full rounded-xl bg-muted/30 font-medium data-[size=default]:h-11">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent position="popper" sideOffset={4} className="z-[60] w-[var(--radix-select-trigger-width)] rounded-xl [&_[data-radix-select-viewport]]:h-auto">
+              {menuItems.map(item => (
+                <SelectItem key={item.id} value={item.id} className="min-h-11 rounded-lg">
+                  {item.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
         <div className="flex min-h-0 flex-1 flex-col md:h-[640px] md:max-h-[85dvh] md:flex-row">
           {/* Sidebar */}

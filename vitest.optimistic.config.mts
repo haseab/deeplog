@@ -6,6 +6,7 @@ export default defineConfig({
   test: {
     include: [
       "sharing.test.tsx",
+      "mobile-settings.test.tsx",
       "time-entry-cell-selection.test.tsx",
       "src/lib/automation-access.test.ts",
       "timer-start-race.test.ts",
