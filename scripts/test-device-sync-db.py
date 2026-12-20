@@ -4,6 +4,7 @@
 Requires existing anon/authenticated/service_role roles. Never changes shared
 roles, existing databases, server settings, or system shared-memory resources.
 """
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import subprocess
@@ -81,6 +82,21 @@ try:
     sql((root / "supabase/migrations/202612190001_tracking_shares.sql").read_text())
     sql((root / "supabase/tests/tracking-shares.sql").read_text())
     print("tracking-shares.sql: passed", flush=True)
+    sql((root / "supabase/migrations/202612190002_tracking_viewers.sql").read_text())
+    sql((root / "supabase/tests/tracking-viewers.sql").read_text())
+    # Race independent transactions for the last slot.
+    viewer_owner = uuid.uuid4()
+    sql(f"""INSERT INTO auth.users(id) VALUES ('{viewer_owner}');
+        INSERT INTO public.tracking_accounts(owner_id,toggl_user_id,timezone,profile,storage_enabled)
+        VALUES ('{viewer_owner}',741,'UTC','{{}}',true);
+        INSERT INTO public.tracking_shares(owner_id,label,expires_at,invite_hash,viewer_hashes)
+        VALUES ('{viewer_owner}','Race',now()+interval '1 hour','race',ARRAY['one','two']);""")
+    def activate(index):
+        return sql(f"SELECT public.activate_tracking_viewer('{viewer_owner}','race','browser{index}',NULL) IS NOT NULL")
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        if list(pool.map(activate, range(4))).count('t') != 1:
+            raise RuntimeError("Expected exactly one final browser activation")
+    print("tracking-viewers.sql and concurrent activation: passed", flush=True)
     if "--frontend" in sys.argv:
         frontend_env = {**env, "DEEPLOG_TEST_DATABASE": database}
         subprocess.run([str(root / "node_modules/.bin/vitest"), "run", "--config", "vitest.device-sync.config.mts",
