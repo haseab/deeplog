@@ -89,7 +89,10 @@ import CollectorCore
         for upload in uploads {
             guard pendingIDs.contains(upload.id),!committingIDs.contains(upload.id),retries[upload.id]?.isDue(at:Date()) != false else{continue}
             let request = UploadPolicy.request(base: base, token: token, cellular: cellular)
-            if backgroundTasks[upload.id] == nil {
+            switch CollectorEnergy.transport(inBackground:UIApplication.shared.applicationState != .active,
+                hasBackground:backgroundTasks[upload.id] != nil,hasImmediate:liveTasks[upload.id] != nil,immediateCount:liveTasks.count,
+                thermalLimited:ProcessInfo.processInfo.thermalState == .serious || ProcessInfo.processInfo.thermalState == .critical) {
+            case .background:
                 let task = session.uploadTask(with: request, fromFile: upload.file)
                 task.taskDescription = upload.id
                 task.countOfBytesClientExpectsToSend = (try? upload.file.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? NSURLSessionTransferSizeUnknown
@@ -97,11 +100,8 @@ import CollectorCore
                 backgroundTasks[upload.id] = task
                 scheduledTransfers=backgroundTasks.count
                 task.resume()
-            }
-            // CoreBluetooth grants execution for a real accessory event. Use
-            // that opportunity immediately; the OS queue remains the fallback.
-            if liveTasks.count < 2, liveTasks[upload.id] == nil {
-                startImmediate(upload, request: request)
+            case .immediate:startImmediate(upload,request:request)
+            case .none:break
             }
         }
     }
@@ -175,7 +175,11 @@ import CollectorCore
     }
     private func finish(id: String, data: Data?, response: URLResponse?, error: Error?, cellular: Bool?, transport: String) async {
         sendingIDs.remove(id);activeTransfers=sendingIDs.count
-        if (error as? URLError)?.code == .cancelled {return}
+        if (error as? URLError)?.code == .cancelled {
+            // Expired foreground execution hands the retained file to the OS
+            // on the next reconciliation, rather than racing both transports.
+            await onResult?(false,nil);return
+        }
         if committingIDs.contains(id){return}
         let http = response as? HTTPURLResponse
         let body = data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]

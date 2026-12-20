@@ -107,7 +107,11 @@ import CollectorCore
     @ObservationIgnored private var disconnectRequestedAt:Date?
     @ObservationIgnored private var counter:UInt64=0
     private(set) var downloading=false
-    private var bundleThreshold:Int {(progress.pagesToDownload ?? 0)>96 ? 96:8}
+    private var inBackground:Bool {UIApplication.shared.applicationState != .active}
+    private var bundleThreshold:Int {CollectorEnergy.batchPages(inBackground:inBackground,backlog:progress.pagesToDownload ?? 0)}
+    private(set) var coolingDown=false
+    @ObservationIgnored private var cloudRequests=CloudRequestGate()
+    @ObservationIgnored private var thermalObserver:NSObjectProtocol?
     @ObservationIgnored private var saving=0
     @ObservationIgnored private var peakSaving=0
     @ObservationIgnored private var saveFeedbackAt=Date.distantPast
@@ -183,7 +187,32 @@ import CollectorCore
             try? await store.recoverBundles();await sync()
         }
         let ticker=Timer(timeInterval:15,repeats:true){[weak self] _ in Task{@MainActor in await self?.tick()}}
+        ticker.tolerance=3
         timer=ticker;RunLoop.main.add(ticker,forMode:.common)
+        thermalObserver=NotificationCenter.default.addObserver(forName:ProcessInfo.thermalStateDidChangeNotification,object:nil,queue:.main){[weak self] _ in
+            Task{@MainActor in self?.updateThermalState()}
+        }
+        updateThermalState()
+    }
+    private func updateThermalState() {
+        let thermal=ProcessInfo.processInfo.thermalState
+        let pause=thermal == .serious || thermal == .critical
+        guard pause != coolingDown else{return}
+        coolingDown=pause
+        if pause {
+            gapReplay.finish(outcome:"thermal_pause",at:Date());persistGapRecovery(force:true)
+            downloading=false;backfillActive=false;backfillCursor=nil
+            liveFlush?.cancel();liveFlush=nil;tailFlush?.cancel();tailFlush=nil
+            health.observeRead(lastComplete:nil,savedThrough:nil,at:Date())
+            send(.recordOnly)
+            recoveryMessage="Phone is cooling down. New recordings remain on Pendant."
+            BackgroundWork.perform{await BackgroundUploads.shared.policyChanged();if self.saving==0 {await self.flush()}}
+        }else{
+            if recoveryMessage=="Phone is cooling down. New recordings remain on Pendant." {recoveryMessage=nil}
+            cloudRequests.requestRefresh()
+            BackgroundWork.perform{await self.backgroundWake()}
+        }
+        publishConnection()
     }
     private func prepareAccessoryAuthorization() {
         if #available(iOS 18.0,*) {
@@ -216,6 +245,7 @@ import CollectorCore
         issue="";setup.showPicker()
     }
     func backgroundWake()async {
+        updateThermalState()
         session.restoreStoredSession()
         retryUnreadableGapIfNeeded()
         stopGapReplayIfNeeded()
@@ -227,7 +257,7 @@ import CollectorCore
             if stream != nil {await flush()}else{await sync()}
         }else{await sync()}
     }
-    func refresh() {serverContact=nil;refreshConnection();BackgroundWork.perform{await self.backgroundWake()}}
+    func refresh() {cloudRequests.requestRefresh();serverContact=nil;refreshConnection();BackgroundWork.perform{await self.backgroundWake()}}
     func isDeviceTransferActive(at now:Date)->Bool {
         enabled && downloading && isConnected && (lastPageReceived.map{now.timeIntervalSince($0)<10} ?? false)
     }
@@ -716,7 +746,7 @@ import CollectorCore
                 else {
                     tailFlush?.cancel()
                     tailFlush=Task { @MainActor [weak self] in
-                        try? await Task.sleep(for:.seconds(5))
+                        try? await Task.sleep(for:.seconds(CollectorEnergy.tailDelay(inBackground:self?.inBackground ?? true)))
                         guard !Task.isCancelled,let self,self.saving==0 else{return}
                         BackgroundWork.perform{await self.flush()}
                     }
@@ -826,7 +856,7 @@ import CollectorCore
             guard generation==transportGeneration,storageObservations.isCurrent(observation),peripheral === device else{return}
             await updateProgress()
             guard generation==transportGeneration,storageObservations.isCurrent(observation),peripheral === device else{return}
-            if control.mayTransfer(at:Date()),saving==0,tx != nil,health.stage == .ready,storage.newest != nil {
+            if !coolingDown,control.mayTransfer(at:Date()),saving==0,tx != nil,health.stage == .ready,storage.newest != nil {
                 let shouldBackfill=modeProbe?.running==true || ((missingPageCount ?? 0)>0 && Date()>=nextBackfillAt && gapReplay.mayBegin(at:Date()))
                 if !downloading {
                     downloading=true;readCount=0;liveBoundary=progress.lastCompletePage
@@ -875,22 +905,29 @@ import CollectorCore
             let waiting=try await store.pendingAudio();pendingAudioSeconds=waiting.seconds;localAudioWaiting=waiting.hasRecordings;pendingAudioKnown=true;localQueueObservedAt=Date()
             pagesSaved=try await store.localPageCount()
             guard session.signedIn else{return}
-            if !pending.isEmpty {
+            if !coolingDown,!pending.isEmpty {
                 let token=try await session.accessToken(),base=try session.base()
                 await BackgroundUploads.shared.schedule(pending,base:base,token:token)
             }
-            if serverContact.map({Date().timeIntervalSince($0)>15}) ?? true {
+            let cloudWork = !pending.isEmpty || waiting.hasRecordings || (serverProgress?.processing ?? 0)>0 || (uploadedThrough ?? 0)>(transcribedThrough ?? 0)
+            if !coolingDown,cloudRequests.begin(.status,at:Date(),inBackground:inBackground,hasWork:cloudWork) {
                 if let data=try? await session.get("api/archive/status"),
                    let value=try? JSONDecoder().decode(ServerProgress.self,from:data) {
-                    serverProgress=value;serverContact=Date();serverStatusError=nil;try? await store.saveActivityStatus(data)
+                    cloudRequests.completed(.status,success:true);serverProgress=value;serverContact=Date();serverStatusError=nil;try? await store.saveActivityStatus(data)
                 }else{
+                    cloudRequests.completed(.status,success:false)
                     serverStatusError="Server status could not be refreshed. Displayed values may be out of date."
                 }
             }
             if canCollectLocally,!verifyingCounters,storageObservations.validated,storageConfirmedGeneration==transportGeneration,
-               health.stage == .ready,acknowledgements.mayBegin(at:Date()),let stream {
+               !coolingDown,health.stage == .ready,acknowledgements.mayBegin(at:Date()),let stream,
+               cloudRequests.begin(.checkpoint,at:Date(),inBackground:inBackground,hasWork:cloudWork) {
                 let context=AcknowledgementContext(transport:transportGeneration,stream:stream.id)
-                let checkpoint=try await session.checkpoint(pendant:stream.pendant,stream:stream.id)
+                let checkpoint:[String:Any]
+                do {
+                    checkpoint=try await session.checkpoint(pendant:stream.pendant,stream:stream.id)
+                    cloudRequests.completed(.checkpoint,success:true)
+                }catch{cloudRequests.completed(.checkpoint,success:false);throw error}
                 if context.transport==transportGeneration,self.stream?.id==stream.id {
                     uploadedThrough=(checkpoint["durable_through_page"] as? NSNumber)?.uint64Value
                     transcribedThrough=(checkpoint["transcribed_through_page"] as? NSNumber)?.uint64Value
@@ -918,6 +955,7 @@ import CollectorCore
         }catch {issue="Server unavailable. Local recordings are retained and will retry."}
     }
     private func tick()async {
+        updateThermalState()
         publishConnection()
         session.restoreStoredSession()
         if let retry=control.retryAfter,Date()>=retry,enabled {control.clearRetry()}
@@ -941,7 +979,7 @@ import CollectorCore
         BackgroundWork.perform{try? await self.store.saveTransferProbe(probe,revision:revision)}
     }
     private func advanceModeProbe() {
-        guard modeProbe?.running==true else{return}
+        guard !coolingDown,modeProbe?.running==true else{return}
         guard let started=modeProbe?.startedAt else {
             // A restored connection can be marked downloading before a mode
             // write is acknowledged. Establish a fresh baseline explicitly.
@@ -996,6 +1034,7 @@ import CollectorCore
         }
     }
     private func beginBackfill(storage:Wire.Storage) {
+        guard !coolingDown else{return}
         guard let goal=progress.lastCompletePage,let cursor=ReplayCursor(first:storage.oldest,goal:goal,at:Date()) else {
             send(.liveOnly);return
         }
@@ -1023,7 +1062,7 @@ import CollectorCore
     private func scheduleLiveFlush() {
         guard liveFlush==nil else{return}
         liveFlush=Task { @MainActor [weak self] in
-            try? await Task.sleep(for:.seconds(2))
+            try? await Task.sleep(for:.seconds(CollectorEnergy.flushDelay(inBackground:self?.inBackground ?? true)))
             guard !Task.isCancelled,let self else{return}
             self.liveFlush=nil
             await self.flush()
@@ -1089,6 +1128,7 @@ import CollectorCore
     }
     private func send(_ requested:Wire.Command,restartTransfer:Bool=false) {
         let command=requested.forCollection(probeActive:modeProbe?.running==true)
+        if coolingDown && (command == .download || command == .downloadAndLive || command == .liveOnly) {return}
         guard peripheral?.state == .connected,tx != nil,health.stage == .ready else{return}
         writes.enqueue(command,restartTransfer:restartTransfer);pumpWrites()
     }
