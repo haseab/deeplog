@@ -5204,26 +5204,27 @@ export function TimeTrackerTable({
                 entryRetryFunctions.current.set(realId, tempRetryFn);
               }
 
-              // Flush any queued operations for this entry
-              await syncQueue.flushOperations(tempId, realId).then((results) => {
-                const allSucceeded = results.every((r) => r.success);
+              // Flush any queued operations for this entry. A newer edit can
+              // take ownership during the flush or the success indicator delay.
+              const splitVersion = entryMutationVersionsRef.current.get(realId);
+              const results = await syncQueue.flushOperations(tempId, realId);
+              const allSucceeded = results.every((result) => result.success);
+              setEntrySyncStatus((prev) => {
+                if (entryMutationVersionsRef.current.get(realId) !== splitVersion) return prev;
+                return new Map(prev).set(realId, allSucceeded ? "synced" : "error");
+              });
 
-                // Update final sync status based on results
-                setEntrySyncStatus((prev) => {
-                  const newMap = new Map(prev);
-                  newMap.set(realId, allSucceeded ? "synced" : "error");
-                  return newMap;
-                });
-
-                // Clear synced status after 2 seconds
+              if (allSucceeded) {
                 setTimeout(() => {
                   setEntrySyncStatus((prev) => {
-                    const newMap = new Map(prev);
-                    newMap.delete(realId);
-                    return newMap;
+                    if (entryMutationVersionsRef.current.get(realId) !== splitVersion ||
+                        prev.get(realId) !== "synced") return prev;
+                    const next = new Map(prev);
+                    next.delete(realId);
+                    return next;
                   });
                 }, 2000);
-              });
+              }
             }
 
             toast.success(data.message || "Entry split successfully");
@@ -7047,6 +7048,30 @@ export function TimeTrackerTable({
       void fetchData(false, true, true);
     }
   }, [date, fetchData]);
+
+  React.useEffect(() => {
+    return deepLogFrontendHost().subscribeRefreshShortcut?.(() => {
+      // A host reload must never tear down an editor or discard an undo.
+      if (isEditingCell || isProjectSelectorOpen || isTagSelectorOpen ||
+          isTimeEditorOpen || isActionsMenuOpen || searchBulkOpen || bulkHistoryOpen ||
+          bulkStoreRef.current?.hasUnsettled() ||
+          Object.values(activeEditorEntryIdsRef.current).some(ids => ids.size > 0)) {
+        toast.info("Finish editing before refreshing.");
+        return;
+      }
+      if (hasActiveToast()) return;
+      if (isRollingDateRange && !specialMode) {
+        const current = getDefaultDateRange(timeZone);
+        if (!dateRangesMatch(date, current)) {
+          setDate(current); // The date change triggers its own fetch.
+          return;
+        }
+      }
+      handleRefreshData();
+    });
+  }, [isEditingCell, isProjectSelectorOpen, isTagSelectorOpen, isTimeEditorOpen,
+    isActionsMenuOpen, searchBulkOpen, bulkHistoryOpen, isRollingDateRange,
+    specialMode, timeZone, date, handleRefreshData]);
 
   const handleSummarizeEntry = React.useCallback(
     async (entry: TimeEntry) => {
@@ -9101,9 +9126,10 @@ export function TimeTrackerTable({
   // Recovered local copies remain visible in history and count as unsaved after reload.
   useTrackerPerformance(tableRef,timeEntries.length);
   useTrackerRender("tracker",{entries:timeEntries,selection:selectedCell,hover:hoveredRowIndex,drafts:descriptionDrafts?.drafts,sync:entrySyncStatus,protections:deviceProtections.versions,projects,tags:availableTags,layout:isFullscreen,editor:isEditingCell});
-  const statuses = [...entrySyncStatus.values()];
-  const failedEntry = [...entrySyncStatus].find(([, status]) => status === "error")?.[0];
-  const recoveredTimers = [...deviceProtections.versions,...deviceProtections.remoteVersions].some(row => !["pending","syncing"].includes(entrySyncStatus.get(row.entryId) ?? ""));
+  const { displayStatuses } = deviceProtections;
+  const statuses = [...displayStatuses.values()];
+  const failedEntry = [...displayStatuses].find(([, status]) => status === "error")?.[0];
+  const recoveredTimers = [...deviceProtections.versions,...deviceProtections.remoteVersions].some(row => !["pending","syncing"].includes(displayStatuses.get(row.entryId) ?? ""));
   const syncActivity: SyncActivity = failedEntry !== undefined || recoveredTimers ? "failed"
     : statuses.includes("syncing") ? "saving"
     : statuses.includes("pending") ? "pending" : null;
@@ -9371,7 +9397,7 @@ export function TimeTrackerTable({
               isTransitioning && "opacity-30"
             )}
           >
-            <PendingTimerVersions onApply={previewTimerRecovery} sync={deviceProtections} liveIds={entrySyncStatus} loadedEntries={decryptedEntries} projects={projects} tags={availableTags} timeZone={timeZone} onRestored={(id) => { releaseDeviceProtection(id); void fetchData(false); }}>
+            <PendingTimerVersions onApply={previewTimerRecovery} sync={deviceProtections} liveIds={displayStatuses} loadedEntries={decryptedEntries} projects={projects} tags={availableTags} timeZone={timeZone} onRestored={(id) => { releaseDeviceProtection(id); void fetchData(false); }}>
             {(renderLocal,recoveryVersions,hiddenRecoveryEntries) => <Table className="md:table-auto table-fixed w-full">
               <TableHeader>
                 <MemoizedTableHeaderRow
@@ -9383,7 +9409,7 @@ export function TimeTrackerTable({
                 />
               </TableHeader>
               <TableBody>
-                {timerHistoryRows(decryptedEntries, recoveryVersions, entrySyncStatus, deviceProtections.device,hiddenRecoveryEntries).map(historyRow => {
+                {timerHistoryRows(decryptedEntries, recoveryVersions, displayStatuses, deviceProtections.device,hiddenRecoveryEntries).map(historyRow => {
                   if (historyRow.kind === "local") {
                     return <React.Fragment key={`local:${historyRow.version.id}`}>{renderLocal(historyRow.version,{fullscreen:isFullscreen})}</React.Fragment>;
                   }
@@ -9463,7 +9489,7 @@ export function TimeTrackerTable({
                       navigateFromDescription={navigateFromDescription}
                       registerProjectSelector={registerProjectSelector}
                       isNewlyLoaded={newlyLoadedEntries.has(entry.id)}
-                      syncStatus={entry.bulkLocked ? entry.syncStatus : entrySyncStatus.get(entry.id)??entry.syncStatus}
+                      syncStatus={entry.bulkLocked ? entry.syncStatus : displayStatuses.get(entry.id)??entry.syncStatus}
                       aiSummaryStatus={entryAiSummaryStatus.get(entry.id)}
                       onRetrySync={retryEntry}
                       isFullscreen={isFullscreen}

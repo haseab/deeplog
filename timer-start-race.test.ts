@@ -163,3 +163,45 @@ it.each(["create", "stop", "time", "time-alignment"])("delays desktop %s and all
     expect(save).toHaveBeenCalledOnce();
   } finally { vi.useRealTimers(); }
 });
+
+// Run the split's actual queue completion and delayed cleanup with a controlled save.
+it.each([
+  ["pending", true, "pending"],
+  ["syncing", true, "syncing"],
+  ["error", true, "error"],
+  ["synced", true, "synced"],
+  [null, false, "error"],
+  [null, true, undefined],
+] as const)("preserves split edits during and after flush (new status %s, success %s)", async (newStatus, success, expected) => {
+  vi.useFakeTimers();
+  try {
+    const start = table.indexOf("// Flush any queued operations for this entry");
+    const end = table.indexOf('toast.success(data.message || "Entry split successfully")', start);
+    const source = table.slice(start, end).trim().slice(0, -1);
+    const body = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+    const realId = 42;
+    const versions = new Map<number, number>();
+    let statuses = new Map([[realId, "syncing"]]);
+    const context = {
+      tempId: -1, realId,
+      entryMutationVersionsRef: { current: versions },
+      setEntrySyncStatus: (update: (prev: typeof statuses) => typeof statuses) => { statuses = update(statuses); },
+      syncQueue: { flushOperations: async () => [{ success }] },
+    };
+    const flush = new Function(...Object.keys(context), `return (async () => { ${body} })()`);
+    const result = flush(...Object.values(context));
+    if (newStatus === "pending") {
+      versions.set(realId, 1);
+      statuses.set(realId, newStatus);
+    }
+    await result;
+    if (newStatus && newStatus !== "pending") {
+      versions.set(realId, 1);
+      statuses.set(realId, newStatus);
+    }
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(statuses.get(realId)).toBe(expected);
+  } finally {
+    vi.useRealTimers();
+  }
+});

@@ -10,6 +10,22 @@ export function syncDevice() {
 }
 let writer: string | undefined;
 export function syncWriter() { return writer ??= crypto.randomUUID(); }
+// Only a failed submission from this tab may resume after reload. The shared
+// journal also contains unsubmitted Undo previews and edits from other tabs.
+const retryKey = (account:string, id:string) => "deeplog.retry-edit:" + account + ":" + id;
+export function rememberFailedEdit(account:string, row:ProtectedVersion) {
+  try { sessionStorage.setItem(retryKey(account,row.id), JSON.stringify([row.writer,row.version])); }
+  catch { /* Storage unavailable: keep the original manual recovery path. */ }
+}
+export function isFailedEdit(account:string, row:ProtectedVersion) {
+  try {
+    return !!row.writer && row.device === syncDevice() && account.startsWith("deeplog:") &&
+      sessionStorage.getItem(retryKey(account,row.id)) === JSON.stringify([row.writer,row.version]);
+  } catch { return false; }
+}
+export function forgetFailedEdit(account:string, id:string) {
+  try { sessionStorage.removeItem(retryKey(account,id)); } catch { /* Optional retry marker. */ }
+}
 const damaged=new Set<string>();
 export function journalDamaged(account:string){return damaged.has(account);}
 export function localProtections(account: string): ProtectedVersion[] {
@@ -54,6 +70,7 @@ export function putProtection(account: string, row: ProtectedVersion) {
   }
   const changed = previous !== serialized;
   localStorage.setItem(key, serialized);
+  if (row.state === "resolved") forgetFailedEdit(account,row.id);
   if (changed) auditProtection(row);
 }
 export function rebaseProtection(row:ProtectedVersion,base:EntryVersion):ProtectedVersion {
@@ -85,6 +102,7 @@ export function removeLocalProtection(account:string,id:string) {
   let row: ProtectedVersion | undefined;
   try { row = localProtections(account).find(row => row.id === id); } catch { /* Cleanup must not depend on logging. */ }
   localStorage.removeItem(prefix+account+":"+id);
+  forgetFailedEdit(account,id);
   if (row) auditProtection(row, "protection-removed");
 }
 export function resolveLocal(account: string, row: ProtectedVersion) {

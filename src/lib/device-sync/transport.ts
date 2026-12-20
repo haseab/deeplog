@@ -1,9 +1,10 @@
+import { ownsRestoredCopy } from "./edit-owner";
 import { rememberAction,forgetAction } from "./action-journal";
 import { auditTimer } from "../timer-audit";
 import { traceSaveStage } from "../save-trace";
 import {pendingSnapshot,validSnapshot,snapshotContent} from "./snapshot";
 import { browserTrackingBackend, TRACKING_BACKEND_HEADER } from "@/lib/tracking-backend";
-import { rebaseProtection, journalDamaged, baseline, captureProtection, localProtections, putProtection, removeLocalProtection, syncDevice, syncWriter, baselineReadVersion, observeEntries, observeCurrent, resolveLocal } from "./local";
+import { isFailedEdit, rebaseProtection, journalDamaged, baseline, captureProtection, localProtections, putProtection, removeLocalProtection, syncDevice, syncWriter, baselineReadVersion, observeEntries, observeCurrent, resolveLocal } from "./local";
 import { entryVersion, sharedMetadata, validLedger, type ProtectionLedger, type SharedProtection, type ProtectedVersion, validVersion } from "./model";
 import { readTimerResponse } from "./response";
 import { selectDeviceAcknowledgements } from "./acknowledged-writes";
@@ -325,7 +326,10 @@ export function reserveProtectedWrite(url: string, init: RequestInit) {
   const requestedId=new Headers(init.headers).get("x-deeplog-protection-id");
   const clientId=Number(new Headers(init.headers).get("x-deeplog-client-entry"));
   const hasClientId=Number.isSafeInteger(clientId)&&clientId<0;
-  let row = localProtections(namespace).find(d => (!requestedId||d.id===requestedId) && d.state === "active" && d.device === syncDevice() && d.writer === syncWriter() && (entryId ? d.entryId === entryId : hasClientId ? d.entryId===clientId : d.entryId < 0 && d.value?.start === body.start));
+  const resumeVersion = new Headers(init.headers).get("x-deeplog-protection-version");
+  const resumed = (d:ProtectedVersion) => requestedId === d.id && method === "PATCH" &&
+    resumeVersion === String(d.version) && (isFailedEdit(namespace,d) || ownsRestoredCopy(namespace,d));
+  let row = localProtections(namespace).find(d => (!requestedId||d.id===requestedId) && d.state === "active" && d.device === syncDevice() && (d.writer === syncWriter() || resumed(d)) && (entryId ? d.entryId === entryId : hasClientId ? d.entryId===clientId : d.entryId < 0 && d.value?.start === body.start));
   if(requestedId&&!row)throw new Error("The selected pending version changed. Refresh the comparison.");
   if (!row) {
     if (entryId && !base) throw new Error("Refresh this timer before saving. Its saved version is unavailable.");
@@ -344,6 +348,17 @@ export function reserveProtectedWrite(url: string, init: RequestInit) {
   }
   const submitted = row;
   const headers = new Headers(init.headers);
+  const expectedVersion = resumeVersion;
+  headers.delete("x-deeplog-protection-version");
+  const verifyVersion = () => {
+    if (expectedVersion === null) return;
+    const latest = localProtections(namespace).find(copy => copy.id === submitted.id);
+    if (latest?.state !== "active" || String(latest.version) !== expectedVersion ||
+        String(submitted.version) !== expectedVersion || latest.protectionInvalid ||
+        (latest.writer !== syncWriter() && !resumed(latest)))
+      throw new Error("The edit changed during reconciliation. Recheck the latest version.");
+  };
+  verifyVersion();
   headers.delete("x-deeplog-client-entry");
   headers.set("x-deeplog-device-id",syncDevice());
   headers.set("x-deeplog-protection-id",row.id);
@@ -379,6 +394,7 @@ export function reserveProtectedWrite(url: string, init: RequestInit) {
     const outgoing = current;
     const versions = await exchangeProtections("publish",[outgoing]);
     if (!versions.some(d=>d.id===submitted.id&&d.state==="active")) throw new Error("This timer protection was released. Your unsaved timer stays on this device.");
+    verifyVersion();
     if(!dispatchedRequest) {
       const preparedBody={...body};
       if(!timerAction&&!match[2]&&!entryId&&(!body.stop||body.previous_entry_id!==undefined))preparedBody._deeplog_current=outgoing.runningBase??null;
