@@ -72,6 +72,12 @@ public actor PageStore {
     private var observedHigh: [String:UInt64] = [:]
     private var rawCoverage:[String:PageCoverage]=[:]
     private var packagedCoverage:[String:PageCoverage]=[:]
+    private var discoveredStreams=false
+    private struct PageDuration {let seconds:Double?}
+    private var rawDurations:[String:[UInt64:PageDuration]]=[:]
+    // Operation counts make repeated filesystem work a regression-testable cost.
+    struct IOStatistics:Equatable {var directoryScans=0;var unbundledAudioReads=0}
+    private(set) var ioStatistics=IOStatistics()
     public init(root: URL) throws {
         let automaticFile=root.appendingPathComponent("auto-discard-policy-request.json")
         var automatic=false
@@ -193,6 +199,16 @@ public actor PageStore {
         try FileManager.default.createDirectory(at:file.deletingLastPathComponent(), withIntermediateDirectories:true)
         let data=try JSONEncoder().encode(value);try durable(data,to:file)
     }
+    private func observation<T:Encodable>(_ value:T,to file:URL) throws {
+        try snapshot(JSONEncoder().encode(value),to:file)
+    }
+    private func snapshot(_ bytes:Data,to file:URL) throws {
+        #if os(iOS)
+        try bytes.write(to:file,options:[.atomic,.completeFileProtectionUntilFirstUserAuthentication])
+        #else
+        try bytes.write(to:file,options:.atomic)
+        #endif
+    }
     private func durable(_ bytes:Data,to file:URL) throws {
         #if os(iOS)
         try bytes.write(to:file, options:[.atomic,.completeFileProtectionUntilFirstUserAuthentication])
@@ -306,7 +322,7 @@ public actor PageStore {
     }
     public func observeDevice(_ storage:Wire.Storage) throws {
         struct Observation:Encodable {let observedAt:String;let storage:Wire.Storage}
-        try save(Observation(observedAt:ISO8601DateFormatter().string(from:Date()),storage:storage),to:root.appendingPathComponent("device-state.json"))
+        try observation(Observation(observedAt:ISO8601DateFormatter().string(from:Date()),storage:storage),to:root.appendingPathComponent("device-state.json"))
     }
     public func observeConnection(radio:String,authorization:String,collecting:Bool,connected:Bool,lastContact:Date?,backgroundRecovery:Bool=false,setupNeeded:Bool=false,audioReceivedAt:Date?=nil,diagnostics:CollectionDiagnostics?=nil) throws {
         struct Observation:Encodable {
@@ -322,7 +338,7 @@ public actor PageStore {
             let diagnostics:CollectionDiagnostics?
         }
         let formatter=ISO8601DateFormatter()
-        try save(Observation(observedAt:formatter.string(from:Date()),radio:radio,authorization:authorization,
+        try observation(Observation(observedAt:formatter.string(from:Date()),radio:radio,authorization:authorization,
             collecting:collecting,connected:connected,lastDeviceContact:lastContact.map{formatter.string(from:$0)},lastAudioReceived:audioReceivedAt.map{formatter.string(from:$0)},
             backgroundRecoveryEnabled:backgroundRecovery,accessorySetupNeeded:setupNeeded,diagnostics:diagnostics),
             to:root.appendingPathComponent("connection-state.json"))
@@ -333,7 +349,7 @@ public actor PageStore {
         // Keep transitions, not periodic copies of unchanged timestamps.
         if last?.radio != radio || last?.connected != connected || last?.collecting != collecting || last?.diagnostics != diagnostics {
             diagnosticHistory=Array(((diagnosticHistory ?? [])+[event]).suffix(128))
-            try save(diagnosticHistory,to:historyURL)
+            try observation(diagnosticHistory,to:historyURL)
         }
     }
     public func diagnosticExport() throws -> Data {
@@ -380,11 +396,11 @@ public actor PageStore {
         }
         let event=Observation(observedAt:ISO8601DateFormatter().string(from:Date()),cellular:cellular,httpStatus:httpStatus,stored:stored,
             transport:transport,inBackground:inBackground,chunkID:chunkID)
-        try save(event,to:root.appendingPathComponent("last-upload-status.json"))
+        try observation(event,to:root.appendingPathComponent("last-upload-status.json"))
         let file=root.appendingPathComponent("transfer-events.json")
         var history=(try? JSONDecoder().decode([Observation].self,from:Data(contentsOf:file))) ?? []
         history.append(event)
-        try save(Array(history.suffix(128)),to:file)
+        try observation(Array(history.suffix(128)),to:file)
     }
     private func recoverGap(_ old:CollectorStream,missingFrom:UInt64,deviceOldest:UInt64) throws -> CollectorStream {
         let folder=directory(old.pendant,old.id)
@@ -440,9 +456,11 @@ public actor PageStore {
         return state
     }
     private func savedStreams() throws -> [CollectorStream] {
+        if discoveredStreams {return streams.values.filter{active[$0.pendant] != nil}}
         var states=[CollectorStream]()
         for pendant in active.keys {
             let parent=root.appendingPathComponent(pendant,isDirectory:true)
+            ioStatistics.directoryScans+=1
             for folder in try FileManager.default.contentsOfDirectory(at:parent,includingPropertiesForKeys:nil) {
                 let id=folder.lastPathComponent
                 guard UUID(uuidString:id) != nil,
@@ -450,10 +468,12 @@ public actor PageStore {
                 states.append(try read(pendant,id))
             }
         }
+        discoveredStreams=true
         return states
     }
     private func rawPages(_ state:CollectorStream) throws -> PageCoverage {
         if let cached=rawCoverage[state.id] {return cached}
+        ioStatistics.directoryScans+=1
         let names=try FileManager.default.contentsOfDirectory(atPath:directory(state.pendant,state.id).path)
         let coverage=PageCoverage(indices:names.filter{$0.hasSuffix(".bin")}.compactMap{UInt64(String($0.dropLast(4)))})
         rawCoverage[state.id]=coverage;return coverage
@@ -543,6 +563,10 @@ public actor PageStore {
         var coverage=packaged(state)
         state.chunks.append(upload);try write(state)
         coverage.insert(start...last);packagedCoverage[state.id]=coverage
+        if var durations=rawDurations[state.id] {
+            for index in start...last {durations[index]=nil}
+            rawDurations[state.id]=durations
+        }
         return upload
     }
     public func resolveInitialOrigin(pendant:String,stream:String,readThrough:UInt64) throws -> CollectorStream {
@@ -574,11 +598,14 @@ public actor PageStore {
     }
     public func localPageCount() throws -> Int {
         var count=0
-        for (pendant,id) in active {count += try FileManager.default.contentsOfDirectory(at:directory(pendant,id),includingPropertiesForKeys:nil).filter{$0.pathExtension=="bin"}.count}
+        for (pendant,id) in active {
+            let state=try read(pendant,id)
+            count+=try rawPages(state).ranges.reduce(0){$0+Int($1.upperBound-$1.lowerBound+1)}
+        }
         return count
     }
     public func saveActivityStatus(_ data:Data) throws {
-        try durable(data,to:root.appendingPathComponent("activity-status.json"))
+        try snapshot(data,to:root.appendingPathComponent("activity-status.json"))
     }
     public func activityStatus() throws -> Data? {
         let file=root.appendingPathComponent("activity-status.json")
@@ -620,19 +647,25 @@ public actor PageStore {
                     }
                 }else{known=false}
             }
-            let folder=directory(state.pendant,state.id)
-            let indices=try FileManager.default.contentsOfDirectory(at:folder,includingPropertiesForKeys:nil)
-                .filter{$0.pathExtension=="bin"}.compactMap{UInt64($0.deletingPathExtension().lastPathComponent)}.sorted()
-            var cursor=0
-            for index in indices {
-                while cursor<ranges.count && ranges[cursor].last<index {cursor+=1}
-                if cursor<ranges.count && ranges[cursor].first<=index {continue}
-                let destinations=recoveries[state.id] ?? []
-                if destinations.contains(where:{$0.pendant==state.pendant && index>=$0.first && $0.chunks.contains(where:{$0.uploaded && $0.first<=index && $0.last>=index})}) {continue}
-                let bytes=try Data(contentsOf:folder.appendingPathComponent(String(index)+".bin"))
-                if hasDurableRecoveryCopy(bytes,index:index,source:state,destinations:destinations) {continue}
-                hasRecordings=true
-                if let seconds=Wire.audioDuration(bytes){total+=seconds}else{known=false}
+            let folder=directory(state.pendant,state.id),covered=packaged(state)
+            let destinations=recoveries[state.id] ?? []
+            for raw in try rawPages(state).ranges {
+                for unbundled in covered.missing(in:raw) {
+                    for index in unbundled {
+                        if destinations.contains(where:{$0.pendant==state.pendant && index>=$0.first && $0.chunks.contains(where:{$0.uploaded && $0.first<=index && $0.last>=index})}) {continue}
+                        let duration:PageDuration
+                        if destinations.isEmpty,let cached=rawDurations[state.id]?[index] {duration=cached}
+                        else {
+                            ioStatistics.unbundledAudioReads+=1
+                            let bytes=try Data(contentsOf:folder.appendingPathComponent(String(index)+".bin"))
+                            if hasDurableRecoveryCopy(bytes,index:index,source:state,destinations:destinations) {continue}
+                            duration=PageDuration(seconds:Wire.audioDuration(bytes))
+                            if destinations.isEmpty {rawDurations[state.id,default:[:]][index]=duration}
+                        }
+                        hasRecordings=true
+                        if let seconds=duration.seconds {total+=seconds}else{known=false}
+                    }
+                }
             }
         }
         return PendingAudio(seconds:known ? total:nil,hasRecordings:hasRecordings)
@@ -665,8 +698,14 @@ public actor PageStore {
             guard chunk.first<=next else {break}
             next=chunk.last+1
         }
-        let folder=directory(pendant,stream)
-        while FileManager.default.fileExists(atPath:folder.appendingPathComponent(String(next)+".bin").path) {next+=1}
+        // Merge durable intervals rather than stat every retained file on every tick.
+        var coverage=packaged(state)
+        for range in try rawPages(state).ranges {coverage.insert(range)}
+        for range in coverage.ranges {
+            if range.upperBound<next {continue}
+            guard range.lowerBound<=next else{break}
+            next=range.upperBound+1
+        }
         return next>state.first ? next-1:nil
     }
     public func markUploaded(id:String) throws {
@@ -715,5 +754,7 @@ public actor PageStore {
         state.acknowledged=through;try write(state)
         if through>=start {for index in start...through {try? FileManager.default.removeItem(at:directory(pendant,stream).appendingPathComponent(String(index)+".bin"))}}
         for chunk in state.chunks where chunk.last<=through {try? FileManager.default.removeItem(at:chunk.file)}
+        // A failed deletion remains visible when this index is rebuilt once.
+        rawCoverage[state.id]=nil;rawDurations[state.id]=nil
     }
 }

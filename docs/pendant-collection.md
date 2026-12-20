@@ -339,3 +339,37 @@ The owner-only status endpoint includes `processingEnabled`, independently of
 worker freshness and saved errors. The native app distinguishes an intentional
 server pause from an unavailable processor and stops promising automatic retries
 while processing is disabled. Old servers that omit the field remain readable.
+
+
+## Energy use and thermal recovery
+
+Audio still reaches synchronized local storage before it can be released from the
+Pendant. Queue summaries reuse the actor-owned recording index instead of
+enumerating saved files on every refresh. Recomputable diagnostic and server
+display snapshots use atomic replacement without forcing a storage sync.
+
+Each upload uses one transport: an immediate transfer while the app is active,
+or the system-managed background file-transfer session. A file already owned by
+either transport is left alone. Background live audio is normally packaged over
+a 30-second interval or a full batch; foreground live packaging uses 10 seconds.
+Uploads continue to respect the mobile-data setting.
+
+Cloud status and recording checkpoints are reserved before network requests
+start. Foreground polling is limited to every 15 seconds per endpoint. Background
+polling uses 60 seconds while work is outstanding and five minutes when idle.
+Failures increase the retry interval to a maximum of 15 minutes. Explicit refresh
+requests a new observation immediately; these intervals never certify missing
+recordings or allow premature storage release.
+
+When iOS reports serious or critical thermal pressure, the app asks the Pendant
+to retain new recordings, drains local saves, and stops starting transfers.
+Collection resumes on a thermal-state change or the next execution opportunity
+after the phone cools. Retention
+remains limited by available Pendant storage.
+
+For energy validation, install an optimized Release build and compare screen-off
+collection against the same phone with collection stopped. Record duration,
+battery level, thermal state, CPU and network activity, and recording/upload
+continuity. Keep connectivity, charging and recording workload comparable.
+A short transfer smoke test or virtual-time scheduling test does not establish
+battery life.
