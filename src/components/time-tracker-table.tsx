@@ -3154,6 +3154,7 @@ function OwnerController({
     return encryptDescription(entry.description,key,entry.id);
   },releaseDeviceProtection);
 
+  const { cancelSplitPreview } = deviceProtections;
   const previewTimerRecovery=(row:ProtectedVersion,at:string,choice:"local"|"saved"="local")=>{
     const account=bulkAccount,value=row.value!;
     const before=timeEntriesRef.current;
@@ -5386,6 +5387,12 @@ function OwnerController({
           onClick: () => {
             if (!operation.cancel()) return;
             clearTimeout(timeoutId);
+            cancelSplitPreview(splitEntries[splitEntries.length - 1]);
+            setEntrySyncStatus(previous => {
+              const next = new Map(previous);
+              next.delete(tempId);
+              return next;
+            });
             rollbackSplit();
             releaseSplit();
             toast.dismiss(toastId);
@@ -5408,7 +5415,7 @@ function OwnerController({
           }
         }).finally(releaseSplit);
     },
-    [entryToSplit, getCurrentEntries, descriptionDrafts, toastDuration, encryption, publishActiveEditorState, protectEntryTransition, protectRollback, setTimeEntries]
+    [entryToSplit, cancelSplitPreview, getCurrentEntries, descriptionDrafts, toastDuration, encryption, publishActiveEditorState, protectEntryTransition, protectRollback, setTimeEntries]
   );
 
   const handleCombine = React.useCallback(
