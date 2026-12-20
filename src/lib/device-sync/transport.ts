@@ -1,3 +1,4 @@
+import { ownsRestoredCopy } from "./edit-owner";
 import { rememberAction,forgetAction } from "./action-journal";
 import { auditTimer } from "../timer-audit";
 import { traceSaveStage } from "../save-trace";
@@ -327,7 +328,7 @@ export function reserveProtectedWrite(url: string, init: RequestInit) {
   const hasClientId=Number.isSafeInteger(clientId)&&clientId<0;
   const resumeVersion = new Headers(init.headers).get("x-deeplog-protection-version");
   const resumed = (d:ProtectedVersion) => requestedId === d.id && method === "PATCH" &&
-    resumeVersion === String(d.version) && isFailedEdit(namespace,d);
+    resumeVersion === String(d.version) && (isFailedEdit(namespace,d) || ownsRestoredCopy(namespace,d));
   let row = localProtections(namespace).find(d => (!requestedId||d.id===requestedId) && d.state === "active" && d.device === syncDevice() && (d.writer === syncWriter() || resumed(d)) && (entryId ? d.entryId === entryId : hasClientId ? d.entryId===clientId : d.entryId < 0 && d.value?.start === body.start));
   if(requestedId&&!row)throw new Error("The selected pending version changed. Refresh the comparison.");
   if (!row) {
@@ -353,7 +354,8 @@ export function reserveProtectedWrite(url: string, init: RequestInit) {
     if (expectedVersion === null) return;
     const latest = localProtections(namespace).find(copy => copy.id === submitted.id);
     if (latest?.state !== "active" || String(latest.version) !== expectedVersion ||
-        String(submitted.version) !== expectedVersion || latest.protectionInvalid)
+        String(submitted.version) !== expectedVersion || latest.protectionInvalid ||
+        (latest.writer !== syncWriter() && !resumed(latest)))
       throw new Error("The edit changed during reconciliation. Recheck the latest version.");
   };
   verifyVersion();

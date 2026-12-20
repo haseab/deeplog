@@ -1,3 +1,4 @@
+import { ownsRestoredCopy } from "./edit-owner";
 import { apiFetch } from "../api-fetch";
 import { entryMutations } from "../entry-mutations";
 import { entrySaveFeedback } from "../save-feedback";
@@ -17,7 +18,7 @@ function eligible(row: ProtectedVersion) {
 }
 
 export function canCheckEdit(namespace: string, row: ProtectedVersion) {
-  return eligible(row) && (row.writer === syncWriter() || isFailedEdit(namespace, row));
+  return eligible(row) && (row.writer === syncWriter() || isFailedEdit(namespace, row) || ownsRestoredCopy(namespace, row));
 }
 
 export async function reconcileEdit(namespace: string, row: ProtectedVersion, stillFailed: () => boolean, signal: AbortSignal) {
@@ -31,7 +32,10 @@ export async function reconcileEdit(namespace: string, row: ProtectedVersion, st
     const peers = localProtections(namespace).filter(peer => peer.entryId === entryId && peer.state === "active");
     if (peers.length === 1 && peers[0].id === row.id && peers[0].writer === row.writer && eligible(peers[0])) return peers[0];
   };
-  const unchanged = () => current()?.version === row.version;
+  const unchanged = () => {
+    const latest = current();
+    return !!latest && latest.version === row.version && canCheckEdit(namespace, latest);
+  };
   if (!unchanged()) return false;
   const url = `/api/time-entries/${entryId}`;
   const headers = { "x-toggl-session-token": token ?? "" };

@@ -5,7 +5,7 @@ import {afterEach,beforeEach,expect,it,vi} from "vitest";
 import {useDeviceProtections} from "./use-device-protections";
 import {isFailedEdit,rememberFailedEdit,putProtection,captureProtection,localProtections,observeEntries,selectBaselineAccount,syncDevice} from "@/lib/device-sync/local";
 import {entryVersion,sharedMetadata,type SharedProtection} from "@/lib/device-sync/model";
-import {pendingSnapshot} from "@/lib/device-sync/snapshot";
+import {snapshotContent,pendingSnapshot} from "@/lib/device-sync/snapshot";
 import {exchangeProtections} from "@/lib/device-sync/transport";
 import {publishSaveFeedback,entrySaveFeedback,setSaveFeedbackScope} from "@/lib/save-feedback";
 import type {SyncStatus,TimeEntry} from "@/types";
@@ -174,14 +174,20 @@ it.each([true,false])("clears released protection bookkeeping only when the save
  else{expect(localProtections(namespace)[0].value?.description).toBe(edited.description);expect(release).not.toHaveBeenCalled();}
 });
 
-it.each(["independent", "same", "competing", "timing", "changed while publishing", "retry", "lost response", "conflict resolved", "malformed", "reload", "other tab", "newer draft"] as const)(
+it.each(["independent", "same", "competing", "timing", "changed while publishing", "retry", "lost response", "conflict resolved", "malformed", "reload", "other tab", "newer draft", "legacy", "legacy overlap", "legacy live", "legacy matched", "legacy newer"] as const)(
   "rechecks failed native edits without a page refresh (%s)", async scenario => {
     localStorage.setItem("toggl_session_token", "deeplog-storage");
     const account = "deeplog:17:31";
+    const legacy = scenario.startsWith("legacy");
+    if (legacy) {
+      const locks = { request: vi.fn(async (key:string, options: LockOptions, run:(lock:unknown)=>Promise<unknown>) =>
+        run(options.ifAvailable && scenario === "legacy live" ? null : {name:key})) };
+      vi.stubGlobal("navigator", {onLine:true, locks});
+    }
     const base = {...value, stop:"2026-01-01T11:00:00Z", duration:3600};
     const edited = {...base, project_id:7, ...(scenario === "timing" ? {duration:3700} : {})};
     const server = {...base, description:"Independent notes",
-      project_id: scenario === "same" ? 7 : ["competing", "conflict resolved"].includes(scenario) ? 8 : null};
+      project_id: ["same", "legacy matched"].includes(scenario) ? 7 : ["competing", "conflict resolved", "legacy overlap"].includes(scenario) ? 8 : null};
     const release = vi.fn();
     const writes: Record<string,unknown>[] = [];
     let reads = 0, published = 0;
@@ -211,17 +217,20 @@ it.each(["independent", "same", "competing", "timing", "changed while publishing
     }));
     await act(async()=>root.render(<Host entries={[base]} statuses={new Map()}/>));
     observeEntries([base]);
-    if (["reload","other tab","newer draft"].includes(scenario)) {
+    if (legacy || ["reload","other tab","newer draft"].includes(scenario)) {
       await act(async()=>root.unmount());
       selectBaselineAccount("");
       const original = captureProtection(account,41,entryVersion(edited),entryVersion(base));
-      const prior = {...original,writer:crypto.randomUUID()};
+      const prior = {...original,writer:crypto.randomUUID(), ...(legacy ? {
+        sharedAcknowledged:true, sharedContent:snapshotContent(original),
+      } : {})};
+      if (legacy) ledger = [sharedMetadata(prior)];
       putProtection(account,prior);
-      if (scenario !== "other tab") rememberFailedEdit(account,prior);
-      if (scenario === "newer draft") putProtection(account,{...prior,version:prior.version+1,value:{...prior.value!,project_id:8}});
+      if (!legacy && scenario !== "other tab") rememberFailedEdit(account,prior);
+      if (scenario === "newer draft" || scenario === "legacy newer") putProtection(account,{...prior,version:prior.version+1,value:{...prior.value!,project_id:8}});
       root=createRoot(container);
       await act(async()=>root.render(<Host entries={[server]} statuses={new Map()} onRelease={release}/>));
-      if (scenario !== "reload") {
+      if ((!legacy && scenario !== "reload") || scenario === "legacy live" || scenario === "legacy newer") {
         expect(reads).toBe(0);
         expect(writes).toHaveLength(0);
         expect(output.versions).toHaveLength(1);
@@ -239,9 +248,9 @@ it.each(["independent", "same", "competing", "timing", "changed while publishing
       vi.spyOn(Date,"now").mockReturnValue(now + 11000);
       await act(async()=>{window.dispatchEvent(new Event("online"));});
     }
-    if (["independent","retry","same","lost response","conflict resolved","reload"].includes(scenario)) {
+    if (["independent","retry","same","lost response","conflict resolved","reload","legacy","legacy matched"].includes(scenario)) {
       await act(async()=>{await vi.waitFor(()=>expect(release, output.error).toHaveBeenCalledWith(41));});
-      expect(writes).toHaveLength(scenario === "same" ? 0 : 1);
+      expect(writes).toHaveLength(["same","legacy matched"].includes(scenario) ? 0 : 1);
       if (writes.length) {
         expect(writes[0]).toMatchObject({project_id:7,_deeplog_fields:{project_id:null}});
         expect(writes[0]).not.toHaveProperty("description");

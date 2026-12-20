@@ -1,6 +1,7 @@
 "use client";
 import * as React from "react";
 import { observeDeviceAcknowledgements } from "@/lib/device-sync/acknowledged-writes";
+import { observeEditOwner, recoverWithOwnerLock, restoredCopies } from "@/lib/device-sync/edit-owner";
 import { canCheckEdit, reconcileEdit } from "@/lib/device-sync/reconcile-edit";
 import { resumeActions } from "@/lib/device-sync/action-journal";
 import { auditTimer } from "@/lib/timer-audit";
@@ -118,6 +119,12 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
     for (const event of ["online","offline","focus"]) window.addEventListener(event,lifecycle);
     document.addEventListener("visibilitychange",lifecycle);
     const controller = new AbortController();
+    let restored = new Map<string, ProtectedVersion>();
+    if (namespace.startsWith("deeplog:")) {
+      observeEditOwner(controller.signal);
+      try { restored = restoredCopies(localProtections(namespace)); }
+      catch { /* The sync worker reports unavailable storage. */ }
+    }
     const checked = new Map<string, { until: number; delay: number }>();
     const run=async()=>{
       if(disposed||!navigator.onLine||document.visibilityState==="hidden")return;
@@ -129,11 +136,14 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
           ()=>!disposed && live.current.account===account,confirmed));
         if (!disposed && namespace.startsWith("deeplog:") && !journalDamaged(namespace)) {
           for (const row of localProtections(namespace)) {
-            const resumed = !live.current.statuses.has(row.entryId) && isFailedEdit(namespace, row);
+            const original = restored.get(row.id);
+            const marked = isFailedEdit(namespace, row);
+            const legacy = original?.version === row.version && !marked && !live.current.statuses.has(row.entryId);
+            const resumed = legacy || (marked && !live.current.statuses.has(row.entryId));
             const stillFailed = () => !disposed && live.current.account === account &&
               (resumed ? !live.current.statuses.has(row.entryId) : live.current.statuses.get(row.entryId) === "error");
             const rendered = seen.current.get(row.entryId)?.rendered;
-            if (!stillFailed() || !canCheckEdit(namespace, row) ||
+            if (!stillFailed() || (!legacy && !canCheckEdit(namespace, row)) ||
                 (!resumed && (!rendered || !savedIntent(row.base, row.value, rendered)))) continue;
             // Ledger changes can wake this worker several times per save.
             const key = row.id + ":" + row.version;
@@ -142,7 +152,11 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
             const delay = Math.min(60000, previous ? previous.delay * 2 : 9000);
             checked.set(key, { until: Date.now() + delay, delay });
             const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]);
-            if (await reconcileEdit(namespace, row, stillFailed, signal) && stillFailed()) {
+            const runCheck = () => reconcileEdit(namespace, row, stillFailed, signal);
+            const settled = legacy
+              ? await recoverWithOwnerLock(namespace, original, runCheck)
+              : await runCheck();
+            if (settled && stillFailed()) {
               auditTimer("reconciled", row.entryId, { protectionId: row.id, protectionVersion: row.version, reason: "saved-match" });
               clearSaveFeedback(row.entryId);
               seen.current.delete(row.entryId);
@@ -150,6 +164,12 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
             }
           }
           const active = new Set(checkingEdits.current.split(","));
+          const remaining = localProtections(namespace);
+          for (const row of restored.values()) {
+            if (remaining.some(copy => copy.id === row.id && copy.version === row.version && copy.state === "active"))
+              active.add(row.id + ":" + row.version);
+            else restored.delete(row.id);
+          }
           for (const key of checked.keys()) if (!active.has(key)) checked.delete(key);
         }
         if(!disposed){setError("");refresh();}
