@@ -7,7 +7,7 @@ import { resumeActions } from "@/lib/device-sync/action-journal";
 import { auditTimer } from "@/lib/timer-audit";
 import type { SyncStatus, TimeEntry } from "@/types";
 import { entrySaveFeedback, clearSaveFeedback } from "@/lib/save-feedback";
-import { savedIntent } from "@/lib/device-sync/saved-version";
+import { changedFields, savedIntent } from "@/lib/device-sync/saved-version";
 import { browserTrackingBackend } from "@/lib/tracking-backend";
 import { forgetFailedEdit, isFailedEdit, rememberFailedEdit, journalDamaged, baseline, captureProtection, localProtections, resolveLocal, syncDevice, syncWriter, selectBaselineAccount, PROTECTIONS_DIRTY } from "@/lib/device-sync/local";
 import { entryVersion, type ProtectedVersion, type SharedProtection } from "@/lib/device-sync/model";
@@ -210,6 +210,24 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
     }catch(e){setError(e instanceof Error?e.message:"Could not discard this local timer.");throw e;}
     finally{setBusy(false);}
   };
+  const cancelSplitPreview = React.useCallback((child: TimeEntry) => {
+    if (!namespace || live.current.account !== account || child.id >= 0) return;
+    // Removing the pending status normally settles every draft for this ID.
+    // Detach first so an edited or uncertain child survives for review.
+    if (!seen.current.delete(child.id)) return;
+    try {
+      const row = localProtections(namespace).find(item =>
+        item.entryId === child.id && item.state === "active" && !item.queuedWrite &&
+        item.device === syncDevice() && item.writer === syncWriter()
+      );
+      if (!row?.value || row.value.id !== child.id || row.base || row.dispatched ||
+          row.creationUncertain || row.createRequestId || row.action || row.protectionInvalid) return;
+      const preview = entryVersion({ ...child, description: live.current.encode(child) });
+      if (changedFields(preview, row.value).length === 0) resolveLocal(namespace, row);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Could not clear the split preview.");
+    }
+  }, [account, namespace]);
   const discardSaved=async(id:string)=>{
     const row=localProtections(namespace).find(d=>d.id===id);
     if(row){auditTimer("reconciled", row.entryId, { protectionId: row.id, protectionVersion: row.version, reason: "write-acknowledged" });resolveLocal(namespace,row);}
@@ -224,5 +242,5 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
     catch(e){setError(e instanceof Error?e.message:"Could not check device sync.");}
     finally{checkingRef.current=false;setChecking(false);}
   };
-  return {account,displayStatuses,versions,remote,remoteVersions,chooseBatch:choosePendingBatch,claim:claimPendingVersion,resolveRemote:discardPendingVersion,waitingFor,error,busy,resolve,discardSaved,checkSync,checking,device:account?syncDevice():""};
+  return {account,cancelSplitPreview,displayStatuses,versions,remote,remoteVersions,chooseBatch:choosePendingBatch,claim:claimPendingVersion,resolveRemote:discardPendingVersion,waitingFor,error,busy,resolve,discardSaved,checkSync,checking,device:account?syncDevice():""};
 }

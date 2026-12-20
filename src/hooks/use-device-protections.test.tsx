@@ -262,3 +262,39 @@ it.each(["independent", "same", "competing", "timing", "changed while publishing
         .toBe(scenario === "changed while publishing" ? 9 : 7);
     }
   });
+
+it.each(["running", "stopped", "edited", "uncertain"] as const)(
+  "undoing a split retires only its unchanged unsent preview (%s)",
+  async mode => {
+    const child = { ...value, id: -82, ...(mode === "stopped" ? {
+      stop: "2026-01-01T10:01:00Z", duration: 60,
+    } : {}) };
+    const statuses = new Map<number, SyncStatus>([[child.id, "pending"]]);
+    await act(async () => root.render(<Host entries={[child]} statuses={statuses} />));
+    const original = localProtections(namespace)[0];
+    const sibling = { ...original, id: crypto.randomUUID(), writer: crypto.randomUUID() };
+    putProtection(namespace, sibling);
+    if (mode === "edited") {
+      await act(async () => root.render(
+        <Host entries={[{ ...child, description: "Revised" }]} statuses={statuses} />
+      ));
+    }
+    if (mode === "uncertain") {
+      putProtection(namespace, { ...original, dispatched: true, creationUncertain: true });
+    }
+    await act(async () => {
+      output.cancelSplitPreview(child);
+      root.render(<Host entries={[value]} statuses={new Map()} />);
+    });
+    const rows = localProtections(namespace);
+    expect(rows.find(row => row.id === sibling.id)?.state).toBe("active");
+    const pending = rows.find(row => row.id === original.id);
+    if (mode === "edited" || mode === "uncertain") {
+      expect(pending?.state).toBe("active");
+      if (mode === "edited") expect(pending?.value?.description).toBe("Revised");
+    } else {
+      expect(pending?.state).not.toBe("active");
+      expect(output.versions.some(row => row.id === original.id)).toBe(false);
+    }
+  },
+);
