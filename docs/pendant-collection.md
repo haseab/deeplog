@@ -373,3 +373,9 @@ battery level, thermal state, CPU and network activity, and recording/upload
 continuity. Keep connectivity, charging and recording workload comparable.
 A short transfer smoke test or virtual-time scheduling test does not establish
 battery life.
+
+
+Confirmed-storage cleanup enumerates the small set of remaining local files.
+It does not retry deletion for every historical upload entry. Historical manifests
+remain intact, unconfirmed files are retained, and confirmed files left after a
+failed cleanup are eligible again when a later acknowledgment is processed.

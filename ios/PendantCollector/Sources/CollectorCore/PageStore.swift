@@ -76,7 +76,7 @@ public actor PageStore {
     private struct PageDuration {let seconds:Double?}
     private var rawDurations:[String:[UInt64:PageDuration]]=[:]
     // Operation counts make repeated filesystem work a regression-testable cost.
-    struct IOStatistics:Equatable {var directoryScans=0;var unbundledAudioReads=0}
+    struct IOStatistics:Equatable {var directoryScans=0;var unbundledAudioReads=0;var cleanupDeletionAttempts=0}
     private(set) var ioStatistics=IOStatistics()
     public init(root: URL) throws {
         let automaticFile=root.appendingPathComponent("auto-discard-policy-request.json")
@@ -750,11 +750,32 @@ public actor PageStore {
             if let ack=state.acknowledged,through<=ack {return}
             throw CustodyError.checkpointBeyondLocalCopy
         }
-        let start=state.acknowledged.map{$0+1} ?? state.first
         state.acknowledged=through;try write(state)
-        if through>=start {for index in start...through {try? FileManager.default.removeItem(at:directory(pendant,stream).appendingPathComponent(String(index)+".bin"))}}
-        for chunk in state.chunks where chunk.last<=through {try? FileManager.default.removeItem(at:chunk.file)}
+        cleanupConfirmedFiles(state)
         // A failed deletion remains visible when this index is rebuilt once.
         rawCoverage[state.id]=nil;rawDurations[state.id]=nil
+    }
+    private func cleanupConfirmedFiles(_ state:CollectorStream) {
+        guard let through=state.acknowledged else{return}
+        let folder=directory(state.pendant,state.id)
+        // Manifests retain their history. The directory contains only the small
+        // outstanding tail. Never issue a remove for every historical manifest.
+        ioStatistics.directoryScans+=1
+        guard let names=try? FileManager.default.contentsOfDirectory(atPath:folder.path) else{return}
+        let confirmed=Set(state.chunks.lazy.filter{$0.uploaded && $0.last<=through}.map(\.id))
+        for name in names {
+            let raw=name.hasSuffix(".bin") ? UInt64(String(name.dropLast(4))):nil
+            let upload=name.hasSuffix(".upload.json") ? String(name.dropLast(12)):nil
+            guard raw.map({$0>=state.first && $0<=through})==true || upload.map({confirmed.contains($0)})==true else{continue}
+            let file=folder.appendingPathComponent(name)
+            ioStatistics.cleanupDeletionAttempts+=1
+            #if canImport(Darwin)
+            // These are owned regular files. unlink avoids Foundation's recursive
+            // tree-walk setup and cannot recursively remove an unexpected folder.
+            _=unlink(file.path)
+            #else
+            try? FileManager.default.removeItem(at:file)
+            #endif
+        }
     }
 }
