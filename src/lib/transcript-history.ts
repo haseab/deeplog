@@ -142,7 +142,7 @@ export const fetchTranscriptRangeWithPreceding = async ({
   };
 };
 
-// Summary generation must use every page, not just the newest twenty lifelogs.
+// Keep earlier context below all pages, even when it overlaps the range boundary.
 export const fetchAllTranscriptRangeWithPreceding = async (
   options: FetchTimeRangeWithPrecedingOptions,
 ): Promise<TranscriptPage> => {
@@ -153,7 +153,7 @@ export const fetchAllTranscriptRangeWithPreceding = async (
   while (cursor) {
     if (seen.has(cursor))
       throw new Error(
-        "History repeated a pagination cursor; summary was not saved.",
+        "History repeated a pagination cursor. The full range could not be loaded.",
       );
     seen.add(cursor);
     const page = await fetchTranscriptPage({
@@ -173,5 +173,10 @@ export const fetchAllTranscriptRangeWithPreceding = async (
     for (const log of page.lifelogs) lifelogs.set(log.id, log);
     cursor = page.nextCursor;
   }
-  return { lifelogs: [...lifelogs.values()], nextCursor: null };
+  return {
+    lifelogs: [...lifelogs.values()].sort(
+      (a, b) => Date.parse(b.startTime) - Date.parse(a.startTime),
+    ),
+    nextCursor: null,
+  };
 };

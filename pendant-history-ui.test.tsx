@@ -38,6 +38,37 @@ beforeEach(() => {
 });
 afterEach(async () => { await act(async () => root.unmount()); node.remove(); vi.unstubAllGlobals(); });
 describe("restored history dashboard", () => {
+  it("loads every range page before displaying earlier context in descending order", async () => {
+    const from = "2026-01-05T12:00:00.000Z";
+    const to = "2026-01-05T13:00:00.000Z";
+    const recording = (minute: number) => ({
+      ...log(), id: String(minute),
+      startTime: new Date(Date.parse(from) + minute * 60000).toISOString(),
+      endTime: new Date(Date.parse(from) + (minute + 1) * 60000).toISOString(),
+      contents: [{ ...log().contents[0], content: "Segment " + minute }],
+    });
+    const requests: URLSearchParams[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const params = new URL(url, "https://example.org").searchParams;
+      requests.push(params);
+      const context = !params.has("start");
+      const more = params.has("cursor");
+      const minutes = context ? [-1] : more ? [1, 0, -1] : [3, 2];
+      return response({
+        data: { lifelogs: minutes.map(recording) },
+        meta: { lifelogs: { nextCursor: context || more ? null : "older" } },
+      });
+    }));
+    await act(async () => root.render(
+      <TranscriptHistory initialQuery="Selected range" initialFrom={from} initialTo={to} />
+    ));
+    expect(node.textContent?.match(/Segment -?\d+/g)).toEqual([
+      "Segment 3", "Segment 2", "Segment 1", "Segment 0", "Segment -1",
+    ]);
+    expect(requests).toHaveLength(3);
+    expect(Object.fromEntries(requests[2])).toMatchObject({ start: from, end: to, cursor: "older" });
+    expect(node.textContent).not.toContain("Load More Transcriptions");
+  });
   it("renders inline transcripts and original controls using only the signed-in archive", async () => {
     const fetcher = vi.fn<(url: RequestInfo | URL, init?: RequestInit) => Promise<ReturnType<typeof response>>>().mockResolvedValue(response(page())); vi.stubGlobal("fetch", fetcher);
     await act(async () => root.render(<TranscriptHistory initialQuery="January 5, 2026" />));

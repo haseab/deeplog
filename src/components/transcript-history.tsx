@@ -5,7 +5,7 @@ import { historyContent, type HistorySegment } from "@/lib/archive/history-conte
 import { parsePendantJumpTimes } from "@/lib/pendant-jump-time";
 import {
   fetchTranscriptPage,
-  fetchTranscriptRangeWithPreceding,
+  fetchAllTranscriptRangeWithPreceding,
   type TranscriptRecording,
 } from "@/lib/transcript-history";
 import * as chrono from "chrono-node";
@@ -272,7 +272,7 @@ export function TranscriptHistory({
           Boolean(startTime && endTime);
         const page =
           shouldFetchPrecedingLifelog && startTime && endTime
-            ? await fetchTranscriptRangeWithPreceding({
+            ? await fetchAllTranscriptRangeWithPreceding({
                 endpoint: "/api/archive/history",
                 signal: control.signal,
                 startTime,
