@@ -55,6 +55,26 @@ it("requires an explicit activation, removes the invitation and clears expired d
   expect(container.textContent).not.toContain("Example project");
 });
 
+it("expands and collapses long single-line descriptions without editing", async () => {
+  history.replaceState(null, "", "/share");
+  const description = "Notes from the planning meeting. ".repeat(12);
+  fetcher.mockResolvedValueOnce(Response.json({
+    expires: new Date(Date.now() + 60000), from: "2026-03-01", to: "2026-03-07", zone: "UTC",
+    rows: [{ description, start: "2026-03-01T01:00Z", stop: "2026-03-01T02:00Z", seconds: 3600, tags: [] }],
+  }));
+  await act(async () => root.render(<Viewer />));
+  const preview = container.querySelector<HTMLElement>('.description-cell [role="button"]')!;
+  expect(preview.getAttribute("aria-expanded")).toBe("false");
+  await act(async () => preview.click());
+  expect(preview.getAttribute("aria-expanded")).toBe("true");
+  expect(preview.firstElementChild?.classList.contains("whitespace-pre-wrap")).toBe(true);
+  expect(preview.textContent).toBe(description.trim());
+  expect(container.querySelector("[contenteditable=true], td input")).toBeNull();
+  await act(async () => preview.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+  expect(preview.getAttribute("aria-expanded")).toBe("false");
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
 it("submits the chosen expiry and removes the link on revocation", async () => {
   const expiry = new Date(Date.now() + 86400000);
   expiry.setSeconds(0, 0);
