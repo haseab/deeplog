@@ -9102,9 +9102,10 @@ export function TimeTrackerTable({
   // Recovered local copies remain visible in history and count as unsaved after reload.
   useTrackerPerformance(tableRef,timeEntries.length);
   useTrackerRender("tracker",{entries:timeEntries,selection:selectedCell,hover:hoveredRowIndex,drafts:descriptionDrafts?.drafts,sync:entrySyncStatus,protections:deviceProtections.versions,projects,tags:availableTags,layout:isFullscreen,editor:isEditingCell});
-  const statuses = [...entrySyncStatus.values()];
-  const failedEntry = [...entrySyncStatus].find(([, status]) => status === "error")?.[0];
-  const recoveredTimers = [...deviceProtections.versions,...deviceProtections.remoteVersions].some(row => !["pending","syncing"].includes(entrySyncStatus.get(row.entryId) ?? ""));
+  const { displayStatuses } = deviceProtections;
+  const statuses = [...displayStatuses.values()];
+  const failedEntry = [...displayStatuses].find(([, status]) => status === "error")?.[0];
+  const recoveredTimers = [...deviceProtections.versions,...deviceProtections.remoteVersions].some(row => !["pending","syncing"].includes(displayStatuses.get(row.entryId) ?? ""));
   const syncActivity: SyncActivity = failedEntry !== undefined || recoveredTimers ? "failed"
     : statuses.includes("syncing") ? "saving"
     : statuses.includes("pending") ? "pending" : null;
@@ -9372,7 +9373,7 @@ export function TimeTrackerTable({
               isTransitioning && "opacity-30"
             )}
           >
-            <PendingTimerVersions onApply={previewTimerRecovery} sync={deviceProtections} liveIds={entrySyncStatus} loadedEntries={decryptedEntries} projects={projects} tags={availableTags} timeZone={timeZone} onRestored={(id) => { releaseDeviceProtection(id); void fetchData(false); }}>
+            <PendingTimerVersions onApply={previewTimerRecovery} sync={deviceProtections} liveIds={displayStatuses} loadedEntries={decryptedEntries} projects={projects} tags={availableTags} timeZone={timeZone} onRestored={(id) => { releaseDeviceProtection(id); void fetchData(false); }}>
             {(renderLocal,recoveryVersions,hiddenRecoveryEntries) => <Table className="md:table-auto table-fixed w-full">
               <TableHeader>
                 <MemoizedTableHeaderRow
@@ -9384,7 +9385,7 @@ export function TimeTrackerTable({
                 />
               </TableHeader>
               <TableBody>
-                {timerHistoryRows(decryptedEntries, recoveryVersions, entrySyncStatus, deviceProtections.device,hiddenRecoveryEntries).map(historyRow => {
+                {timerHistoryRows(decryptedEntries, recoveryVersions, displayStatuses, deviceProtections.device,hiddenRecoveryEntries).map(historyRow => {
                   if (historyRow.kind === "local") {
                     return <React.Fragment key={`local:${historyRow.version.id}`}>{renderLocal(historyRow.version,{fullscreen:isFullscreen})}</React.Fragment>;
                   }
@@ -9464,7 +9465,7 @@ export function TimeTrackerTable({
                       navigateFromDescription={navigateFromDescription}
                       registerProjectSelector={registerProjectSelector}
                       isNewlyLoaded={newlyLoadedEntries.has(entry.id)}
-                      syncStatus={entry.bulkLocked ? entry.syncStatus : entrySyncStatus.get(entry.id)??entry.syncStatus}
+                      syncStatus={entry.bulkLocked ? entry.syncStatus : displayStatuses.get(entry.id)??entry.syncStatus}
                       aiSummaryStatus={entryAiSummaryStatus.get(entry.id)}
                       onRetrySync={retryEntry}
                       isFullscreen={isFullscreen}

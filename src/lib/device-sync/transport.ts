@@ -344,6 +344,16 @@ export function reserveProtectedWrite(url: string, init: RequestInit) {
   }
   const submitted = row;
   const headers = new Headers(init.headers);
+  const expectedVersion = headers.get("x-deeplog-protection-version");
+  headers.delete("x-deeplog-protection-version");
+  const verifyVersion = () => {
+    if (expectedVersion === null) return;
+    const latest = localProtections(namespace).find(copy => copy.id === submitted.id);
+    if (latest?.state !== "active" || String(latest.version) !== expectedVersion ||
+        String(submitted.version) !== expectedVersion || latest.protectionInvalid)
+      throw new Error("The edit changed during reconciliation. Recheck the latest version.");
+  };
+  verifyVersion();
   headers.delete("x-deeplog-client-entry");
   headers.set("x-deeplog-device-id",syncDevice());
   headers.set("x-deeplog-protection-id",row.id);
@@ -379,6 +389,7 @@ export function reserveProtectedWrite(url: string, init: RequestInit) {
     const outgoing = current;
     const versions = await exchangeProtections("publish",[outgoing]);
     if (!versions.some(d=>d.id===submitted.id&&d.state==="active")) throw new Error("This timer protection was released. Your unsaved timer stays on this device.");
+    verifyVersion();
     if(!dispatchedRequest) {
       const preparedBody={...body};
       if(!timerAction&&!match[2]&&!entryId&&(!body.stop||body.previous_entry_id!==undefined))preparedBody._deeplog_current=outgoing.runningBase??null;

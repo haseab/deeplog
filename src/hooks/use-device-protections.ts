@@ -1,9 +1,10 @@
 "use client";
 import * as React from "react";
 import { observeDeviceAcknowledgements } from "@/lib/device-sync/acknowledged-writes";
+import { canCheckEdit, reconcileEdit } from "@/lib/device-sync/reconcile-edit";
 import { resumeActions } from "@/lib/device-sync/action-journal";
 import { auditTimer } from "@/lib/timer-audit";
-import type { TimeEntry } from "@/types";
+import type { SyncStatus, TimeEntry } from "@/types";
 import { entrySaveFeedback, clearSaveFeedback } from "@/lib/save-feedback";
 import { savedIntent } from "@/lib/device-sync/saved-version";
 import { browserTrackingBackend } from "@/lib/tracking-backend";
@@ -11,7 +12,7 @@ import { journalDamaged, baseline, captureProtection, localProtections, resolveL
 import { entryVersion, type ProtectedVersion, type SharedProtection } from "@/lib/device-sync/model";
 import { choosePendingBatch, synchronizeProtections, sharedPendingVersions, claimPendingVersion, discardPendingVersion, PROTECTIONS_CHANGED, setProtectionAccount, sharedProtections, protectionLedger } from "@/lib/device-sync/transport";
 
-export function useDeviceProtections(account: string, entries: TimeEntry[], statuses: Map<number,string>, encode: (entry: TimeEntry) => string, release?: (id:number) => void) {
+export function useDeviceProtections(account: string, entries: TimeEntry[], statuses: Map<number,SyncStatus>, encode: (entry: TimeEntry) => string, release?: (id:number) => void) {
   const [versions,setVersions]=React.useState<ProtectedVersion[]>([]);
   const [remoteVersions,setRemoteVersions]=React.useState<ProtectedVersion[]>([]);
   const [remote,setRemote]=React.useState<SharedProtection[]>([]);
@@ -22,7 +23,7 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
   const checkingRef=React.useRef(false);
   const seen=React.useRef(new Map<number,{signature:string;rendered?:ReturnType<typeof entryVersion>}>());
   const published=React.useRef(new Map<string,string>());
-  const live=React.useRef({account,encode,release});live.current={account,encode,release};
+  const live=React.useRef({account,encode,release,statuses});live.current={account,encode,release,statuses};
   const namespace=account?`${browserTrackingBackend()}:${account}`:"";
   React.useLayoutEffect(()=>{setProtectionAccount(account);selectBaselineAccount(namespace);seen.current.clear();setRemoteVersions([]);setRemote([]);published.current.clear();},[account,namespace]);
   const refresh=React.useCallback(()=>{
@@ -85,6 +86,20 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
       refresh();
     }catch(e){setError("Pending timer could not be saved locally. Keep this page open. "+(e instanceof Error?e.message:""));}
   },[entries,statuses,namespace,refresh]);
+  // Keep the row in its ordinary saving state until the first comparison
+  // finishes. A later edit has a different version and needs a new decision.
+  const [reviewed, setReviewed] = React.useState("");
+  const candidates = React.useMemo(() => namespace.startsWith("deeplog:") ? versions.filter(row =>
+    statuses.get(row.entryId) === "error" && canCheckEdit(row)) : [], [namespace, versions, statuses]);
+  const checkKey = candidates.map(row => row.id + ":" + row.version).join(",");
+  const checkingEdits = React.useRef(checkKey);
+  checkingEdits.current = checkKey;
+  const displayStatuses = React.useMemo(() => {
+    if (!checkKey || reviewed === checkKey || error || !navigator.onLine) return statuses;
+    const next = new Map(statuses);
+    for (const row of candidates) next.set(row.entryId, "syncing");
+    return next;
+  }, [statuses, checkKey, reviewed, error, candidates]);
   React.useEffect(()=>{
     if(!account)return;
     let disposed=false,inflight=false,queued=false;
@@ -92,17 +107,44 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
     const lifecycle=(event:Event)=>auditTimer("lifecycle", undefined, { reason: event.type==="visibilitychange" ? (document.visibilityState==="visible"?"visible":"hidden") : event.type, online: navigator.onLine });
     for (const event of ["online","offline","focus"]) window.addEventListener(event,lifecycle);
     document.addEventListener("visibilitychange",lifecycle);
+    const controller = new AbortController();
+    const checked = new Map<string, { until: number; delay: number }>();
     const run=async()=>{
       if(disposed||!navigator.onLine||document.visibilityState==="hidden")return;
       if(inflight){queued=true;return;}
       inflight=true;
+      const checkingKey = checkingEdits.current;
       try{
         await synchronizeProtections(confirmed=>resumeActions(namespace,
           ()=>!disposed && live.current.account===account,confirmed));
+        if (!disposed && namespace.startsWith("deeplog:") && !journalDamaged(namespace)) {
+          for (const row of localProtections(namespace)) {
+            const stillFailed = () => !disposed && live.current.account === account &&
+              live.current.statuses.get(row.entryId) === "error";
+            const rendered = seen.current.get(row.entryId)?.rendered;
+            if (!stillFailed() || !canCheckEdit(row) || !rendered ||
+                !savedIntent(row.base, row.value, rendered)) continue;
+            // Ledger changes can wake this worker several times per save.
+            const key = row.id + ":" + row.version;
+            const previous = checked.get(key);
+            if (previous && previous.until > Date.now()) continue;
+            const delay = Math.min(60000, previous ? previous.delay * 2 : 9000);
+            checked.set(key, { until: Date.now() + delay, delay });
+            const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]);
+            if (await reconcileEdit(namespace, row, stillFailed, signal) && stillFailed()) {
+              auditTimer("reconciled", row.entryId, { protectionId: row.id, protectionVersion: row.version, reason: "saved-match" });
+              clearSaveFeedback(row.entryId);
+              seen.current.delete(row.entryId);
+              live.current.release?.(row.entryId);
+            }
+          }
+          const active = new Set(checkingEdits.current.split(","));
+          for (const key of checked.keys()) if (!active.has(key)) checked.delete(key);
+        }
         if(!disposed){setError("");refresh();}
       }
       catch(e){if(!disposed)setError(e instanceof Error?e.message:"Timer protection could not sync.");}
-      finally{inflight=false;if(queued&&!disposed){queued=false;queueMicrotask(()=>void run());}}
+      finally{if(!disposed)setReviewed(checkingKey);inflight=false;if(queued&&!disposed){queued=false;queueMicrotask(()=>void run());}}
     };
     const changed=()=>refresh();
     const storageChanged=()=>{
@@ -117,8 +159,11 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
     window.addEventListener("deeplog-protection-settled",settled);window.addEventListener(PROTECTIONS_CHANGED,changed);window.addEventListener(PROTECTIONS_DIRTY,localChanged);
     window.addEventListener("online",visible);window.addEventListener("focus",visible);window.addEventListener("storage",storageChanged);
     document.addEventListener("visibilitychange",visible);refresh();void run();
-    return()=>{ auditTimer("lifecycle", undefined, { reason: "disposed" }); for (const event of ["online","offline","focus"]) window.removeEventListener(event,lifecycle); document.removeEventListener("visibilitychange",lifecycle); disposed=true;clearInterval(timer);window.removeEventListener("deeplog-protection-settled",settled);window.removeEventListener(PROTECTIONS_CHANGED,changed);window.removeEventListener(PROTECTIONS_DIRTY,localChanged);window.removeEventListener("online",visible);window.removeEventListener("focus",visible);window.removeEventListener("storage",storageChanged);document.removeEventListener("visibilitychange",visible);};
+    return()=>{ auditTimer("lifecycle", undefined, { reason: "disposed" }); for (const event of ["online","offline","focus"]) window.removeEventListener(event,lifecycle); document.removeEventListener("visibilitychange",lifecycle); disposed=true;controller.abort();clearInterval(timer);window.removeEventListener("deeplog-protection-settled",settled);window.removeEventListener(PROTECTIONS_CHANGED,changed);window.removeEventListener(PROTECTIONS_DIRTY,localChanged);window.removeEventListener("online",visible);window.removeEventListener("focus",visible);window.removeEventListener("storage",storageChanged);document.removeEventListener("visibilitychange",visible);};
   },[account,namespace,refresh]);
+  React.useEffect(() => {
+    if (checkKey) window.dispatchEvent(new Event(PROTECTIONS_DIRTY));
+  }, [checkKey]);
   const resolve=async(row:ProtectedVersion)=>{
     setBusy(true);
     try {
@@ -148,5 +193,5 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
     catch(e){setError(e instanceof Error?e.message:"Could not check device sync.");}
     finally{checkingRef.current=false;setChecking(false);}
   };
-  return {account,versions,remote,remoteVersions,chooseBatch:choosePendingBatch,claim:claimPendingVersion,resolveRemote:discardPendingVersion,waitingFor,error,busy,resolve,discardSaved,checkSync,checking,device:account?syncDevice():""};
+  return {account,displayStatuses,versions,remote,remoteVersions,chooseBatch:choosePendingBatch,claim:claimPendingVersion,resolveRemote:discardPendingVersion,waitingFor,error,busy,resolve,discardSaved,checkSync,checking,device:account?syncDevice():""};
 }

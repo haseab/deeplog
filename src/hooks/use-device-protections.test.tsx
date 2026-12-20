@@ -8,12 +8,12 @@ import {entryVersion,sharedMetadata,type SharedProtection} from "@/lib/device-sy
 import {pendingSnapshot} from "@/lib/device-sync/snapshot";
 import {exchangeProtections} from "@/lib/device-sync/transport";
 import {publishSaveFeedback,entrySaveFeedback,setSaveFeedbackScope} from "@/lib/save-feedback";
-import type {TimeEntry} from "@/types";
+import type {SyncStatus,TimeEntry} from "@/types";
 const value:TimeEntry={id:41,description:"Example private text",start:"2026-01-01T10:00:00Z",stop:"",duration:-1,project_id:null,project_name:"No Project",project_color:"#aaaaaa",tags:[],tag_ids:[]};
 const namespace="toggl:17:31";
 let root:Root,container:HTMLDivElement;
 let output:ReturnType<typeof useDeviceProtections>;
-function Host({entries,statuses,encode=(entry:TimeEntry)=>entry.description,onRelease}:{entries:TimeEntry[];statuses:Map<number,string>;encode?:(entry:TimeEntry)=>string;onRelease?:(id:number)=>void}) {
+function Host({entries,statuses,encode=(entry:TimeEntry)=>entry.description,onRelease}:{entries:TimeEntry[];statuses:Map<number,SyncStatus>;encode?:(entry:TimeEntry)=>string;onRelease?:(id:number)=>void}) {
   output=useDeviceProtections("17:31",entries,statuses,encode,onRelease);
   return <p>{output.versions.filter(d=>d.state==="active").length}</p>;
 }
@@ -154,7 +154,7 @@ it("retains genuine drafts, uncertain creations and active or failed transaction
 
 it("does not rerender the tracker for repeated unchanged protection notifications",async()=>{
  let renders=0;
- const entries:TimeEntry[]=[],statuses=new Map<number,string>();
+ const entries:TimeEntry[]=[],statuses=new Map<number,SyncStatus>();
  function Tracker(){renders++;useDeviceProtections("17:31",entries,statuses,entry=>entry.description);return null;}
  await act(async()=>root.render(<Tracker/>));
  const before=renders;
@@ -173,3 +173,66 @@ it.each([true,false])("clears released protection bookkeeping only when the save
  if(matches){expect(entrySaveFeedback(41)).toBeNull();expect(release).toHaveBeenCalledWith(41);}
  else{expect(localProtections(namespace)[0].value?.description).toBe(edited.description);expect(release).not.toHaveBeenCalled();}
 });
+
+it.each(["independent", "same", "competing", "timing", "changed while publishing", "retry", "lost response", "conflict resolved", "malformed"] as const)(
+  "rechecks failed native edits without a page refresh (%s)", async scenario => {
+    localStorage.setItem("toggl_session_token", "deeplog-storage");
+    const account = "deeplog:17:31";
+    const base = {...value, stop:"2026-01-01T11:00:00Z", duration:3600};
+    const edited = {...base, project_id:7, ...(scenario === "timing" ? {duration:3700} : {})};
+    const server = {...base, description:"Independent notes",
+      project_id: scenario === "same" ? 7 : ["competing", "conflict resolved"].includes(scenario) ? 8 : null};
+    const release = vi.fn();
+    const writes: Record<string,unknown>[] = [];
+    let reads = 0, published = 0;
+    let ledger: SharedProtection[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url:string, init:RequestInit) => {
+      const body = JSON.parse(String(init.body ?? "{}"));
+      if (url === "/api/time-entries/41") {
+        if (init.method === "PATCH") {
+          writes.push(body);
+          if (scenario === "lost response") {
+            server.project_id = 7;
+            return new Response("incomplete acknowledgement");
+          }
+          return Response.json({...server, project_id:7});
+        }
+        reads++;
+        if (scenario === "malformed") return Response.json({id:41});
+        if (scenario === "retry" && reads === 1) return Response.json({}, {status:503});
+        return Response.json(server);
+      }
+      if (url.endsWith("pending-versions")) return Response.json({account:"17:31",versions:[],claimed:null});
+      if (body.rows) ledger = body.rows;
+      if (body.operation === "publish-pending" && ++published === 2 && scenario === "changed while publishing")
+        captureProtection(account, 41, entryVersion({...edited,project_id:9}), entryVersion(base));
+      return Response.json({account:"17:31",ledger:"00000000-0000-4000-8000-000000000099",sequence:0,
+        devices:[{id:syncDevice(),acknowledged:true}],versions:ledger});
+    }));
+    await act(async()=>root.render(<Host entries={[base]} statuses={new Map()}/>));
+    observeEntries([base]);
+    await act(async()=>root.render(<Host entries={[edited]} statuses={new Map([[41,"error"]])} onRelease={release}/>));
+    await act(async()=>{await vi.waitFor(()=>expect(reads,output.error).toBeGreaterThan(0));});
+    if (["retry", "lost response", "conflict resolved"].includes(scenario)) {
+      expect(writes).toHaveLength(scenario === "lost response" ? 1 : 0);
+      expect(release).not.toHaveBeenCalled();
+      expect(output.displayStatuses.get(41)).toBe("error");
+      if (scenario === "conflict resolved") server.project_id = null;
+      const now = Date.now();
+      vi.spyOn(Date,"now").mockReturnValue(now + 11000);
+      await act(async()=>{window.dispatchEvent(new Event("online"));});
+    }
+    if (["independent","retry","same","lost response","conflict resolved"].includes(scenario)) {
+      await act(async()=>{await vi.waitFor(()=>expect(release, output.error).toHaveBeenCalledWith(41));});
+      expect(writes).toHaveLength(scenario === "same" ? 0 : 1);
+      if (writes.length) {
+        expect(writes[0]).toMatchObject({project_id:7,_deeplog_fields:{project_id:null}});
+        expect(writes[0]).not.toHaveProperty("description");
+      }
+    } else {
+      expect(writes).toHaveLength(0);
+      expect(release).not.toHaveBeenCalled();
+      expect(localProtections(account).find(row=>row.state==="active")?.value?.project_id)
+        .toBe(scenario === "changed while publishing" ? 9 : 7);
+    }
+  });
