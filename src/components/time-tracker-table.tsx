@@ -5204,26 +5204,27 @@ export function TimeTrackerTable({
                 entryRetryFunctions.current.set(realId, tempRetryFn);
               }
 
-              // Flush any queued operations for this entry
-              await syncQueue.flushOperations(tempId, realId).then((results) => {
-                const allSucceeded = results.every((r) => r.success);
+              // Flush any queued operations for this entry. A newer edit can
+              // take ownership during the flush or the success indicator delay.
+              const splitVersion = entryMutationVersionsRef.current.get(realId);
+              const results = await syncQueue.flushOperations(tempId, realId);
+              const allSucceeded = results.every((result) => result.success);
+              setEntrySyncStatus((prev) => {
+                if (entryMutationVersionsRef.current.get(realId) !== splitVersion) return prev;
+                return new Map(prev).set(realId, allSucceeded ? "synced" : "error");
+              });
 
-                // Update final sync status based on results
-                setEntrySyncStatus((prev) => {
-                  const newMap = new Map(prev);
-                  newMap.set(realId, allSucceeded ? "synced" : "error");
-                  return newMap;
-                });
-
-                // Clear synced status after 2 seconds
+              if (allSucceeded) {
                 setTimeout(() => {
                   setEntrySyncStatus((prev) => {
-                    const newMap = new Map(prev);
-                    newMap.delete(realId);
-                    return newMap;
+                    if (entryMutationVersionsRef.current.get(realId) !== splitVersion ||
+                        prev.get(realId) !== "synced") return prev;
+                    const next = new Map(prev);
+                    next.delete(realId);
+                    return next;
                   });
                 }, 2000);
-              });
+              }
             }
 
             toast.success(data.message || "Entry split successfully");
