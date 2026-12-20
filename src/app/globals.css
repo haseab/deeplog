@@ -333,6 +333,12 @@
   user-select: none;
   -webkit-touch-callout: none;
 }
+.mobile-entry-trigger .mobile-expanded-description {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+  cursor: text;
+}
 .mobile-entry-trigger { -webkit-tap-highlight-color: transparent; }
 
 @media (max-width: 767px) {
