@@ -25,9 +25,9 @@ public struct CloudRequestGate:Sendable {
 public enum UploadTransport:Equatable,Sendable {case immediate,background,none}
 public enum CollectorEnergy {
     /// A file has one transport. Never race the same bytes against the OS queue.
-    public static func transport(inBackground:Bool,hasBackground:Bool,hasImmediate:Bool,immediateCount:Int,thermalLimited:Bool=false)->UploadTransport {
-        guard !thermalLimited,!hasBackground,!hasImmediate else{return .none}
-        if inBackground {return .background}
+    public static func transport(backgroundFallback:Bool,hasBackground:Bool,hasImmediate:Bool,immediateCount:Int,handoffPending:Bool=false,thermalLimited:Bool=false)->UploadTransport {
+        guard !thermalLimited,!handoffPending,!hasBackground,!hasImmediate else{return .none}
+        if backgroundFallback {return .background}
         return immediateCount<2 ? .immediate:.none
     }
     public static func flushDelay(inBackground:Bool)->TimeInterval {inBackground ? 30:10}

@@ -38,6 +38,9 @@ import CollectorCore
     private struct LiveTransfer { let task: URLSessionUploadTask; let lease: UploadLease }
     @ObservationIgnored private var liveTasks = [String: LiveTransfer]()
     @ObservationIgnored private var scheduling = false
+    @ObservationIgnored private var systemFallbackIDs=Set<String>()
+    @ObservationIgnored private var handoffIDs=Set<String>()
+    @ObservationIgnored private var migrateQueuedTransfers=UserDefaults.standard.integer(forKey:"collector.uploadRouteRevision")<2
     @ObservationIgnored private var processingResults = 0
     @ObservationIgnored private var finishedEvents = false
     @ObservationIgnored private var retries: [String: UploadRetry] = {
@@ -76,7 +79,18 @@ import CollectorCore
         let existing = await session.allTasks
         guard let store,let current=try? await store.pending() else{return}
         let pendingIDs=Set(current.map(\.id))
+        systemFallbackIDs.formIntersection(pendingIDs);handoffIDs.formIntersection(pendingIDs)
+        if migrateQueuedTransfers {
+            migrateQueuedTransfers=false
+            UserDefaults.standard.set(2,forKey:"collector.uploadRouteRevision")
+            for task in existing where task.countOfBytesSent==0 && task.state != .completed && task.state != .canceling {
+                guard let id=task.taskDescription,pendingIDs.contains(id) else{continue}
+                // Wait for cancellation completion before using another transport.
+                handoffIDs.insert(id);task.cancel()
+            }
+        }
         for task in existing {
+            if task.state == .canceling,let id=task.taskDescription,pendingIDs.contains(id) {handoffIDs.insert(id)}
             if let id=task.taskDescription,!pendingIDs.contains(id){task.cancel()}
         }
         backgroundTasks = Dictionary(existing.compactMap { task -> (String, URLSessionTask)? in
@@ -89,8 +103,8 @@ import CollectorCore
         for upload in uploads {
             guard pendingIDs.contains(upload.id),!committingIDs.contains(upload.id),retries[upload.id]?.isDue(at:Date()) != false else{continue}
             let request = UploadPolicy.request(base: base, token: token, cellular: cellular)
-            switch CollectorEnergy.transport(inBackground:UIApplication.shared.applicationState != .active,
-                hasBackground:backgroundTasks[upload.id] != nil,hasImmediate:liveTasks[upload.id] != nil,immediateCount:liveTasks.count,
+            switch CollectorEnergy.transport(backgroundFallback:systemFallbackIDs.contains(upload.id),
+                hasBackground:backgroundTasks[upload.id] != nil,hasImmediate:liveTasks[upload.id] != nil,immediateCount:liveTasks.count,handoffPending:handoffIDs.contains(upload.id),
                 thermalLimited:ProcessInfo.processInfo.thermalState == .serious || ProcessInfo.processInfo.thermalState == .critical) {
             case .background:
                 let task = session.uploadTask(with: request, fromFile: upload.file)
@@ -124,7 +138,7 @@ import CollectorCore
         task.resume()
     }
     func isActivelySending(at now:Date)->Bool {activeTransfers>0 && (lastProgressAt.map{now.timeIntervalSince($0)<15} ?? false)}
-    func retryNow(){retries.removeAll();lastProblem=nil;saveRetries()}
+    func retryNow(){retries.removeAll();systemFallbackIDs.removeAll();lastProblem=nil;saveRetries()}
     func policyChanged() async {
         for transfer in liveTasks.values { transfer.task.cancel() }
         for task in await session.allTasks { task.cancel() }
@@ -175,11 +189,13 @@ import CollectorCore
     }
     private func finish(id: String, data: Data?, response: URLResponse?, error: Error?, cellular: Bool?, transport: String) async {
         sendingIDs.remove(id);activeTransfers=sendingIDs.count
+        let handedOff=handoffIDs.remove(id) != nil
         if (error as? URLError)?.code == .cancelled {
-            // Expired foreground execution hands the retained file to the OS
-            // on the next reconciliation, rather than racing both transports.
+            if transport=="immediate" {systemFallbackIDs.insert(id)}
+            else if handedOff {systemFallbackIDs.remove(id)}
             await onResult?(false,nil);return
         }
+        if transport=="immediate",error != nil {systemFallbackIDs.insert(id)}
         if committingIDs.contains(id){return}
         let http = response as? HTTPURLResponse
         let body = data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
@@ -192,7 +208,7 @@ import CollectorCore
             do {
                 guard let store else { throw NetworkError.invalidConfiguration }
                 try await store.markUploaded(id: id)
-                saved = true; retries[id] = nil;lastProblem=nil
+                saved = true; retries[id] = nil;systemFallbackIDs.remove(id);lastProblem=nil
                 UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "collector.lastUpload")
                 if transport == "immediate" { backgroundTasks[id]?.cancel() }
                 else { liveTasks[id]?.task.cancel() }
