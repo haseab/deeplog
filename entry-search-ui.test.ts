@@ -108,7 +108,7 @@ it.each([true, false])("uses the shared toolbar calendar without a duplicate dat
   const host = document.createElement("div"); document.body.append(host);
   const root = createRoot(host), submit = vi.fn();
   const props = {
-    initial: { text: "Planning", match: "phrase" as const, projects: [], tags: [], from: "2026-01-01", to: "2026-01-31" },
+    initial: { text: "Planning", match: "phrase" as const, projects: ["2"], tags: ["3"], from: "2026-01-01", to: "2026-01-31" },
     projects: [], tags: [], busy: false, encrypted: false, compact, hideDate: true, onSearch: submit,
   };
   try {
@@ -119,7 +119,7 @@ it.each([true, false])("uses the shared toolbar calendar without a duplicate dat
     expect(host.querySelector('[aria-label="Search descriptions"]')).toBe(input);
     expect(submit).not.toHaveBeenCalled();
     await React.act(async () => host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
-    expect(submit).toHaveBeenCalledWith(expect.objectContaining({ text: "Planning", from: "2026-02-01", to: "2026-02-07" }));
+    expect(submit).toHaveBeenCalledWith(expect.objectContaining({ ...props.initial, from: "2026-02-01", to: "2026-02-07" }));
   } finally { await React.act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); }
 });
 

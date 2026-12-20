@@ -38,6 +38,9 @@ it("requires an explicit activation, removes the invitation and clears expired d
   expect(container.querySelector("table")?.textContent).toContain("Focus");
   expect(container.querySelector("table")?.textContent).toContain("Review");
   expect(container.querySelector("[data-deeplog-timeline] [data-deeplog-toolbar] #date")).toBeTruthy();
+  expect(container.querySelector("[data-deeplog-toolbar]")?.textContent).toContain("Read only");
+  await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "f" })); });
+  expect(container.querySelector(".fullscreen-mode [data-deeplog-toolbar]")?.textContent).toContain("Read only");
   expect(container.querySelector('[aria-label="Settings"], [data-testid="actions-menu"], [role="checkbox"], [aria-label^="Remove "]')).toBeNull();
   const row = container.querySelector("tr[data-entry-id]")!;
   expect(row.querySelectorAll("button:disabled")).toHaveLength(3);
@@ -50,6 +53,26 @@ it("requires an explicit activation, removes the invitation and clears expired d
   expect(fetcher).toHaveBeenCalledTimes(2);
   await act(async () => { await vi.advanceTimersByTimeAsync(5001); });
   expect(container.textContent).not.toContain("Example project");
+});
+
+it("expands and collapses long single-line descriptions without editing", async () => {
+  history.replaceState(null, "", "/share");
+  const description = "Notes from the planning meeting. ".repeat(12);
+  fetcher.mockResolvedValueOnce(Response.json({
+    expires: new Date(Date.now() + 60000), from: "2026-03-01", to: "2026-03-07", zone: "UTC",
+    rows: [{ description, start: "2026-03-01T01:00Z", stop: "2026-03-01T02:00Z", seconds: 3600, tags: [] }],
+  }));
+  await act(async () => root.render(<Viewer />));
+  const preview = container.querySelector<HTMLElement>('.description-cell [role="button"]')!;
+  expect(preview.getAttribute("aria-expanded")).toBe("false");
+  await act(async () => preview.click());
+  expect(preview.getAttribute("aria-expanded")).toBe("true");
+  expect(preview.firstElementChild?.classList.contains("whitespace-pre-wrap")).toBe(true);
+  expect(preview.textContent).toBe(description.trim());
+  expect(container.querySelector("[contenteditable=true], td input")).toBeNull();
+  await act(async () => preview.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+  expect(preview.getAttribute("aria-expanded")).toBe("false");
+  expect(fetcher).toHaveBeenCalledTimes(1);
 });
 
 it("submits the chosen expiry and removes the link on revocation", async () => {
@@ -105,6 +128,7 @@ it("uses mobile cards and the current timer dock without settings, swipe actions
   await act(async () => root.render(<Viewer />));
   expect(container.querySelector('[data-testid="mobile-entry-card"]')?.textContent).toContain("Finished");
   expect(document.querySelector('[data-testid="mobile-timer-dock"]')?.textContent).toContain("Running");
+  expect(container.querySelector("[data-deeplog-toolbar]")?.textContent).toContain("Read only");
   expect(document.querySelector('[aria-label="Settings"], [aria-label="New timer"], [aria-label="Edit running timer"]')).toBeNull();
   const card = container.querySelector<HTMLButtonElement>("[data-mobile-entry-id]")!;
   expect(card.getAttribute("aria-expanded")).toBe("false");
@@ -115,4 +139,45 @@ it("uses mobile cards and the current timer dock without settings, swipe actions
   expect(card.getAttribute("aria-expanded")).toBe("true");
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the shared search and selected filters when the calendar changes", async () => {
+  history.replaceState(null, "", "/share");
+  vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+  const report = { expires: new Date(Date.now() + 600000), zone: "UTC" };
+  const row = (day: string, description: string, project = "Sample", tag = "Focus") => ({
+    start: day + "T12:00Z", stop: day + "T13:00Z", seconds: 3600, description, project, tags: [tag],
+  });
+  fetcher.mockResolvedValueOnce(Response.json({
+    ...report, from: "2026-01-01", to: "2026-01-07", rows: [row("2026-01-05", "Review previous")],
+  })).mockResolvedValueOnce(Response.json({
+    ...report, from: "2026-01-08", to: "2026-01-14", rows: [
+      row("2026-01-12", "Review notes", "Other"), row("2026-01-11", "Planning"),
+      row("2026-01-10", "Review draft", "Sample", "Other"), row("2026-01-09", "Review results"),
+    ],
+  }));
+  const click = async (element: HTMLElement) => act(async () => { element.focus(); element.click(); });
+  await act(async () => root.render(<Viewer />));
+  await click(container.querySelector('[aria-label="Search time entries"]')!);
+  const input = container.querySelector<HTMLInputElement>('[aria-label="Search descriptions"]')!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Review");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  for (const filter of ["projects", "tags"]) {
+    await click(container.querySelector('[aria-label="Filter ' + filter + '"]')!);
+    await click(document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[filter === "projects" ? 1 : 0]);
+    await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+  }
+  await act(async () => container.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+  expect(container.querySelector("table")?.textContent).toContain("Review previous");
+  await click(container.querySelector("#date")!);
+  for (const day of [8, 14]) {
+    await click(document.querySelector('button[data-day="' + new Date(2026, 0, day).toLocaleDateString() + '"]')!);
+  }
+  expect(fetcher.mock.calls.at(-1)?.[0]).toBe("/api/viewer?from=2026-01-08&to=2026-01-14");
+  expect(container.querySelector<HTMLInputElement>('[aria-label="Search descriptions"]')?.value).toBe("Review");
+  expect(container.querySelectorAll("tr[data-entry-id]")).toHaveLength(1);
+  expect(container.querySelector("table")?.textContent).toContain("Review results");
 });

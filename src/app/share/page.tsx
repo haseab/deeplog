@@ -75,7 +75,7 @@ export default function Viewer() {
     }
   }
 
-  if (!invite && report) return <Tracker key={report.from + report.to + report.expires}
+  if (!invite && report) return <Tracker key={report.expires}
     report={report} navigate={setRange} onDenied={() => {
       setReport(undefined);
       setMessage("No active access in this browser. Ask the owner for a new link.");

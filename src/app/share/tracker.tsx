@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { format, parseISO } from "date-fns";
 import { TimeTrackerTable } from "@/components/time-tracker-table";
 import { TrackerLayout } from "@/components/tracker-layout";
@@ -27,9 +27,12 @@ export type Report = {
 
 // The viewer API deliberately omits private database IDs. Keep filter identities
 // stable across refreshes and use only in-memory presentation IDs.
-function adapt(rows: Row[], ids: Map<string, number>) {
-  const projects = new Map<number, Project>();
-  const tags = new Map<number, Tag>();
+function adapt(rows: Row[], catalog: {
+  ids: Map<string, number>;
+  projects: Map<number, Project>;
+  tags: Map<number, Tag>;
+}) {
+  const { ids, projects, tags } = catalog;
   function id(key: string) {
     if (!ids.has(key)) ids.set(key, ids.size + 1);
     return ids.get(key)!;
@@ -57,26 +60,40 @@ function adapt(rows: Row[], ids: Map<string, number>) {
 export function Tracker({ report, navigate, onDenied }: { report: Report; navigate: (range: string) => void; onDenied: () => void }) {
   const [fullscreen, setFullscreen] = useState(false);
   const [error, setError] = useState("");
-  const ids = useRef(new Map<string, number>());
+  // Selected filters must stay recognizable even in a range with no matching rows.
+  const catalog = useRef({ ids: new Map<string, number>(), projects: new Map<number, Project>(), tags: new Map<number, Tag>() });
+  const paging = useRef<AbortController | null>(null);
   const [older, setOlder] = useState<Report[]>([]);
   const [loading, setLoading] = useState(false);
-  const data = useMemo(() => adapt([...report.rows, ...older.flatMap(page => page.rows.filter(row => row.stop))], ids.current), [report.rows, older]);
+  useLayoutEffect(() => {
+    setOlder([]);
+    setLoading(false);
+    return () => { paging.current?.abort(); paging.current = null; };
+  }, [report.from, report.to]);
+  const data = useMemo(() => adapt([...report.rows, ...older.flatMap(page => page.rows.filter(row => row.stop))], catalog.current), [report.rows, older]);
   async function loadMore() {
-    if (loading) return;
+    if (paging.current) return;
+    const controller = new AbortController();
+    paging.current = controller;
     const before = older.at(-1)?.from ?? report.from;
     const params = new URLSearchParams({ from: addCalendarDays(before, -7), to: addCalendarDays(before, -1) });
     setLoading(true);
     try {
-      const response = await fetch("/api/viewer?" + params, { cache: "no-store" });
+      const response = await fetch("/api/viewer?" + params, { cache: "no-store", signal: controller.signal });
+      if (controller.signal.aborted) return;
       if (response.status === 401) { onDenied(); return; }
       if (!response.ok) throw new Error();
       const page: Report = await response.json();
+      if (controller.signal.aborted) return;
       setOlder(previous => [...previous, page]);
       setError("");
     } catch {
-      setError("Could not load earlier entries. Try again.");
+      if (!controller.signal.aborted) setError("Could not load earlier entries. Try again.");
     } finally {
-      setLoading(false);
+      if (paging.current === controller) {
+        paging.current = null;
+        setLoading(false);
+      }
     }
   }
   const date = useMemo(() => ({ from: parseISO(report.from), to: parseISO(report.to) }), [report.from, report.to]);
@@ -91,7 +108,12 @@ export function Tracker({ report, navigate, onDenied }: { report: Report; naviga
   return <TrackerLayout isFullscreen={fullscreen}>
     <TimeTrackerTable editable={false} onFullscreenChange={setFullscreen} timeline={{
       ...data, date, timeZone: report.zone, error,
-      reset: () => { setError(""); setOlder([]); navigate(""); },
+      reset: () => {
+        paging.current?.abort();
+        setError("");
+        setOlder([]);
+        navigate("");
+      },
       setDate: range => {
         if (range?.from && range.to) select(format(range.from, "yyyy-MM-dd"), format(range.to, "yyyy-MM-dd"));
       },

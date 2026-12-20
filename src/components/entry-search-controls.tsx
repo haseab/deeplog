@@ -79,10 +79,11 @@ function SearchFilter({ label, icon: Icon, items, selected, onChange, triggerRef
 
 type EntrySearchControlsProps = {
   initial: EntrySearch; projects: Project[]; tags: Tag[]; busy: boolean; encrypted: boolean;
+  onDateChange?: (from: string, to: string) => boolean | void;
   onSearch: (search: EntrySearch) => void; compact?: boolean; hideDate?: boolean; dateRange?: { from: string; to: string };
 };
 
-export function EntrySearchControls({ initial, projects, tags, busy, encrypted, onSearch, compact = false, hideDate = false, dateRange }: EntrySearchControlsProps) {
+export function EntrySearchControls({ initial, projects, tags, busy, encrypted, onSearch, onDateChange, compact = false, hideDate = false, dateRange }: EntrySearchControlsProps) {
   const [draft, setDraft] = React.useState(initial);
   const calendarFrom = dateRange?.from;
   const calendarTo = dateRange?.to;
@@ -101,7 +102,9 @@ export function EntrySearchControls({ initial, projects, tags, busy, encrypted, 
     ...draft.projects.map(id => ({ key: "projects" as const, id, name: id === "none" ? "No project" : projects.find(project => String(project.id) === id)?.name ?? "Project" })),
     ...draft.tags.map(id => ({ key: "tags" as const, id, name: tags.find(tag => String(tag.id) === id)?.name ?? "Tag" })),
   ];
-  const dateControl = <EntrySearchDateRange value={draft} presetEnd={initial.to} triggerRef={dateRef} onChange={(from, to) => setDraft(current => ({ ...current, from, to }))} />;
+  const dateControl = <EntrySearchDateRange value={draft} presetEnd={initial.to} triggerRef={dateRef} onChange={(from, to) => {
+    if (onDateChange?.(from, to) !== false) setDraft(current => ({ ...current, from, to }));
+  }} />;
   const filters = <div role="group" aria-label="Search filters" className="flex shrink-0 items-center gap-0.5"><SearchFilter integrated triggerRef={projectRef} label="Projects" icon={Folder} items={[{ id: "none", name: "No project" }, ...projects]} selected={draft.projects} onChange={projects => setDraft(current => ({ ...current, projects }))} />
       <SearchFilter integrated triggerRef={tagRef} label="Tags" icon={TagIcon} items={tags} selected={draft.tags} onChange={tags => setDraft(current => ({ ...current, tags }))} /></div>;
   const searchField = <div className={cn("relative flex min-w-0 flex-1 items-center rounded-lg border border-transparent bg-transparent transition-colors focus-within:border-border focus-within:bg-background focus-within:ring-2 focus-within:ring-ring/10", compact && "lg:max-w-[20rem] lg:flex-[0_1_20rem]")}>

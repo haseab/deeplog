@@ -82,6 +82,7 @@ import {
   BarChart3,
   Calendar as CalendarIcon,
   Check,
+  Eye,
   Loader2,
   Maximize2,
   Minimize2,
@@ -979,6 +980,15 @@ function useAlternatingDateRangeSelection(
   return { draftRange, handleDayClick };
 }
 
+function ReadOnlyBadge() {
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-border/60 bg-muted/50 px-2.5 py-1 text-xs font-medium text-muted-foreground">
+      <Eye aria-hidden="true" className="size-3.5" />
+      Read only
+    </span>
+  );
+}
+
 // Memoized date picker row components to prevent re-renders when table data changes
 const MemoizedDatePickerRow = React.memo(
   function MemoizedDatePickerRow({
@@ -1089,6 +1099,7 @@ const MemoizedDatePickerRow = React.memo(
         </div>
         </div>
         <div className="flex shrink-0 items-center gap-3">
+          {!editable && <ReadOnlyBadge />}
           <TimelineSearchButton active={searchOpen} onClick={handleSearchClick} />
           {editable && <Tooltip>
             <TooltipTrigger asChild>
@@ -1272,6 +1283,7 @@ const MemoizedMobileButtonsRow = React.memo(
             <EncryptionStatus isE2EEEnabled={encryption.isE2EEEnabled} isUnlocked={encryption.isUnlocked} onLock={handleLockEncryption} onUnlock={handleUnlockEncryption}/>
           </div>}
 
+          {!editable && <ReadOnlyBadge />}
           <div className="[&_button]:h-10 [&_button]:w-10 [&_button]:rounded-xl"><TimelineSearchButton active={searchOpen} onClick={handleSearchClick}/></div>
           {mobileSettings && <div className="[&_button]:h-10 [&_button]:w-10">{mobileSettings}</div>}
         </div>
@@ -9147,8 +9159,33 @@ function OwnerController({
   const searchRange = toolbarDate?.from && toolbarDate.to ? {
     from: format(toolbarDate.from, "yyyy-MM-dd"), to: format(toolbarDate.to, "yyyy-MM-dd"),
   } : { from: initialSearch.from, to: initialSearch.to };
+  const submitSearch = (search: EntrySearch) => {
+    if (bulk.store.hasUnsettled()) { toast.info("Finish or undo pending bulk edits before searching again. Your results are retained."); return false; }
+    const unsettledDescriptions = [...(descriptionDrafts?.drafts.values() ?? [])].some(draft => draft.status !== "synced");
+    if (pendingEntryMutationsRef.current.size || pendingCreateEntryIdsRef.current.size || unsettledDescriptions || [...entrySyncStatusRef.current.values()].some(status => status === "pending" || status === "syncing" || status === "error")) {
+      toast("Finish, undo, or retry pending changes before searching again."); return false;
+    }
+    handleCancelSync();
+    setSearchNeedsRefresh(false);
+    searchTotalRef.current = null; setSearchTotal(null);
+    setLoading(true);
+    setSyncStatus("syncing");
+    setSelectedRows(new Set()); setSelectedCell(null); setTimeEntries([]);
+    specialInitializedRef.current = false;
+    rememberEntrySearch(sessionStorage, bulkAccount, search);
+    setAppliedSearch({ ...search });
+    return true;
+  };
   const handleToolbarDateChange = (range: DateRange | undefined) => {
-    if (searchOpen) setSearchDate(range); else handleDateChange(range);
+    if (!searchOpen) return handleDateChange(range);
+    if (appliedSearch && range?.from && range.to) {
+      const from = format(range.from, "yyyy-MM-dd");
+      const to = format(range.to, "yyyy-MM-dd");
+      if ((from !== appliedSearch.from || to !== appliedSearch.to) &&
+          !submitSearch({ ...appliedSearch, from, to })) return false;
+    }
+    setSearchDate(range);
+    return true;
   };
   const currentEditorRef = React.useRef<MobileEntryCardHandle>(null);
   const toolbarRef = React.useRef<HTMLDivElement>(null);
@@ -9187,21 +9224,9 @@ function OwnerController({
       });
     },
   });
-  const searchControls = !searchOpen ? null : !searchReady ? <div role="status" className="flex min-h-11 w-full items-center gap-2 rounded-xl border border-border/60 bg-muted/20 px-3 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />Loading search filters…</div> : <EntrySearchControls compact={!mobileTimer.isMobile} hideDate={!contextId} dateRange={searchRange} initial={appliedSearch ?? recalledSearch ?? initialSearch} projects={projects} tags={availableTags} busy={loading || contextBusy} encrypted={encryption.isE2EEEnabled} onSearch={search => {
-          if (bulk.store.hasUnsettled()) { toast.info("Finish or undo pending bulk edits before searching again. Your results are retained."); return; }
-          const unsettledDescriptions = [...(descriptionDrafts?.drafts.values() ?? [])].some(draft => draft.status !== "synced");
-          if (pendingEntryMutationsRef.current.size || pendingCreateEntryIdsRef.current.size || unsettledDescriptions || [...entrySyncStatusRef.current.values()].some(status => status === "pending" || status === "syncing" || status === "error")) {
-            toast("Finish, undo, or retry pending changes before searching again."); return;
-          }
-          setSearchNeedsRefresh(false);
-          searchTotalRef.current = null; setSearchTotal(null);
-          setLoading(true);
-          setSyncStatus("syncing");
-          setSelectedRows(new Set()); setSelectedCell(null); setTimeEntries([]);
-          specialInitializedRef.current = false;
-          rememberEntrySearch(sessionStorage, bulkAccount, search);
-          setAppliedSearch({ ...search });
-        }} />;
+  const searchControls = !searchOpen ? null : !searchReady ? <div role="status" className="flex min-h-11 w-full items-center gap-2 rounded-xl border border-border/60 bg-muted/20 px-3 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />Loading search filters…</div> : <EntrySearchControls compact={!mobileTimer.isMobile} hideDate={!contextId} dateRange={searchRange} initial={appliedSearch ?? recalledSearch ?? initialSearch} projects={projects} tags={availableTags} busy={loading || contextBusy} encrypted={encryption.isE2EEEnabled} onSearch={submitSearch} onDateChange={(from, to) =>
+    handleToolbarDateChange({ from: parse(from, "yyyy-MM-dd", new Date()), to: parse(to, "yyyy-MM-dd", new Date()) })
+  } />;
 
   const combinePreview = entryToCombine
     ? getCombineEntryPair(decryptedEntries, entryToCombine.id, isReverseCombineSingle)
@@ -9436,7 +9461,7 @@ function OwnerController({
                 exactRangeTitle={exactRangeTitle}
                 date={toolbarDate}
                 setDate={handleToolbarDateChange}
-                onResetDate={searchOpen ? () => setSearchDate(getDefaultDateRange(timeZone)) : mobileTimer.isMobile ? () => handleDateChange(getDefaultDateRange(timeZone)) : undefined}
+                onResetDate={searchOpen ? () => handleToolbarDateChange(getDefaultDateRange(timeZone)) : mobileTimer.isMobile ? () => handleDateChange(getDefaultDateRange(timeZone)) : undefined}
                 syncStatus={syncStatus}
                 lastSyncTime={lastSyncTime}
                 handleReauthenticate={handleReauthenticate}

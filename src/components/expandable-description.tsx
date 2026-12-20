@@ -1003,15 +1003,23 @@ function DescriptionPreview({ description, handleClick, dataTestId }: {
   dataTestId?: string;
 }) {
   const [expanded, setExpanded] = React.useState(false);
-  const multiline = !handleClick && description.includes("\n");
+  const toggleExpanded = () => setExpanded(value => !value);
   if (!description) return <div className="p-2 italic text-muted-foreground">No description</div>;
   return (
     <div
-      onClick={handleClick ?? (multiline ? () => setExpanded(!expanded) : undefined)}
+      onClick={handleClick ?? toggleExpanded}
+      role={handleClick ? undefined : "button"}
+      tabIndex={handleClick ? undefined : 0}
+      aria-expanded={handleClick ? undefined : expanded}
+      onKeyDown={handleClick ? undefined : event => {
+        if (event.target !== event.currentTarget || (event.key !== "Enter" && event.key !== " ")) return;
+        event.preventDefault();
+        toggleExpanded();
+      }}
       data-testid={dataTestId}
       className="cursor-pointer hover:bg-accent/30 rounded-md p-2 transition-transform duration-200 hover:scale-[1.01] group active:scale-[0.99] w-full min-w-0 max-w-full overflow-hidden"
     >
-      <div className={expanded ? "whitespace-pre-wrap break-words text-sm" : "w-full overflow-hidden text-ellipsis text-base md:text-sm group-hover:text-accent-foreground transition-colors min-w-0 max-w-full md:truncate md:whitespace-nowrap break-words"}>
+      <div className={expanded ? "whitespace-pre-wrap [overflow-wrap:anywhere] text-sm" : "w-full overflow-hidden text-ellipsis text-base md:text-sm group-hover:text-accent-foreground transition-colors min-w-0 max-w-full md:truncate md:whitespace-nowrap break-words"}>
         <ReactMarkdown
           components={{
             p: ({ children }) => <span>{children}</span>,
