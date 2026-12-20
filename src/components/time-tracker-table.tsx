@@ -36,7 +36,7 @@ import { EntrySearchControls } from "./entry-search-controls";
 import { TimelineSearchButton } from "./timeline-search-button";
 import { SearchBulkEditDialog, type SearchEntryEdit } from "./search-bulk-edit-dialog";
 import { EntryViewContext } from "./entry-view-context";
-import { matchesEntrySearch, searchParamsForEntries, compareEntryOrder, type EntrySearch } from "@/lib/entry-search";
+import { filterLongDescriptionPage, matchesEntrySearch, searchParamsForEntries, compareEntryOrder, type EntrySearch } from "@/lib/entry-search";
 import { useInfiniteScroll } from "@/hooks/use-infinite-scroll";
 import { mobileHistoryKey, refreshMobileStarts, updateMobileStart } from "@/lib/mobile-recent-timers";
 import { useLocalRecentTimers } from "@/hooks/use-local-recent-timers";
@@ -6272,8 +6272,9 @@ function OwnerController({
         const data = await response.json().catch(() => ({}));
         throw new Error(data.error || "Could not load entries");
       }
-      const data = await response.json();
+      const page = await response.json();
       if (controller.signal.aborted || generation !== clientMutationGenerationRef.current) return;
+      const data = searchMode && appliedSearch?.hasTD ? filterLongDescriptionPage(page) : page;
       const baseline = response.headers.get("x-deeplog-tracking-revision");
       if (reset && TRACKING_PUSH_ENABLED && baseline && /^\d{1,18}$/.test(baseline)) { trackingRevisionRef.current = baseline; setNativeTracking(true); }
       const anchorElement = !reset && direction === "newer" && edge ? visibleRow(edge.id) : null;
