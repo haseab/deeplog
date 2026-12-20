@@ -22,6 +22,22 @@ afterEach(() => {
   fetcher.mockReset();
 });
 
+async function selectDescription(element: HTMLElement, text: string) {
+  const selection = window.getSelection()!;
+  const range = document.createRange();
+  range.setStart(element.firstChild!, 0);
+  range.setEnd(element.firstChild!, text.length);
+  selection.removeAllRanges();
+  selection.addRange(range);
+  await act(async () => {
+    for (const type of ["mouseup", "click"]) {
+      element.dispatchEvent(new MouseEvent(type, { bubbles: true, detail: 1 }));
+    }
+  });
+  expect(selection.toString()).toBe(text);
+  selection.removeAllRanges();
+}
+
 it("requires an explicit activation, removes the invitation and clears expired data", async () => {
   vi.useFakeTimers();
   history.replaceState(null, "", "/share#invite");
@@ -69,6 +85,11 @@ it("expands and collapses long single-line descriptions without editing", async 
   expect(preview.getAttribute("aria-expanded")).toBe("true");
   expect(preview.firstElementChild?.classList.contains("whitespace-pre-wrap")).toBe(true);
   expect(preview.textContent).toBe(description.trim());
+  await selectDescription(preview.querySelector("span")!, "Notes");
+  expect(preview.getAttribute("aria-expanded")).toBe("true");
+  await act(async () => preview.click());
+  expect(preview.getAttribute("aria-expanded")).toBe("false");
+  await act(async () => preview.click());
   expect(container.querySelector("[contenteditable=true], td input")).toBeNull();
   await act(async () => preview.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
   expect(preview.getAttribute("aria-expanded")).toBe("false");
@@ -136,6 +157,8 @@ it("uses mobile cards and the current timer dock without settings, swipe actions
     card.click();
     card.dispatchEvent(new CustomEvent("deeplog-mobile-edit", { detail: "description", bubbles: true }));
   });
+  expect(card.getAttribute("aria-expanded")).toBe("true");
+  await selectDescription([...card.querySelectorAll("span")].find(span => span.textContent === "Finished")!, "Finish");
   expect(card.getAttribute("aria-expanded")).toBe("true");
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(fetcher).toHaveBeenCalledTimes(1);

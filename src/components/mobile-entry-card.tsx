@@ -1,6 +1,6 @@
 "use client";
 
-import { useTrackerEditing } from "./tracker-editing";
+import { hasSelectedText, useTrackerEditing } from "./tracker-editing";
 
 import * as React from "react";
 import { Keyboard, ChevronDown } from "lucide-react";
@@ -379,7 +379,11 @@ export const MobileEntryCard = React.forwardRef<MobileEntryCardHandle, Props>(
             if (!editable || entry.bulkLocked || event.currentTarget.closest('[data-mobile-entry-swipe][data-open="true"]')) return;
             press.begin(event); timing.pointerDown(event);
           }} onPointerLeave={event => { if (event.pointerType === "mouse") { press.cancel(); timing.pointerCancel(); } }} onPointerUpCapture={timing.pointerUp} onPointerMoveCapture={event => { press.move(event); timing.pointerMove(event); }} onPointerCancelCapture={() => { press.cancel(); timing.pointerCancel(); }} onClick={event => {
-            if (!editable) { setExpanded(value => !value); return; }
+            if (!editable) {
+              if (expanded && event.detail !== 0 && hasSelectedText(event.currentTarget)) return;
+              setExpanded(value => !value);
+              return;
+            }
             if (entry.bulkLocked || (event.detail !== 0 && press.isCancelled())) return;
             timing.click(event);
             press.activate(() => {
@@ -393,7 +397,7 @@ export const MobileEntryCard = React.forwardRef<MobileEntryCardHandle, Props>(
             {!selectionMode && <span aria-hidden className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: entry.project_color || "#6b7280" }} />}
             <span className="min-w-0 flex-1">
               <span className="block truncate text-base font-semibold leading-6" style={{ color: entry.project_color || undefined }}>{entry.project_name || "No Project"}</span>
-              <span className={expanded ? "mt-1 block whitespace-pre-wrap break-words text-base leading-6" : "mt-1 line-clamp-2 whitespace-normal break-words text-base leading-6"}>{text || "No description"}</span>
+              <span className={expanded ? "mobile-expanded-description mt-1 block whitespace-pre-wrap break-words text-base leading-6" : "mt-1 line-clamp-2 whitespace-normal break-words text-base leading-6"}>{text || "No description"}</span>
               {expanded && <span className="mt-1 block text-xs text-muted-foreground">{formatDateInTimeZone(entry.start, timeZone)} · {entry.tags.join(", ") || "No tags"}</span>}
             </span>
             <span className="shrink-0 self-center text-right">
