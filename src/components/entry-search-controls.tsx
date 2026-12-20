@@ -80,7 +80,7 @@ function SearchFilter({ label, icon: Icon, items, selected, onChange, triggerRef
 type EntrySearchControlsProps = {
   initial: EntrySearch; projects: Project[]; tags: Tag[]; busy: boolean; encrypted: boolean;
   onDateChange?: (from: string, to: string) => boolean | void;
-  onSearch: (search: EntrySearch) => void; compact?: boolean; hideDate?: boolean; dateRange?: { from: string; to: string };
+  onSearch: (search: EntrySearch) => boolean | void; compact?: boolean; hideDate?: boolean; dateRange?: { from: string; to: string };
 };
 
 export function EntrySearchControls({ initial, projects, tags, busy, encrypted, onSearch, onDateChange, compact = false, hideDate = false, dateRange }: EntrySearchControlsProps) {
@@ -93,6 +93,7 @@ export function EntrySearchControls({ initial, projects, tags, busy, encrypted, 
   const matching = descriptionMatch(draft.match);
   const rulesValid = encrypted || validDescriptionConditions(draft.conditions ?? []);
   const textValid = encrypted || !matching.needsText || draft.match === "phrase" || !!draft.text.trim();
+  const validSearch = !!draft.from && !!draft.to && draft.from <= draft.to && rulesValid && textValid;
   const inputRef = React.useRef<HTMLInputElement>(null);
   const dateRef = React.useRef<HTMLButtonElement>(null);
   const projectRef = React.useRef<HTMLButtonElement>(null);
@@ -108,9 +109,12 @@ export function EntrySearchControls({ initial, projects, tags, busy, encrypted, 
   const filters = <div role="group" aria-label="Search filters" className="flex shrink-0 items-center gap-0.5 max-sm:[&_[data-filter-label]]:hidden"><SearchFilter integrated triggerRef={projectRef} label="Projects" icon={Folder} items={[{ id: "none", name: "No project" }, ...projects]} selected={draft.projects} onChange={projects => setDraft(current => ({ ...current, projects }))} />
       <SearchFilter integrated triggerRef={tagRef} label="Tags" icon={TagIcon} items={tags} selected={draft.tags} onChange={tags => setDraft(current => ({ ...current, tags }))} />
       {!encrypted && <Button type="button" variant="ghost" aria-pressed={!!draft.hasTD}
-        title="Descriptions over 100 characters" aria-description="Descriptions over 100 characters"
+        disabled={!validSearch} title="Show only descriptions over 100 characters" aria-description="Applies immediately"
         className="h-10 shrink-0 rounded-lg px-2 text-xs text-muted-foreground aria-pressed:bg-primary aria-pressed:text-primary-foreground"
-        onClick={() => setDraft(current => ({ ...current, hasTD: !current.hasTD }))}>
+        onClick={() => {
+          const next = { ...draft, hasTD: !draft.hasTD };
+          if (onSearch(next) !== false) setDraft(next);
+        }}>
         Has TD
       </Button>}
     </div>;
@@ -124,7 +128,7 @@ export function EntrySearchControls({ initial, projects, tags, busy, encrypted, 
           </PopoverContent>
         </Popover>
       </div>;
-  const submitButton = <Button type="submit" aria-label={busy ? "Searching" : "Search"} className={cn("h-11 shrink-0 gap-2 rounded-lg shadow-none", compact ? "px-2 sm:px-3" : "px-4 sm:px-5")} disabled={busy || !draft.from || !draft.to || draft.from > draft.to || !rulesValid || !textValid}>{busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}<span className={compact ? "hidden sm:inline" : undefined}>{busy ? "Searching" : "Search"}</span>{compact && !busy && <ArrowRight className="h-4 w-4 sm:hidden" />}</Button>;
+  const submitButton = <Button type="submit" aria-label={busy ? "Searching" : "Search"} className={cn("h-11 shrink-0 gap-2 rounded-lg shadow-none", compact ? "px-2 sm:px-3" : "px-4 sm:px-5")} disabled={busy || !validSearch}>{busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}<span className={compact ? "hidden sm:inline" : undefined}>{busy ? "Searching" : "Search"}</span>{compact && !busy && <ArrowRight className="h-4 w-4 sm:hidden" />}</Button>;
   const details = <><EntrySearchRules search={draft} onChange={setDraft} encrypted={encrypted} />{selectedFilters.length > 0 && <div className="flex flex-wrap gap-1.5">{selectedFilters.map(filter => <Button key={`${filter.key}-${filter.id}`} type="button" variant="ghost" size="sm" className="h-7 gap-1 text-xs" onClick={() => setDraft(current => ({ ...current, [filter.key]: current[filter.key].filter(id => id !== filter.id) }))}>{filter.name}<X className="h-3 w-3" /></Button>)}</div>}{encrypted && <p className="text-xs text-muted-foreground">Encrypted descriptions cannot be searched. Use dates, projects, or tags.</p>}</>;
   return <form data-entry-search-controls data-compact={compact || undefined} className={cn("w-full", compact ? "flex h-9 min-w-0 items-center gap-2 [&_input]:h-8 [&_button]:h-8 [&_[data-filter-label]]:hidden xl:[&_[data-filter-label]]:inline max-lg:[&_[data-matching-label]]:hidden max-lg:[&_[aria-label^=Filter]_svg:last-child]:hidden [&_[aria-label^=Filter]]:px-2 xl:[&_[aria-label^=Filter]]:px-3" : "space-y-3")} onKeyDown={event => {
     if (event.altKey && !event.metaKey && !event.ctrlKey) {
@@ -136,7 +140,7 @@ export function EntrySearchControls({ initial, projects, tags, busy, encrypted, 
       const target = ({ d: dateRef, p: projectRef, t: tagRef } as const)[(event.code.startsWith("Key") ? event.code.slice(3).toLowerCase() : event.key.toLowerCase()) as "d" | "p" | "t"]?.current;
       if (target) { event.preventDefault(); event.stopPropagation(); target.focus(); target.click(); }
     }
-  }} onSubmit={event => { event.preventDefault(); if (rulesValid && textValid) onSearch(encrypted ? { ...draft, text: "", match: "phrase", conditions: [], hasTD: false } : draft); }}>
+  }} onSubmit={event => { event.preventDefault(); if (validSearch) onSearch(encrypted ? { ...draft, text: "", match: "phrase", conditions: [], hasTD: false } : draft); }}>
     {compact ? <>
       {!hideDate && <div className="min-w-0 shrink-0 max-w-[42%] [&_button]:gap-1.5 [&_button]:px-2 [&_button]:text-xs max-lg:[&_button_span]:hidden max-lg:[&_button_svg:last-child]:hidden">{dateControl}</div>}
       <div role="search" aria-label="Entry search" className="flex h-9 min-w-0 flex-1 items-center rounded-xl border border-border/60 bg-muted/20 p-0.5 lg:max-w-[48rem] lg:gap-2 lg:px-1.5 [&_[aria-label='Search_filters']]:gap-0 lg:[&_[aria-label='Search_filters']]:gap-1.5">

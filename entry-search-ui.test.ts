@@ -118,11 +118,14 @@ it.each([true, false])("uses the shared toolbar calendar without a duplicate dat
     const td = [...host.querySelectorAll("button")].find(button => button.textContent === "Has TD")!;
     expect(td.getAttribute("aria-pressed")).toBe("false");
     await React.act(async () => td.click());
+    expect(submit).toHaveBeenCalledExactlyOnceWith({ ...props.initial, hasTD: true });
+    submit.mockClear();
     await React.act(async () => root.render(React.createElement(EntrySearchControls, { ...props, dateRange: { from: "2026-02-01", to: "2026-02-07" } })));
     expect(host.querySelector('[aria-label="Search descriptions"]')).toBe(input);
     expect(submit).not.toHaveBeenCalled();
-    await React.act(async () => host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
-    expect(submit).toHaveBeenCalledWith(expect.objectContaining({ ...props.initial, hasTD: true, from: "2026-02-01", to: "2026-02-07" }));
+    expect(td.getAttribute("aria-pressed")).toBe("true");
+    await React.act(async () => td.click());
+    expect(submit).toHaveBeenCalledExactlyOnceWith({ ...props.initial, hasTD: false, from: "2026-02-01", to: "2026-02-07" });
   } finally { await React.act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); }
 });
 

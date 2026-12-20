@@ -219,7 +219,6 @@ it("filters shared rows by full description length even when the preview is coll
   const td = [...container.querySelectorAll("button")].find(button => button.textContent === "Has TD")!;
   for (const count of [1, 2]) {
     await act(async () => td.click());
-    await act(async () => container.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
     expect(container.querySelectorAll("tr[data-entry-id]")).toHaveLength(count);
     expect(container.querySelector("table")?.textContent).toContain("Notes");
   }
