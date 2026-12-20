@@ -1,3 +1,4 @@
+import { isEncryptedDescription } from "./ai-summary";
 import type { TimeEntry } from "@/types";
 
 export const DESCRIPTION_MATCHES = [
@@ -27,6 +28,7 @@ export type EntrySearch = {
   to: string;
   projects: string[];
   tags: string[];
+  hasTD?: boolean;
   conditions?: DescriptionCondition[];
   combine?: "and" | "or";
 };
@@ -68,8 +70,26 @@ export function entrySearchFilters(search: EntrySearch, scope: { workspaceId: nu
   ];
 }
 
-/** Local preview matching only; API searches are evaluated by Toggl before pagination. */
-export function matchesEntrySearch(entry: { description: string; project_id?: string | number | null; tag_ids: readonly (string | number)[] }, search: Pick<EntrySearch, "text" | "match" | "projects" | "tags" | "conditions" | "combine">) {
+// Count Unicode code points across the entire description, including line breaks.
+export function hasLongDescription(entry: { description: string }) {
+  const text = entry.description ?? "";
+  return text.length > 100 && !isEncryptedDescription(text) && Array.from(text).length > 100;
+}
+
+// The upstream total includes short descriptions. Keep its paging signal only.
+export function filterLongDescriptionPage<T extends { description: string }>(page: {
+  timeEntries: T[];
+  pagination: { hasMore: boolean; total?: number };
+}) {
+  return {
+    ...page,
+    timeEntries: page.timeEntries.filter(hasLongDescription),
+    pagination: { ...page.pagination, total: undefined },
+  };
+}
+
+export function matchesEntrySearch(entry: { description: string; project_id?: string | number | null; tag_ids: readonly (string | number)[] }, search: Pick<EntrySearch, "text" | "match" | "projects" | "tags" | "conditions" | "combine" | "hasTD">) {
+  if (search.hasTD && !hasLongDescription(entry)) return false;
   const text = entry.description.toLocaleLowerCase();
   const checks: boolean[] = [];
   for (const rule of [{ match: search.match, text: search.text }, ...(search.conditions ?? [])]) {

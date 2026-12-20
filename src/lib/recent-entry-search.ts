@@ -19,6 +19,7 @@ export function recallEntrySearch(storage: Storage, account: string, now = Date.
     if (!Number.isFinite(stored?.expiresAt) || stored.expiresAt <= now || stored.expiresAt > now + RECENT_SEARCH_TTL
       || !search || typeof search.text !== "string" || !isDescriptionMatch(search.match)
       || search.text.length > 3000 || (isDescriptionMatch(search.match) && descriptionMatch(search.match).needsText && search.match !== "phrase" && !search.text.trim())
+      || (search.hasTD !== undefined && typeof search.hasTD !== "boolean")
       || (search.combine !== undefined && !["and", "or"].includes(search.combine))
       || (search.conditions !== undefined && !validDescriptionConditions(search.conditions))
       || ![search.from, search.to].every(validDate) || search.from > search.to

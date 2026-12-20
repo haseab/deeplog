@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { matchesEntrySearch, replaceEntryText, searchParamsForEntries, compareEntryOrder } from "./entry-search";
+import { filterLongDescriptionPage, matchesEntrySearch, replaceEntryText, searchParamsForEntries, compareEntryOrder } from "./entry-search";
 
 test("search combines a literal phrase, any selected project, and all selected tags", () => {
   const entry = { description: "Weekly planning [draft]", project_id: 2, tag_ids: [3, 4] };
@@ -41,4 +41,27 @@ test("advanced search serializes operators and boolean criteria without stale te
   const entry = { description: "Planning", project_id: 2, tag_ids: [3] };
   assert.equal(matchesEntrySearch(entry, search), true);
   assert.equal(matchesEntrySearch(entry, { ...search, combine: "and" }), false);
+});
+
+test("Has TD requires more than 100 characters across all lines alongside existing criteria", () => {
+  const search = { hasTD: true, match: "phrase" as const, text: "note", projects: [], tags: ["3"] };
+  const entry = { description: "Note" + "a".repeat(95) + "🌙", tag_ids: [3] };
+  assert.equal(matchesEntrySearch(entry, search), false);
+  const long = { ...entry, description: "Note" + "a".repeat(45) + "\n" + "b".repeat(51) };
+  assert.equal(matchesEntrySearch(long, search), true);
+  assert.equal(matchesEntrySearch(long, { ...search, tags: ["4"] }), false);
+  assert.equal(matchesEntrySearch(long, { ...search, text: "missing" }), false);
+  assert.equal(matchesEntrySearch(entry, { ...search, hasTD: false }), true);
+});
+
+test("Has TD keeps later pages reachable without displaying the unfiltered total", () => {
+  const short = { description: "a".repeat(100) };
+  const long = { description: "a".repeat(101) };
+  const first = filterLongDescriptionPage({ timeEntries: [short], pagination: { hasMore: true, total: 3 } });
+  assert.deepEqual(first.timeEntries, []);
+  assert.equal(first.pagination.hasMore, true);
+  assert.equal(first.pagination.total, undefined);
+  const last = filterLongDescriptionPage({ timeEntries: [short, long], pagination: { hasMore: false } });
+  assert.deepEqual(last.timeEntries, [long]);
+  assert.equal(last.pagination.hasMore, false);
 });

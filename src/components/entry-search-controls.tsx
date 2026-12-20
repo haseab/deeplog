@@ -105,8 +105,15 @@ export function EntrySearchControls({ initial, projects, tags, busy, encrypted, 
   const dateControl = <EntrySearchDateRange value={draft} presetEnd={initial.to} triggerRef={dateRef} onChange={(from, to) => {
     if (onDateChange?.(from, to) !== false) setDraft(current => ({ ...current, from, to }));
   }} />;
-  const filters = <div role="group" aria-label="Search filters" className="flex shrink-0 items-center gap-0.5"><SearchFilter integrated triggerRef={projectRef} label="Projects" icon={Folder} items={[{ id: "none", name: "No project" }, ...projects]} selected={draft.projects} onChange={projects => setDraft(current => ({ ...current, projects }))} />
-      <SearchFilter integrated triggerRef={tagRef} label="Tags" icon={TagIcon} items={tags} selected={draft.tags} onChange={tags => setDraft(current => ({ ...current, tags }))} /></div>;
+  const filters = <div role="group" aria-label="Search filters" className="flex shrink-0 items-center gap-0.5 max-sm:[&_[data-filter-label]]:hidden"><SearchFilter integrated triggerRef={projectRef} label="Projects" icon={Folder} items={[{ id: "none", name: "No project" }, ...projects]} selected={draft.projects} onChange={projects => setDraft(current => ({ ...current, projects }))} />
+      <SearchFilter integrated triggerRef={tagRef} label="Tags" icon={TagIcon} items={tags} selected={draft.tags} onChange={tags => setDraft(current => ({ ...current, tags }))} />
+      {!encrypted && <Button type="button" variant="ghost" aria-pressed={!!draft.hasTD}
+        title="Descriptions over 100 characters" aria-description="Descriptions over 100 characters"
+        className="h-10 shrink-0 rounded-lg px-2 text-xs text-muted-foreground aria-pressed:bg-primary aria-pressed:text-primary-foreground"
+        onClick={() => setDraft(current => ({ ...current, hasTD: !current.hasTD }))}>
+        Has TD
+      </Button>}
+    </div>;
   const searchField = <div className={cn("relative flex min-w-0 flex-1 items-center rounded-lg border border-transparent bg-transparent transition-colors focus-within:border-border focus-within:bg-background focus-within:ring-2 focus-within:ring-ring/10", compact && "lg:max-w-[20rem] lg:flex-[0_1_20rem]")}>
         <Search className="ml-3.5 h-4 w-4 shrink-0 text-muted-foreground" />
         <Input ref={inputRef} autoFocus={!encrypted} className="h-10 min-w-0 border-0 bg-transparent px-3 shadow-none focus-visible:border-transparent focus-visible:ring-0 md:text-sm" aria-label="Search descriptions" maxLength={3000} placeholder={matching.needsText ? "Search past entries…" : "No text needed"} value={matching.needsText ? draft.text : ""} disabled={encrypted || !matching.needsText} onChange={event => setDraft({ ...draft, text: event.target.value })} />
@@ -129,7 +136,7 @@ export function EntrySearchControls({ initial, projects, tags, busy, encrypted, 
       const target = ({ d: dateRef, p: projectRef, t: tagRef } as const)[(event.code.startsWith("Key") ? event.code.slice(3).toLowerCase() : event.key.toLowerCase()) as "d" | "p" | "t"]?.current;
       if (target) { event.preventDefault(); event.stopPropagation(); target.focus(); target.click(); }
     }
-  }} onSubmit={event => { event.preventDefault(); if (rulesValid && textValid) onSearch(encrypted ? { ...draft, text: "", match: "phrase", conditions: [] } : draft); }}>
+  }} onSubmit={event => { event.preventDefault(); if (rulesValid && textValid) onSearch(encrypted ? { ...draft, text: "", match: "phrase", conditions: [], hasTD: false } : draft); }}>
     {compact ? <>
       {!hideDate && <div className="min-w-0 shrink-0 max-w-[42%] [&_button]:gap-1.5 [&_button]:px-2 [&_button]:text-xs max-lg:[&_button_span]:hidden max-lg:[&_button_svg:last-child]:hidden">{dateControl}</div>}
       <div role="search" aria-label="Entry search" className="flex h-9 min-w-0 flex-1 items-center rounded-xl border border-border/60 bg-muted/20 p-0.5 lg:max-w-[48rem] lg:gap-2 lg:px-1.5 [&_[aria-label='Search_filters']]:gap-0 lg:[&_[aria-label='Search_filters']]:gap-1.5">
@@ -149,7 +156,7 @@ export function EntrySearchControls({ initial, projects, tags, busy, encrypted, 
     <details className="rounded-lg border border-border/50 px-3"><summary className="flex min-h-11 cursor-pointer items-center gap-2 text-sm text-muted-foreground">Advanced rules{draft.conditions?.length ? ` · ${draft.conditions.length}` : ""}</summary><div className="pb-3"><EntrySearchRules search={draft} onChange={setDraft} encrypted={encrypted} /></div></details>
     {selectedFilters.length > 0 && <div className="flex flex-wrap items-center gap-1.5">
       {selectedFilters.map(filter => <button key={`${filter.key}-${filter.id}`} type="button" aria-label={`Remove ${filter.name} ${filter.key === "projects" ? "project" : "tag"} filter`} onClick={() => setDraft(current => ({ ...current, [filter.key]: current[filter.key].filter(id => id !== filter.id) }))} className="inline-flex max-w-60 items-center gap-1.5 rounded-md bg-accent/60 px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground">{filter.key === "projects" ? <Folder className="h-3 w-3 shrink-0" /> : <TagIcon className="h-3 w-3 shrink-0" />}<span className="truncate">{filter.name}</span><X className="h-3 w-3 shrink-0" /></button>)}
-      <Button type="button" variant="ghost" className="h-6 px-2 text-xs font-normal text-muted-foreground" onClick={() => setDraft(current => ({ ...current, projects: [], tags: [] }))}>Clear filters</Button>
+      <Button type="button" variant="ghost" className="h-6 px-2 text-xs font-normal text-muted-foreground" onClick={() => setDraft(current => ({ ...current, projects: [], tags: [], hasTD: false }))}>Clear filters</Button>
     </div>}
     {encrypted && <p className="text-xs text-muted-foreground">Encrypted descriptions cannot be searched. Use dates, projects, or tags.</p>}
     </>}

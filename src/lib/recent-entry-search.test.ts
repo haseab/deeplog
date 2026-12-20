@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { recallEntrySearch, rememberEntrySearch, RECENT_SEARCH_TTL } from "./recent-entry-search";
-const search = { text: "Planning", match: "exact" as const, from: "2026-01-01", to: "2026-01-31", projects: ["2"], tags: ["3"] };
+const search = { hasTD: true, text: "Planning", match: "exact" as const, from: "2026-01-01", to: "2026-01-31", projects: ["2"], tags: ["3"] };
 function storage() {
   const values = new Map<string, string>();
   return { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value); }, removeItem: (key: string) => { values.delete(key); }, values };

@@ -204,3 +204,23 @@ it("keeps the shared search and selected filters when the calendar changes", asy
   expect(container.querySelectorAll("tr[data-entry-id]")).toHaveLength(1);
   expect(container.querySelector("table")?.textContent).toContain("Review results");
 });
+
+it("filters shared rows by full description length even when the preview is collapsed", async () => {
+  history.replaceState(null, "", "/share");
+  const row = (day: string, description: string) => ({
+    start: day + "T12:00Z", stop: day + "T13:00Z", seconds: 3600, description, tags: [],
+  });
+  fetcher.mockResolvedValueOnce(Response.json({
+    expires: new Date(Date.now() + 60000), from: "2026-03-01", to: "2026-03-07", zone: "UTC",
+    rows: [row("2026-03-05", "a".repeat(100)), row("2026-03-04", "Notes\n" + "b".repeat(95))],
+  }));
+  await act(async () => root.render(<Viewer />));
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Search time entries"]')!.click());
+  const td = [...container.querySelectorAll("button")].find(button => button.textContent === "Has TD")!;
+  for (const count of [1, 2]) {
+    await act(async () => td.click());
+    await act(async () => container.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+    expect(container.querySelectorAll("tr[data-entry-id]")).toHaveLength(count);
+    expect(container.querySelector("table")?.textContent).toContain("Notes");
+  }
+});
