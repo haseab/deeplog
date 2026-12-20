@@ -8932,6 +8932,8 @@ export function TimeTrackerTable({
       if (!plan.length) throw new Error("The selected entries already have these values.");
       beginClientMutation();
       bulk.stage(changes.some(change => change.delete) ? "Delete entries" : changes.some(change => change.description !== undefined) ? "Change descriptions" : changes.some(change => change.tags !== undefined) ? "Change tags" : "Change projects", plan);
+      setSelectedRows(new Set());
+      lastSelectionDirectionRef.current = null;
       setSearchNeedsRefresh(true);
       return true;
     } catch (error) { toast.error(error instanceof Error ? error.message : "Could not stage this bulk edit."); return false; }
