@@ -348,9 +348,11 @@ Pendant. Queue summaries reuse the actor-owned recording index instead of
 enumerating saved files on every refresh. Recomputable diagnostic and server
 display snapshots use atomic replacement without forcing a storage sync.
 
-Each upload uses one transport: an immediate transfer while the app is active,
-or the system-managed background file-transfer session. A file already owned by
-either transport is left alone. Background live audio is normally packaged over
+Each upload uses one transport. Real accessory execution opportunities start a
+bounded immediate transfer, including while the screen is off. Expired or failed
+immediate transfers use the system-managed background file-transfer session as a
+fallback. A file already owned by either transport is left alone. A one-time
+migration hands unstarted queued transfers back only after cancellation completes. Background live audio is normally packaged over
 a 30-second interval or a full batch; foreground live packaging uses 10 seconds.
 Uploads continue to respect the mobile-data setting.
 

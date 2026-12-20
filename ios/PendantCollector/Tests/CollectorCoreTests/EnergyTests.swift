@@ -43,17 +43,25 @@ final class EnergyTests:XCTestCase {
     }
     func testAFileNeverUsesTwoTransportsIncludingAfterAppStateChanges() {
         for background in [true,false] {
-            XCTAssertEqual(CollectorEnergy.transport(inBackground:background,hasBackground:true,hasImmediate:false,immediateCount:0),.none)
-            XCTAssertEqual(CollectorEnergy.transport(inBackground:background,hasBackground:false,hasImmediate:true,immediateCount:1),.none)
+            XCTAssertEqual(CollectorEnergy.transport(backgroundFallback:background,hasBackground:true,hasImmediate:false,immediateCount:0),.none)
+            XCTAssertEqual(CollectorEnergy.transport(backgroundFallback:background,hasBackground:false,hasImmediate:true,immediateCount:1),.none)
         }
-        XCTAssertEqual(CollectorEnergy.transport(inBackground:true,hasBackground:false,hasImmediate:false,immediateCount:0),.background)
-        XCTAssertEqual(CollectorEnergy.transport(inBackground:false,hasBackground:false,hasImmediate:false,immediateCount:0),.immediate)
-        XCTAssertEqual(CollectorEnergy.transport(inBackground:false,hasBackground:false,hasImmediate:false,immediateCount:2),.none)
+        XCTAssertEqual(CollectorEnergy.transport(backgroundFallback:true,hasBackground:false,hasImmediate:false,immediateCount:0),.background)
+        XCTAssertEqual(CollectorEnergy.transport(backgroundFallback:false,hasBackground:false,hasImmediate:false,immediateCount:0),.immediate)
+        XCTAssertEqual(CollectorEnergy.transport(backgroundFallback:false,hasBackground:false,hasImmediate:false,immediateCount:2),.none)
     }
     func testThermalPressurePreventsNewTransfersDuringAnAsyncStateChange() {
         for background in [false,true] {
-            XCTAssertEqual(CollectorEnergy.transport(inBackground:background,hasBackground:false,hasImmediate:false,immediateCount:0,thermalLimited:true),.none)
+            XCTAssertEqual(CollectorEnergy.transport(backgroundFallback:background,hasBackground:false,hasImmediate:false,immediateCount:0,thermalLimited:true),.none)
         }
+    }
+    func testBluetoothRuntimeDoesNotWaitForTheSystemQueueUnlessFallbackIsNeeded() {
+        XCTAssertEqual(CollectorEnergy.transport(backgroundFallback:false,hasBackground:false,hasImmediate:false,immediateCount:0),.immediate)
+        XCTAssertEqual(CollectorEnergy.transport(backgroundFallback:true,hasBackground:false,hasImmediate:false,immediateCount:0),.background)
+    }
+    func testQueuedUploadHandoffWaitsForCancellationCompletion() {
+        XCTAssertEqual(CollectorEnergy.transport(backgroundFallback:false,hasBackground:false,hasImmediate:false,immediateCount:0,handoffPending:true),.none)
+        XCTAssertEqual(CollectorEnergy.transport(backgroundFallback:false,hasBackground:false,hasImmediate:false,immediateCount:0,handoffPending:false),.immediate)
     }
     private func audio(_ index:UInt64)->Data {
         let frame=Data([0xb8]+Array(repeating:UInt8(0),count:19))
