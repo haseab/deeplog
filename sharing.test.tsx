@@ -120,3 +120,44 @@ it("uses mobile cards and the current timer dock without settings, swipe actions
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(fetcher).toHaveBeenCalledTimes(1);
 });
+
+it("keeps the shared search and selected filters when the calendar changes", async () => {
+  history.replaceState(null, "", "/share");
+  vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+  const report = { expires: new Date(Date.now() + 600000), zone: "UTC" };
+  const row = (day: string, description: string, project = "Sample", tag = "Focus") => ({
+    start: day + "T12:00Z", stop: day + "T13:00Z", seconds: 3600, description, project, tags: [tag],
+  });
+  fetcher.mockResolvedValueOnce(Response.json({
+    ...report, from: "2026-01-01", to: "2026-01-07", rows: [row("2026-01-05", "Review previous")],
+  })).mockResolvedValueOnce(Response.json({
+    ...report, from: "2026-01-08", to: "2026-01-14", rows: [
+      row("2026-01-12", "Review notes", "Other"), row("2026-01-11", "Planning"),
+      row("2026-01-10", "Review draft", "Sample", "Other"), row("2026-01-09", "Review results"),
+    ],
+  }));
+  const click = async (element: HTMLElement) => act(async () => { element.focus(); element.click(); });
+  await act(async () => root.render(<Viewer />));
+  await click(container.querySelector('[aria-label="Search time entries"]')!);
+  const input = container.querySelector<HTMLInputElement>('[aria-label="Search descriptions"]')!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Review");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  for (const filter of ["projects", "tags"]) {
+    await click(container.querySelector('[aria-label="Filter ' + filter + '"]')!);
+    await click(document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[filter === "projects" ? 1 : 0]);
+    await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+  }
+  await act(async () => container.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+  expect(container.querySelector("table")?.textContent).toContain("Review previous");
+  await click(container.querySelector("#date")!);
+  for (const day of [8, 14]) {
+    await click(document.querySelector('button[data-day="' + new Date(2026, 0, day).toLocaleDateString() + '"]')!);
+  }
+  expect(fetcher.mock.calls.at(-1)?.[0]).toBe("/api/viewer?from=2026-01-08&to=2026-01-14");
+  expect(container.querySelector<HTMLInputElement>('[aria-label="Search descriptions"]')?.value).toBe("Review");
+  expect(container.querySelectorAll("tr[data-entry-id]")).toHaveLength(1);
+  expect(container.querySelector("table")?.textContent).toContain("Review results");
+});
