@@ -1,5 +1,7 @@
 "use client";
 
+import { useTrackerEditing } from "./tracker-editing";
+
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import * as React from "react";
@@ -38,6 +40,7 @@ export function DurationEditor({
   nextEntryStart,
   "data-testid": dataTestId,
 }: DurationEditorProps) {
+  const editable = useTrackerEditing();
   const editorInstanceId = React.useId();
   const [isEditing, setIsEditing] = React.useState(false);
   const [hours, setHours] = React.useState("");
@@ -432,10 +435,10 @@ export function DurationEditor({
 
   return (
     <div
-      onClick={handleActivate}
+      onClick={editable ? handleActivate : undefined}
       className={cn(
         "font-mono text-sm cursor-pointer px-1 py-1 rounded transition-colors flex items-center gap-2",
-        "hover:bg-accent/40"
+        editable ? "hover:bg-accent/40" : "cursor-default"
       )}
       data-testid={dataTestId}
     >
