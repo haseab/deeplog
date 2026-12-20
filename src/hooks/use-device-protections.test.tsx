@@ -3,7 +3,7 @@ import React,{act} from "react";
 import {createRoot,type Root} from "react-dom/client";
 import {afterEach,beforeEach,expect,it,vi} from "vitest";
 import {useDeviceProtections} from "./use-device-protections";
-import {captureProtection,localProtections,observeEntries,selectBaselineAccount,syncDevice} from "@/lib/device-sync/local";
+import {isFailedEdit,rememberFailedEdit,putProtection,captureProtection,localProtections,observeEntries,selectBaselineAccount,syncDevice} from "@/lib/device-sync/local";
 import {entryVersion,sharedMetadata,type SharedProtection} from "@/lib/device-sync/model";
 import {pendingSnapshot} from "@/lib/device-sync/snapshot";
 import {exchangeProtections} from "@/lib/device-sync/transport";
@@ -23,7 +23,7 @@ beforeEach(()=>{
   vi.stubGlobal("fetch",vi.fn(async(_url,init:RequestInit)=>Response.json({account:"17:31",ledger:"00000000-0000-4000-8000-000000000099",sequence:0,devices:[],versions:init.body?(JSON.parse(String(init.body)).rows??[]):[],claimed:null})));
   container=document.createElement("div");document.body.append(container);root=createRoot(container);
 });
-afterEach(async()=>{await act(async()=>root.unmount());container.remove();localStorage.clear();setSaveFeedbackScope(crypto.randomUUID());selectBaselineAccount("");vi.unstubAllGlobals();vi.restoreAllMocks();});
+afterEach(async()=>{await act(async()=>root.unmount());container.remove();localStorage.clear();sessionStorage.clear();setSaveFeedbackScope(crypto.randomUUID());selectBaselineAccount("");vi.unstubAllGlobals();vi.restoreAllMocks();});
 it("captures a protected timer, retains it through server refreshes, and resolves after the owning transaction",async()=>{
   await act(async()=>root.render(<Host entries={[value]} statuses={new Map()}/>));
   observeEntries([value]);
@@ -174,7 +174,7 @@ it.each([true,false])("clears released protection bookkeeping only when the save
  else{expect(localProtections(namespace)[0].value?.description).toBe(edited.description);expect(release).not.toHaveBeenCalled();}
 });
 
-it.each(["independent", "same", "competing", "timing", "changed while publishing", "retry", "lost response", "conflict resolved", "malformed"] as const)(
+it.each(["independent", "same", "competing", "timing", "changed while publishing", "retry", "lost response", "conflict resolved", "malformed", "reload", "other tab", "newer draft"] as const)(
   "rechecks failed native edits without a page refresh (%s)", async scenario => {
     localStorage.setItem("toggl_session_token", "deeplog-storage");
     const account = "deeplog:17:31";
@@ -211,18 +211,35 @@ it.each(["independent", "same", "competing", "timing", "changed while publishing
     }));
     await act(async()=>root.render(<Host entries={[base]} statuses={new Map()}/>));
     observeEntries([base]);
-    await act(async()=>root.render(<Host entries={[edited]} statuses={new Map([[41,"error"]])} onRelease={release}/>));
+    if (["reload","other tab","newer draft"].includes(scenario)) {
+      await act(async()=>root.unmount());
+      selectBaselineAccount("");
+      const original = captureProtection(account,41,entryVersion(edited),entryVersion(base));
+      const prior = {...original,writer:crypto.randomUUID()};
+      putProtection(account,prior);
+      if (scenario !== "other tab") rememberFailedEdit(account,prior);
+      if (scenario === "newer draft") putProtection(account,{...prior,version:prior.version+1,value:{...prior.value!,project_id:8}});
+      root=createRoot(container);
+      await act(async()=>root.render(<Host entries={[server]} statuses={new Map()} onRelease={release}/>));
+      if (scenario !== "reload") {
+        expect(reads).toBe(0);
+        expect(writes).toHaveLength(0);
+        expect(output.versions).toHaveLength(1);
+        return;
+      }
+    } else await act(async()=>root.render(<Host entries={[edited]} statuses={new Map([[41,"error"]])} onRelease={release}/>));
     await act(async()=>{await vi.waitFor(()=>expect(reads,output.error).toBeGreaterThan(0));});
     if (["retry", "lost response", "conflict resolved"].includes(scenario)) {
       expect(writes).toHaveLength(scenario === "lost response" ? 1 : 0);
       expect(release).not.toHaveBeenCalled();
       expect(output.displayStatuses.get(41)).toBe("error");
+      expect(isFailedEdit(account,output.versions[0])).toBe(true);
       if (scenario === "conflict resolved") server.project_id = null;
       const now = Date.now();
       vi.spyOn(Date,"now").mockReturnValue(now + 11000);
       await act(async()=>{window.dispatchEvent(new Event("online"));});
     }
-    if (["independent","retry","same","lost response","conflict resolved"].includes(scenario)) {
+    if (["independent","retry","same","lost response","conflict resolved","reload"].includes(scenario)) {
       await act(async()=>{await vi.waitFor(()=>expect(release, output.error).toHaveBeenCalledWith(41));});
       expect(writes).toHaveLength(scenario === "same" ? 0 : 1);
       if (writes.length) {

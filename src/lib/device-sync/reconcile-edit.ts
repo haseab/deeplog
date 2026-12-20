@@ -2,7 +2,7 @@ import { apiFetch } from "../api-fetch";
 import { entryMutations } from "../entry-mutations";
 import { entrySaveFeedback } from "../save-feedback";
 import { browserTrackingBackend } from "../tracking-backend";
-import { localProtections, resolveLocal, syncDevice, syncWriter } from "./local";
+import { isFailedEdit, localProtections, resolveLocal, syncDevice, syncWriter } from "./local";
 import { validVersion, type ProtectedVersion } from "./model";
 import { readTimerResponse } from "./response";
 import { changedFields, savedIntent } from "./saved-version";
@@ -10,14 +10,18 @@ import { protectionNamespace, sharedProtections } from "./transport";
 
 // The native PATCH endpoint checks the original values of touched fields under
 // the row lock. Direct provider writes cannot make that guarantee.
-export function canCheckEdit(row: ProtectedVersion) {
+function eligible(row: ProtectedVersion) {
   return row.state === "active" && row.entryId > 0 && row.base?.id === row.entryId &&
-    row.value?.id === row.entryId && row.writer === syncWriter() && row.device === syncDevice() &&
+    row.value?.id === row.entryId && row.device === syncDevice() &&
     !row.queuedWrite && !row.action && !row.dispatched && !row.creationUncertain && !row.protectionInvalid;
 }
 
+export function canCheckEdit(namespace: string, row: ProtectedVersion) {
+  return eligible(row) && (row.writer === syncWriter() || isFailedEdit(namespace, row));
+}
+
 export async function reconcileEdit(namespace: string, row: ProtectedVersion, stillFailed: () => boolean, signal: AbortSignal) {
-  if (!namespace.startsWith("deeplog:") || !canCheckEdit(row) || !row.base || !row.value) return false;
+  if (!namespace.startsWith("deeplog:") || !canCheckEdit(namespace, row) || !row.base || !row.value) return false;
   const { base, value, entryId } = row;
   const token = localStorage.getItem("toggl_session_token");
   const current = () => {
@@ -25,7 +29,7 @@ export async function reconcileEdit(namespace: string, row: ProtectedVersion, st
         localStorage.getItem("toggl_session_token") !== token ||
         sharedProtections().some(peer => peer.entryId === entryId && peer.id !== row.id)) return;
     const peers = localProtections(namespace).filter(peer => peer.entryId === entryId && peer.state === "active");
-    if (peers.length === 1 && peers[0].id === row.id && canCheckEdit(peers[0])) return peers[0];
+    if (peers.length === 1 && peers[0].id === row.id && peers[0].writer === row.writer && eligible(peers[0])) return peers[0];
   };
   const unchanged = () => current()?.version === row.version;
   if (!unchanged()) return false;

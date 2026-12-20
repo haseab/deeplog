@@ -8,7 +8,7 @@ import type { SyncStatus, TimeEntry } from "@/types";
 import { entrySaveFeedback, clearSaveFeedback } from "@/lib/save-feedback";
 import { savedIntent } from "@/lib/device-sync/saved-version";
 import { browserTrackingBackend } from "@/lib/tracking-backend";
-import { journalDamaged, baseline, captureProtection, localProtections, resolveLocal, syncDevice, syncWriter, selectBaselineAccount, PROTECTIONS_DIRTY } from "@/lib/device-sync/local";
+import { forgetFailedEdit, isFailedEdit, rememberFailedEdit, journalDamaged, baseline, captureProtection, localProtections, resolveLocal, syncDevice, syncWriter, selectBaselineAccount, PROTECTIONS_DIRTY } from "@/lib/device-sync/local";
 import { entryVersion, type ProtectedVersion, type SharedProtection } from "@/lib/device-sync/model";
 import { choosePendingBatch, synchronizeProtections, sharedPendingVersions, claimPendingVersion, discardPendingVersion, PROTECTIONS_CHANGED, setProtectionAccount, sharedProtections, protectionLedger } from "@/lib/device-sync/transport";
 
@@ -73,7 +73,17 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
       // in-memory owner. Only a full saved-content match can retire that copy.
       // Pending and failed writes, deletions and uncertain creations stay kept.
       for (const row of localProtections(namespace)) {
-        const released=entrySaveFeedback(row.entryId)?.code==="DEEPLOG_PROTECTION_RELEASED";
+        const feedback = entrySaveFeedback(row.entryId);
+        const released = feedback?.code === "DEEPLOG_PROTECTION_RELEASED";
+        if (namespace.startsWith("deeplog:") && row.writer === syncWriter() && canCheckEdit(namespace, row)) {
+          const status = statuses.get(row.entryId);
+          const rendered = seen.current.get(row.entryId)?.rendered;
+          if (status === "error" && rendered && savedIntent(row.base, row.value, rendered) &&
+              feedback?.code !== "DEEPLOG_OLDER_EDIT" &&
+              !(feedback?.status && feedback.status >= 400 && feedback.status < 500 && ![408,409].includes(feedback.status))) {
+            rememberFailedEdit(namespace, row);
+          } else if (status) forgetFailedEdit(namespace, row.id);
+        }
         if (row.queuedWrite || row.state !== "active" || row.device !== syncDevice() ||
             ["pending", "syncing", ...(released?[]:["error"])].includes(statuses.get(row.entryId) ?? "")) continue;
         const saved = baseline(row.entryId);
@@ -90,7 +100,7 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
   // finishes. A later edit has a different version and needs a new decision.
   const [reviewed, setReviewed] = React.useState("");
   const candidates = React.useMemo(() => namespace.startsWith("deeplog:") ? versions.filter(row =>
-    statuses.get(row.entryId) === "error" && canCheckEdit(row)) : [], [namespace, versions, statuses]);
+    (statuses.get(row.entryId) === "error" || (!statuses.has(row.entryId) && isFailedEdit(namespace, row))) && canCheckEdit(namespace, row)) : [], [namespace, versions, statuses]);
   const checkKey = candidates.map(row => row.id + ":" + row.version).join(",");
   const checkingEdits = React.useRef(checkKey);
   checkingEdits.current = checkKey;
@@ -119,11 +129,12 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
           ()=>!disposed && live.current.account===account,confirmed));
         if (!disposed && namespace.startsWith("deeplog:") && !journalDamaged(namespace)) {
           for (const row of localProtections(namespace)) {
+            const resumed = !live.current.statuses.has(row.entryId) && isFailedEdit(namespace, row);
             const stillFailed = () => !disposed && live.current.account === account &&
-              live.current.statuses.get(row.entryId) === "error";
+              (resumed ? !live.current.statuses.has(row.entryId) : live.current.statuses.get(row.entryId) === "error");
             const rendered = seen.current.get(row.entryId)?.rendered;
-            if (!stillFailed() || !canCheckEdit(row) || !rendered ||
-                !savedIntent(row.base, row.value, rendered)) continue;
+            if (!stillFailed() || !canCheckEdit(namespace, row) ||
+                (!resumed && (!rendered || !savedIntent(row.base, row.value, rendered)))) continue;
             // Ledger changes can wake this worker several times per save.
             const key = row.id + ":" + row.version;
             const previous = checked.get(key);

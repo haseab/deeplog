@@ -3,7 +3,7 @@ import { auditTimer } from "../timer-audit";
 import { traceSaveStage } from "../save-trace";
 import {pendingSnapshot,validSnapshot,snapshotContent} from "./snapshot";
 import { browserTrackingBackend, TRACKING_BACKEND_HEADER } from "@/lib/tracking-backend";
-import { rebaseProtection, journalDamaged, baseline, captureProtection, localProtections, putProtection, removeLocalProtection, syncDevice, syncWriter, baselineReadVersion, observeEntries, observeCurrent, resolveLocal } from "./local";
+import { isFailedEdit, rebaseProtection, journalDamaged, baseline, captureProtection, localProtections, putProtection, removeLocalProtection, syncDevice, syncWriter, baselineReadVersion, observeEntries, observeCurrent, resolveLocal } from "./local";
 import { entryVersion, sharedMetadata, validLedger, type ProtectionLedger, type SharedProtection, type ProtectedVersion, validVersion } from "./model";
 import { readTimerResponse } from "./response";
 import { selectDeviceAcknowledgements } from "./acknowledged-writes";
@@ -325,7 +325,10 @@ export function reserveProtectedWrite(url: string, init: RequestInit) {
   const requestedId=new Headers(init.headers).get("x-deeplog-protection-id");
   const clientId=Number(new Headers(init.headers).get("x-deeplog-client-entry"));
   const hasClientId=Number.isSafeInteger(clientId)&&clientId<0;
-  let row = localProtections(namespace).find(d => (!requestedId||d.id===requestedId) && d.state === "active" && d.device === syncDevice() && d.writer === syncWriter() && (entryId ? d.entryId === entryId : hasClientId ? d.entryId===clientId : d.entryId < 0 && d.value?.start === body.start));
+  const resumeVersion = new Headers(init.headers).get("x-deeplog-protection-version");
+  const resumed = (d:ProtectedVersion) => requestedId === d.id && method === "PATCH" &&
+    resumeVersion === String(d.version) && isFailedEdit(namespace,d);
+  let row = localProtections(namespace).find(d => (!requestedId||d.id===requestedId) && d.state === "active" && d.device === syncDevice() && (d.writer === syncWriter() || resumed(d)) && (entryId ? d.entryId === entryId : hasClientId ? d.entryId===clientId : d.entryId < 0 && d.value?.start === body.start));
   if(requestedId&&!row)throw new Error("The selected pending version changed. Refresh the comparison.");
   if (!row) {
     if (entryId && !base) throw new Error("Refresh this timer before saving. Its saved version is unavailable.");
@@ -344,7 +347,7 @@ export function reserveProtectedWrite(url: string, init: RequestInit) {
   }
   const submitted = row;
   const headers = new Headers(init.headers);
-  const expectedVersion = headers.get("x-deeplog-protection-version");
+  const expectedVersion = resumeVersion;
   headers.delete("x-deeplog-protection-version");
   const verifyVersion = () => {
     if (expectedVersion === null) return;
