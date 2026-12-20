@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { POST, GET } from "@/app/api/viewer/route";
-import { GET as list, POST as create, DELETE as revoke } from "@/app/api/tracking/shares/route";
+import { GET as list, POST as create, PATCH as replace, DELETE as revoke } from "@/app/api/tracking/shares/route";
 import { shareHash, shareSecret } from "./share";
 
 const rpc = vi.hoisted(() => vi.fn());
@@ -28,13 +28,13 @@ it("checks origin and never treats invitations as owner access", async () => {
   expect((await POST(request("POST", "", "https://other.example"))).status).toBe(403);
   expect((await GET(request("GET"))).status).toBe(401);
   const cookie = "__Secure-dl-viewer=" + invite;
-  for (const [method, handler] of [["GET", list], ["POST", create], ["DELETE", revoke]] as const) {
+  for (const [method, handler] of [["GET", list], ["POST", create], ["PATCH", replace], ["DELETE", revoke]] as const) {
     expect((await handler(request(method, cookie))).status).toBe(401);
   }
   expect(rpc).not.toHaveBeenCalled();
 });
 
-it("exchanges the invitation once for a distinct scoped cookie with the owner's cutoff", async () => {
+it("exchanges the invitation for a distinct scoped cookie with the owner's cutoff", async () => {
   const expires = new Date(Date.now() + 3600000);
   rpc.mockResolvedValueOnce({ data: expires.toISOString() });
   const result = await POST(request("POST"));
@@ -45,8 +45,8 @@ it("exchanges the invitation once for a distinct scoped cookie with the owner's 
   const cookie = header.split(";")[0];
   const session = cookie.split("=")[1];
   expect(session).not.toBe(invite);
-  expect(rpc).toHaveBeenCalledWith("claim_tracking_share", {
-    p_owner: "owner", p_invite: shareHash(invite), p_session: shareHash(session),
+  expect(rpc).toHaveBeenCalledWith("activate_tracking_viewer", {
+    p_owner: "owner", p_invite: shareHash(invite), p_previous: null, p_session: shareHash(session),
   });
   rpc.mockResolvedValueOnce({ data: null });
   expect((await POST(request("POST"))).status).toBe(410);
@@ -54,5 +54,5 @@ it("exchanges the invitation once for a distinct scoped cookie with the owner's 
   const denied = await GET(request("GET", cookie));
   expect(denied.status).toBe(401);
   expect(denied.headers.get("cache-control")).toContain("no-store");
-  expect(rpc).toHaveBeenLastCalledWith("read_tracking_share", { p_owner: "owner", p_session: shareHash(session) });
+  expect(rpc).toHaveBeenLastCalledWith("tracking_viewer_entries", { p_from: null, p_to: null, p_owner: "owner", p_session: shareHash(session) });
 });

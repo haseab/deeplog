@@ -7,9 +7,8 @@ import { Input } from "@/components/ui/input";
 type Share = {
   id: string;
   label: string;
-  timeline: boolean;
+  viewer_count: number;
   expires_at: string;
-  activated_at: string | null;
 };
 
 function defaultExpiry() {
@@ -31,7 +30,6 @@ export function SharingSettings() {
   const [shares, setShares] = useState<Share[]>();
   const [label, setLabel] = useState("");
   const [expires, setExpires] = useState(defaultExpiry);
-  const [timeline, setTimeline] = useState(false);
   const [invite, setInvite] = useState<{ id: string; link: string }>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -41,18 +39,23 @@ export function SharingSettings() {
     void request("GET").then(setShares).catch(e => setError(e.message));
   }, []);
 
-  async function update(id?: string) {
+  async function update(id?: string, replace = false) {
     setError("");
     setBusy(true);
     try {
-      if (id) {
+      if (id && replace) {
+        const { share, link } = await request("PATCH", { id });
+        setShares(current => current?.map(s => s.id === id ? share : s));
+        setInvite({ id, link });
+        setCopied(false);
+      } else if (id) {
         await request("DELETE", { id });
         setShares(current => current?.filter(s => s.id !== id));
         if (invite?.id === id) setInvite(undefined);
       } else {
         const cutoff = new Date(expires);
         if (!(cutoff.getTime() > Date.now())) throw new Error("Choose a future expiry.");
-        const { share, link } = await request("POST", { label, expires: cutoff.toISOString(), timeline });
+        const { share, link } = await request("POST", { label, expires: cutoff.toISOString(), access: "tracker" });
         setShares(current => [share, ...(current ?? [])]);
         setInvite({ id: share.id, link });
         setCopied(false);
@@ -67,8 +70,8 @@ export function SharingSettings() {
 
   return <section className="space-y-5 text-sm">
     <h3 className="text-xl font-semibold">Sharing</h3>
-    <p>Share project names and totals for completed timers started after link creation.
-      Descriptions, tags, running timers and earlier history stay private.</p>
+    <p>Anyone with the link can view your full tracking history, projects, descriptions,
+      tags and live timers. They cannot edit entries or access settings.</p>
     <form className="space-y-4" onSubmit={event => { event.preventDefault(); void update(); }}>
       <label className="block">Private label
         <Input className="mt-1" required maxLength={80} placeholder="Weekly review"
@@ -78,17 +81,14 @@ export function SharingSettings() {
         <Input className="mt-1" required type="datetime-local" value={expires}
           onChange={e => setExpires(e.target.value)} />
       </label>
-      <label className="flex items-center gap-2">
-        <input type="checkbox" checked={timeline} onChange={e => setTimeline(e.target.checked)} />
-        Show individual timers with start and stop times
-      </label>
-      <p className="text-muted-foreground">The first person to activate this link gets read-only access in that browser until the selected time.</p>
-      <Button disabled={!shares || busy || !label.trim()}>Create single-use link</Button>
+      <p className="text-muted-foreground">Each link works in up to three browser profiles.
+        A different browser or clearing cookies uses another slot. Revoking ends access on all devices.</p>
+      <Button disabled={!shares || busy || !label.trim()}>Create read-only link</Button>
     </form>
     {error && <p role="alert">{error}</p>}
     {invite && <div className="rounded-lg border p-4 space-y-2">
       <p>Copy this link now. It cannot be retrieved later.</p>
-      <Input readOnly aria-label="Single-use link" value={invite.link} onFocus={e => e.target.select()} />
+      <Input readOnly aria-label="Read-only link" value={invite.link} onFocus={e => e.target.select()} />
       <Button variant="outline" onClick={async () => {
         try { await navigator.clipboard.writeText(invite.link); setCopied(true); }
         catch { setError("Select the link and copy it manually."); }
@@ -96,11 +96,14 @@ export function SharingSettings() {
     </div>}
     <h4 className="font-semibold">Shared access</h4>
     {shares?.length === 0 && <p>No active or pending links.</p>}
-    {shares?.map(s => <div key={s.id} className="flex items-center gap-3 border-t pt-3">
-      <div className="min-w-0 flex-1 break-words">
-        <strong>{s.label}</strong> · {s.activated_at ? "Active" : "Pending"} · {s.timeline ? "Timeline" : "Totals"}
+    {shares?.map(s => <div key={s.id} className="flex flex-wrap items-center gap-3 border-t pt-3">
+      <div className="min-w-40 flex-1 break-words">
+        <strong>{s.label}</strong> · {s.viewer_count} of 3 devices
         <p className="text-muted-foreground">Expires {new Date(s.expires_at).toLocaleString()}</p>
       </div>
+      {s.viewer_count < 3 && <Button variant="outline" disabled={busy} onClick={() => {
+        if (window.confirm("Replace this invitation? Existing devices keep access. Only the new link can activate remaining devices.")) void update(s.id, true);
+      }}>Replace link</Button>}
       <Button variant="outline" disabled={busy} onClick={() => void update(s.id)}>Revoke</Button>
     </div>)}
   </section>;
