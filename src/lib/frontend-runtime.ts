@@ -20,6 +20,7 @@ export type DeepLogFrontendHost = {
   diagnosticBuild?: string;
   reportTrackerPerformance?: (value:TrackerPerformanceReport)=>void;
   viewport?: "window" | "container";
+  subscribeRefreshShortcut?: (refresh: () => void) => (() => void);
   isActive?: () => boolean;
   isTrackingVisible?: () => boolean;
   subscribeTrackingVisibility?: (listener: () => void) => (() => void);

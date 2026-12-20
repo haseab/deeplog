@@ -7049,6 +7049,30 @@ export function TimeTrackerTable({
     }
   }, [date, fetchData]);
 
+  React.useEffect(() => {
+    return deepLogFrontendHost().subscribeRefreshShortcut?.(() => {
+      // A host reload must never tear down an editor or discard an undo.
+      if (isEditingCell || isProjectSelectorOpen || isTagSelectorOpen ||
+          isTimeEditorOpen || isActionsMenuOpen || searchBulkOpen || bulkHistoryOpen ||
+          bulkStoreRef.current?.hasUnsettled() ||
+          Object.values(activeEditorEntryIdsRef.current).some(ids => ids.size > 0)) {
+        toast.info("Finish editing before refreshing.");
+        return;
+      }
+      if (hasActiveToast()) return;
+      if (isRollingDateRange && !specialMode) {
+        const current = getDefaultDateRange(timeZone);
+        if (!dateRangesMatch(date, current)) {
+          setDate(current); // The date change triggers its own fetch.
+          return;
+        }
+      }
+      handleRefreshData();
+    });
+  }, [isEditingCell, isProjectSelectorOpen, isTagSelectorOpen, isTimeEditorOpen,
+    isActionsMenuOpen, searchBulkOpen, bulkHistoryOpen, isRollingDateRange,
+    specialMode, timeZone, date, handleRefreshData]);
+
   const handleSummarizeEntry = React.useCallback(
     async (entry: TimeEntry) => {
       if (entry.id < 0) {
