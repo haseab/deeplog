@@ -78,6 +78,9 @@ try:
     sql("BEGIN;\n" + (root / "supabase/migrations/202612120002_tracking_intent.sql").read_text() + "\nCOMMIT;")
     sql((root / "supabase/tests/tracking-intent.sql").read_text())
     print("tracking-intent.sql: passed", flush=True)
+    sql((root / "supabase/migrations/202612190001_tracking_shares.sql").read_text())
+    sql((root / "supabase/tests/tracking-shares.sql").read_text())
+    print("tracking-shares.sql: passed", flush=True)
     if "--frontend" in sys.argv:
         frontend_env = {**env, "DEEPLOG_TEST_DATABASE": database}
         subprocess.run([str(root / "node_modules/.bin/vitest"), "run", "--config", "vitest.device-sync.config.mts",
