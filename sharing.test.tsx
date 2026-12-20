@@ -38,6 +38,9 @@ it("requires an explicit activation, removes the invitation and clears expired d
   expect(container.querySelector("table")?.textContent).toContain("Focus");
   expect(container.querySelector("table")?.textContent).toContain("Review");
   expect(container.querySelector("[data-deeplog-timeline] [data-deeplog-toolbar] #date")).toBeTruthy();
+  expect(container.querySelector("[data-deeplog-toolbar]")?.textContent).toContain("Read only");
+  await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "f" })); });
+  expect(container.querySelector(".fullscreen-mode [data-deeplog-toolbar]")?.textContent).toContain("Read only");
   expect(container.querySelector('[aria-label="Settings"], [data-testid="actions-menu"], [role="checkbox"], [aria-label^="Remove "]')).toBeNull();
   const row = container.querySelector("tr[data-entry-id]")!;
   expect(row.querySelectorAll("button:disabled")).toHaveLength(3);
@@ -105,6 +108,7 @@ it("uses mobile cards and the current timer dock without settings, swipe actions
   await act(async () => root.render(<Viewer />));
   expect(container.querySelector('[data-testid="mobile-entry-card"]')?.textContent).toContain("Finished");
   expect(document.querySelector('[data-testid="mobile-timer-dock"]')?.textContent).toContain("Running");
+  expect(container.querySelector("[data-deeplog-toolbar]")?.textContent).toContain("Read only");
   expect(document.querySelector('[aria-label="Settings"], [aria-label="New timer"], [aria-label="Edit running timer"]')).toBeNull();
   const card = container.querySelector<HTMLButtonElement>("[data-mobile-entry-id]")!;
   expect(card.getAttribute("aria-expanded")).toBe("false");

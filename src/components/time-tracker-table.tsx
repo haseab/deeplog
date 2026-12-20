@@ -82,6 +82,7 @@ import {
   BarChart3,
   Calendar as CalendarIcon,
   Check,
+  Eye,
   Loader2,
   Maximize2,
   Minimize2,
@@ -979,6 +980,15 @@ function useAlternatingDateRangeSelection(
   return { draftRange, handleDayClick };
 }
 
+function ReadOnlyBadge() {
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-border/60 bg-muted/50 px-2.5 py-1 text-xs font-medium text-muted-foreground">
+      <Eye aria-hidden="true" className="size-3.5" />
+      Read only
+    </span>
+  );
+}
+
 // Memoized date picker row components to prevent re-renders when table data changes
 const MemoizedDatePickerRow = React.memo(
   function MemoizedDatePickerRow({
@@ -1089,6 +1099,7 @@ const MemoizedDatePickerRow = React.memo(
         </div>
         </div>
         <div className="flex shrink-0 items-center gap-3">
+          {!editable && <ReadOnlyBadge />}
           <TimelineSearchButton active={searchOpen} onClick={handleSearchClick} />
           {editable && <Tooltip>
             <TooltipTrigger asChild>
@@ -1272,6 +1283,7 @@ const MemoizedMobileButtonsRow = React.memo(
             <EncryptionStatus isE2EEEnabled={encryption.isE2EEEnabled} isUnlocked={encryption.isUnlocked} onLock={handleLockEncryption} onUnlock={handleUnlockEncryption}/>
           </div>}
 
+          {!editable && <ReadOnlyBadge />}
           <div className="[&_button]:h-10 [&_button]:w-10 [&_button]:rounded-xl"><TimelineSearchButton active={searchOpen} onClick={handleSearchClick}/></div>
           {mobileSettings && <div className="[&_button]:h-10 [&_button]:w-10">{mobileSettings}</div>}
         </div>
