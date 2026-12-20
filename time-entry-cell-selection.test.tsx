@@ -71,7 +71,7 @@ it("skips moved rows but resolves their events against the committed entry order
   const renders = vi.fn();
   const mocks = {
     ...context,
-    useTrackerRender: renders,
+    useTrackerRender: renders, useTrackerEditing: () => true,
     TableRow: (props: React.ComponentProps<"tr">) => <tr {...props} />,
     MobileEntryCard: ({ onSelect, onStart }: { onSelect: () => void; onStart: (minutes: number) => void }) =>
       <><button onClick={onSelect} /><button data-start="" onClick={() => onStart(5)} /></>,
@@ -79,7 +79,7 @@ it("skips moved rows but resolves their events against the committed entry order
     MemoizedExpandableDescription: ({ onNavigateNext }: { onNavigateNext: () => void }) =>
       <button data-tab="" onClick={onNavigateNext} />,
   };
-  const rows = source.slice(source.indexOf("type RowLocation ="), source.indexOf("export function TimeTrackerTable("));
+  const rows = source.slice(source.indexOf("type RowLocation ="), source.indexOf("function TimelineViewport("));
   const body = ts.transpileModule(rows, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
   }).outputText;

@@ -1,4 +1,6 @@
 "use client";
+
+import { useTrackerEditing } from "./tracker-editing";
 import { openPendant } from "@/lib/frontend-runtime";
 
 import { Button } from "@/components/ui/button";
@@ -57,6 +59,7 @@ export function TimeEditor({
   timeZone,
   "data-testid": dataTestId,
 }: TimeEditorProps) {
+  const editable = useTrackerEditing();
   const editorInstanceId = React.useId();
   const [isOpen, setIsOpen] = React.useState(false);
   const [startDateValue, setStartDateValue] = React.useState("");
@@ -702,12 +705,14 @@ export function TimeEditor({
   };
 
   return (
-    <Popover open={isOpen} onOpenChange={setIsOpen}>
+    <Popover open={editable && isOpen} onOpenChange={setIsOpen}>
       <PopoverTrigger asChild>
         <Button
+          disabled={!editable}
           variant="ghost"
           data-testid={dataTestId}
           className={cn(
+            !editable && "disabled:opacity-100",
             "w-full justify-start border-none shadow-none hover:bg-accent/40 focus:ring-0 focus:ring-offset-0 focus-visible:ring-0 focus-visible:ring-offset-0 h-auto p-2 rounded-md transition-all duration-200 group font-mono text-sm font-normal",
             "hover:scale-[1.01] active:scale-[0.99] hover:font-medium"
           )}
@@ -717,8 +722,8 @@ export function TimeEditor({
               "mr-2 shrink-0 hidden md:flex items-center justify-center",
               "cursor-pointer p-1 -m-1 rounded hover:bg-blue-500/10"
             )}
-            onClick={handleClockClick}
-            title="View in DeepLog"
+            onClick={editable ? handleClockClick : undefined}
+            title={editable ? "View in DeepLog" : undefined}
           >
             <Clock
               className={cn(

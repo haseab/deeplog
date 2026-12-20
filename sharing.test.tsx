@@ -37,7 +37,17 @@ it("requires an explicit activation, removes the invitation and clears expired d
   expect(container.querySelector("table")?.textContent).toContain("Example project");
   expect(container.querySelector("table")?.textContent).toContain("Focus");
   expect(container.querySelector("table")?.textContent).toContain("Review");
-  expect(container.querySelector("table button")).toBeNull();
+  expect(container.querySelector("[data-deeplog-timeline] [data-deeplog-toolbar] #date")).toBeTruthy();
+  expect(container.querySelector('[aria-label="Settings"], [data-testid="actions-menu"], [role="checkbox"], [aria-label^="Remove "]')).toBeNull();
+  const row = container.querySelector("tr[data-entry-id]")!;
+  expect(row.querySelectorAll("button:disabled")).toHaveLength(3);
+  await act(async () => {
+    row.querySelectorAll<HTMLElement>("button, [data-testid=duration-editor], .description-cell > div").forEach(el => el.click());
+  });
+  expect(document.querySelector('[role="dialog"], [contenteditable=true], td input')).toBeNull();
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Search time entries"]')!.click());
+  expect(container.querySelector('[aria-label="Search descriptions"]')).toBeTruthy();
+  expect(fetcher).toHaveBeenCalledTimes(2);
   await act(async () => { await vi.advanceTimersByTimeAsync(5001); });
   expect(container.textContent).not.toContain("Example project");
 });
@@ -75,9 +85,34 @@ it("shows a live timer and requests earlier weeks without owner routes", async (
   };
   fetcher.mockResolvedValueOnce(Response.json(data)).mockResolvedValueOnce(Response.json(data));
   await act(async () => root.render(<Viewer />));
-  expect(container.textContent).toContain("Live");
+  expect(container.textContent).toContain(" - Now");
   await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
-  expect(container.querySelector("table")?.textContent).toContain("6s");
-  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Previous period"]')!.click());
+  expect(container.querySelector("table")?.textContent).toContain("00:00:06");
+  await act(async () => Array.from(container.querySelectorAll("button")).find(b => b.textContent === "Load more entries")!.click());
   expect(fetcher.mock.calls[1][0]).toBe("/api/viewer?from=2026-02-22&to=2026-02-28");
+});
+
+it("uses mobile cards and the current timer dock without settings, swipe actions or editors", async () => {
+  vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+  history.replaceState(null, "", "/share");
+  fetcher.mockResolvedValueOnce(Response.json({
+    expires: new Date(Date.now() + 60000), from: "2026-03-01", to: "2026-03-07", zone: "UTC",
+    rows: [
+      { description: "Running", start: new Date(), stop: null, tags: [] },
+      { description: "Finished", start: "2026-03-01T01:00Z", stop: "2026-03-01T02:00Z", seconds: 3600, tags: [] },
+    ],
+  }));
+  await act(async () => root.render(<Viewer />));
+  expect(container.querySelector('[data-testid="mobile-entry-card"]')?.textContent).toContain("Finished");
+  expect(document.querySelector('[data-testid="mobile-timer-dock"]')?.textContent).toContain("Running");
+  expect(document.querySelector('[aria-label="Settings"], [aria-label="New timer"], [aria-label="Edit running timer"]')).toBeNull();
+  const card = container.querySelector<HTMLButtonElement>("[data-mobile-entry-id]")!;
+  expect(card.getAttribute("aria-expanded")).toBe("false");
+  await act(async () => {
+    card.click();
+    card.dispatchEvent(new CustomEvent("deeplog-mobile-edit", { detail: "description", bubbles: true }));
+  });
+  expect(card.getAttribute("aria-expanded")).toBe("true");
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(fetcher).toHaveBeenCalledTimes(1);
 });

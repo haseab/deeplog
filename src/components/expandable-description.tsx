@@ -1,5 +1,7 @@
 "use client";
 
+import { useTrackerEditing } from "./tracker-editing";
+
 import { recordToastDiagnostic } from "@/lib/toast-diagnostics";
 import { useDescriptionDrafts } from "@/contexts/description-drafts-context";
 import { Button } from "@/components/ui/button";
@@ -63,6 +65,7 @@ interface ExpandableDescriptionProps {
 export function ExpandableDescription(props: ExpandableDescriptionProps) {
   const drafts = useDescriptionDrafts();
   const { entryId, description } = props;
+  if (!useTrackerEditing()) return <DescriptionPreview description={description} />;
   return <DescriptionEditor
     {...props}
     description={entryId === undefined ? description : drafts?.getDescription(entryId, description) ?? description}
@@ -991,13 +994,24 @@ const DescriptionEditor = React.memo(function DescriptionEditor({
     );
   }
 
+  return <DescriptionPreview description={description} handleClick={handleClick} dataTestId={dataTestId} />;
+});
+
+function DescriptionPreview({ description, handleClick, dataTestId }: {
+  description: string;
+  handleClick?: () => void;
+  dataTestId?: string;
+}) {
+  const [expanded, setExpanded] = React.useState(false);
+  const multiline = !handleClick && description.includes("\n");
+  if (!description) return <div className="p-2 italic text-muted-foreground">No description</div>;
   return (
     <div
-      onClick={handleClick}
+      onClick={handleClick ?? (multiline ? () => setExpanded(!expanded) : undefined)}
       data-testid={dataTestId}
       className="cursor-pointer hover:bg-accent/30 rounded-md p-2 transition-transform duration-200 hover:scale-[1.01] group active:scale-[0.99] w-full min-w-0 max-w-full overflow-hidden"
     >
-      <div className="w-full overflow-hidden text-ellipsis text-base md:text-sm group-hover:text-accent-foreground transition-colors min-w-0 max-w-full md:truncate md:whitespace-nowrap break-words">
+      <div className={expanded ? "whitespace-pre-wrap break-words text-sm" : "w-full overflow-hidden text-ellipsis text-base md:text-sm group-hover:text-accent-foreground transition-colors min-w-0 max-w-full md:truncate md:whitespace-nowrap break-words"}>
         <ReactMarkdown
           components={{
             p: ({ children }) => <span>{children}</span>,
@@ -1024,9 +1038,9 @@ const DescriptionEditor = React.memo(function DescriptionEditor({
             ),
           }}
         >
-          {description.split("\n")[0]}
+          {expanded ? description : description.split("\n")[0]}
         </ReactMarkdown>
       </div>
     </div>
   );
-});
+}

@@ -1,5 +1,7 @@
 "use client";
 
+import { useTrackerEditing } from "./tracker-editing";
+
 import * as React from "react";
 import { Keyboard, ChevronDown } from "lucide-react";
 import { flushSync } from "react-dom";
@@ -124,6 +126,8 @@ export const MobileEntryCard = React.forwardRef<MobileEntryCardHandle, Props>(
     const press = useEntryPressFeedback(timing.feedback);
     const { clear: clearPress } = press;
     React.useEffect(() => { if (timing.report) clearPress(); }, [timing.report, clearPress]);
+    const editable = useTrackerEditing();
+    const [expanded, setExpanded] = React.useState(false);
     const text =
       drafts?.getDescription(entry.id, entry.description || "") ?? entry.description ?? "";
     const [field, setField] = React.useState<Field | null>(null);
@@ -197,6 +201,7 @@ export const MobileEntryCard = React.forwardRef<MobileEntryCardHandle, Props>(
       if (promptDescription) showRef.current("description", true);
     }, [promptDescription]);
     React.useEffect(() => {
+      if (!editable) return;
       const card = cardRef.current;
       const edit = (event: Event) => {
         const next = (event as CustomEvent).detail;
@@ -205,7 +210,7 @@ export const MobileEntryCard = React.forwardRef<MobileEntryCardHandle, Props>(
       };
       card?.addEventListener("deeplog-mobile-edit", edit);
       return () => card?.removeEventListener("deeplog-mobile-edit", edit);
-    }, []);
+    }, [editable]);
     React.useEffect(() => {
       if (!field) return;
       editingRef.current(field, true, instance);
@@ -361,18 +366,20 @@ export const MobileEntryCard = React.forwardRef<MobileEntryCardHandle, Props>(
     </>;
     return (
       <>
-        {!hideTrigger && <MobileEntrySwipe disabled={selectionMode || descriptionLocked || !!entry.bulkLocked || running} onStart={onStart} onSplit={onSplit} onCombine={onCombine}>
+        {!hideTrigger && <MobileEntrySwipe actions={editable ? undefined : false} disabled={!editable || selectionMode || descriptionLocked || !!entry.bulkLocked || running} onStart={onStart} onSplit={onSplit} onCombine={onCombine}>
         <div ref={cardRef} className="mobile-entry-focus-surface flex items-center gap-2 px-2" data-testid="mobile-entry-card">
           {selectionMode && <button type="button" className="grid h-12 w-11 shrink-0 place-items-center rounded-lg" data-entry-selection aria-label={selected ? "Deselect entry" : "Select entry"} aria-pressed={selected} onClick={onSelect}><span className={`grid h-5 w-5 place-items-center rounded border ${selected ? "bg-primary text-primary-foreground" : "border-muted-foreground"}`}>{selected ? "✓" : ""}</span></button>}
-          <button type="button" data-mobile-entry-id={running ? undefined : entry.id} aria-keyshortcuts="Alt+1 Alt+2 Alt+3 Alt+4 Alt+5" onKeyDown={event => {
+          <button type="button" aria-expanded={editable ? undefined : expanded} data-mobile-entry-id={running ? undefined : entry.id} aria-keyshortcuts={editable ? "Alt+1 Alt+2 Alt+3 Alt+4 Alt+5" : undefined} onKeyDown={event => {
+            if (!editable) return;
             if (event.defaultPrevented || event.nativeEvent.isComposing || event.metaKey || event.ctrlKey || event.shiftKey || !event.altKey) return;
             const fields: Record<string, Field> = { Digit1: "description", Digit2: "project", Digit3: "tags", Digit4: "time", Digit5: "duration" };
             const field = fields[event.code];
             if (field) { event.preventDefault(); show(field); }
-          }} aria-label="Edit entry" aria-disabled={!!entry.bulkLocked} onPointerDownCapture={event => {
-            if (entry.bulkLocked || event.currentTarget.closest('[data-mobile-entry-swipe][data-open="true"]')) return;
+          }} aria-label={editable ? "Edit entry" : undefined} aria-disabled={!!entry.bulkLocked} onPointerDownCapture={event => {
+            if (!editable || entry.bulkLocked || event.currentTarget.closest('[data-mobile-entry-swipe][data-open="true"]')) return;
             press.begin(event); timing.pointerDown(event);
           }} onPointerLeave={event => { if (event.pointerType === "mouse") { press.cancel(); timing.pointerCancel(); } }} onPointerUpCapture={timing.pointerUp} onPointerMoveCapture={event => { press.move(event); timing.pointerMove(event); }} onPointerCancelCapture={() => { press.cancel(); timing.pointerCancel(); }} onClick={event => {
+            if (!editable) { setExpanded(value => !value); return; }
             if (entry.bulkLocked || (event.detail !== 0 && press.isCancelled())) return;
             timing.click(event);
             press.activate(() => {
@@ -386,7 +393,8 @@ export const MobileEntryCard = React.forwardRef<MobileEntryCardHandle, Props>(
             {!selectionMode && <span aria-hidden className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: entry.project_color || "#6b7280" }} />}
             <span className="min-w-0 flex-1">
               <span className="block truncate text-base font-semibold leading-6" style={{ color: entry.project_color || undefined }}>{entry.project_name || "No Project"}</span>
-              <span className="mt-1 line-clamp-2 whitespace-normal break-words text-base leading-6">{text || "No description"}</span>
+              <span className={expanded ? "mt-1 block whitespace-pre-wrap break-words text-base leading-6" : "mt-1 line-clamp-2 whitespace-normal break-words text-base leading-6"}>{text || "No description"}</span>
+              {expanded && <span className="mt-1 block text-xs text-muted-foreground">{formatDateInTimeZone(entry.start, timeZone)} · {entry.tags.join(", ") || "No tags"}</span>}
             </span>
             <span className="shrink-0 self-center text-right">
               <span className="block font-mono text-base tabular-nums"><EntryDuration entry={entry} /></span>

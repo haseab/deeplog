@@ -1,13 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { ChevronLeft, ChevronRight } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Table, TableHeader, TableHead, TableBody, TableRow, TableCell } from "@/components/ui/table";
-import { humanDuration } from "@/lib/human-duration";
+import { useMemo, useRef, useState } from "react";
+import { format, parseISO } from "date-fns";
+import { TimeTrackerTable } from "@/components/time-tracker-table";
+import { TrackerLayout } from "@/components/tracker-layout";
 import { isEncryptedDescription } from "@/lib/ai-summary";
-import { addCalendarDays, formatDateInTimeZone, formatTimeInTimeZone } from "@/lib/timezone";
+import { addCalendarDays } from "@/lib/timezone";
+import type { Project, Tag, TimeEntry } from "@/types";
 
 type Row = {
   start: string;
@@ -26,96 +25,77 @@ export type Report = {
   rows: Row[];
 };
 
-function description(row: Row) {
-  return isEncryptedDescription(row.description) ? "Encrypted description" : row.description;
-}
-
-function Project({ row }: { row: Row }) {
-  return <span className="inline-flex items-center gap-2 font-medium">
-    <span className="size-2 shrink-0 rounded-full bg-muted-foreground" style={{ backgroundColor: row.color ?? undefined }} />
-    {row.project || "No project"}
-  </span>;
-}
-
-export function Tracker({ report, navigate }: {
-  report: Report;
-  navigate: (range: string) => void;
-}) {
-  const [search, setSearch] = useState("");
-  const [now, setNow] = useState(Date.now);
-  const { from, to, zone, rows } = report;
-  const live = rows.some(row => !row.stop);
-  useEffect(() => {
-    if (!live) return;
-    const tick = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(tick);
-  }, [live]);
-
-  function range(start: string, end: string) {
-    if (start && end) navigate("?" + new URLSearchParams({ from: start, to: end }));
+// The viewer API deliberately omits private database IDs. Keep filter identities
+// stable across refreshes and use only in-memory presentation IDs.
+function adapt(rows: Row[], ids: Map<string, number>) {
+  const projects = new Map<number, Project>();
+  const tags = new Map<number, Tag>();
+  function id(key: string) {
+    if (!ids.has(key)) ids.set(key, ids.size + 1);
+    return ids.get(key)!;
   }
-  const days = 1 + (Date.parse(to) - Date.parse(from)) / 86400000;
-  const move = (n: number) => range(addCalendarDays(from, n), addCalendarDays(to, n));
-  const day = (value: string) => formatDateInTimeZone(value, zone);
-  const time = (value: string) => formatTimeInTimeZone(value, zone);
-  const elapsed = (row: Row) => row.stop ? row.seconds ?? 0 : Math.max(0, Math.floor((now - Date.parse(row.start)) / 1000));
-  const query = search.trim().toLowerCase();
-  const filtered = rows.filter(row => !query ||
-    [description(row), row.project, ...row.tags].join(" ").toLowerCase().includes(query));
-  const total = filtered.reduce((sum, row) => {
-    const start = day(row.start);
-    return sum + (start >= from && start <= to ? elapsed(row) : 0);
-  }, 0);
-  return <main className="mx-auto max-w-screen-2xl space-y-5 px-4 py-6 md:px-8">
-    <header className="flex flex-wrap items-center justify-between gap-2">
-      <h1 className="text-xl font-semibold">DeepLog <span className="ml-2 rounded-md bg-muted px-2 py-1 text-xs font-medium">Read only</span></h1>
-      <p className="text-xs text-muted-foreground">Access expires {new Date(report.expires).toLocaleString()} local time</p>
-    </header>
-    <div className="flex flex-wrap items-center gap-2">
-      <Button variant="outline" size="icon" aria-label="Previous period" onClick={() => move(-days)}><ChevronLeft /></Button>
-      <Input className="w-auto" aria-label="From" type="date" value={from} onChange={e => {
-        const date = e.target.value;
-        if (date) range(date, date > to || addCalendarDays(date, 30) < to ? addCalendarDays(date, days - 1) : to);
-      }} />
-      <span className="text-sm text-muted-foreground">to</span>
-      <Input className="w-auto" aria-label="Through" type="date" value={to} onChange={e => {
-        const date = e.target.value;
-        if (date) range(date < from || addCalendarDays(date, -30) > from ? addCalendarDays(date, 1 - days) : from, date);
-      }} />
-      <Button variant="outline" size="icon" aria-label="Next period" onClick={() => move(days)}><ChevronRight /></Button>
-      <Button variant="ghost" onClick={() => navigate("")}>Last 7 days</Button>
-      <Input type="search" className="md:ml-auto md:w-72" aria-label="Search entries" placeholder="Search descriptions, projects, tags" value={search} onChange={e => setSearch(e.target.value)} />
-    </div>
-    <div className="flex justify-between gap-2 text-sm">
-      <span className="text-muted-foreground">{zone} · Up to 31 days at a time</span>
-      <strong className="tabular-nums">Total {humanDuration(total)}</strong>
-    </div>
-    <div className="overflow-hidden rounded-xl border">
-      <Table className="w-full">
-        <TableHeader className="hidden bg-muted/30 md:table-header-group">
-          <TableRow>{["Date","Description","Project","Tags","Time","Duration"].map(title =>
-            <TableHead key={title} className="px-4 py-3 font-medium text-muted-foreground">{title}</TableHead>)}</TableRow>
-        </TableHeader>
-        <TableBody>
-          {!filtered.length && <TableRow><TableCell colSpan={6} className="h-24 text-center">No matching entries in this period.</TableCell></TableRow>}
-          {filtered.map((row, index) => {
-            const times = <>{time(row.start)} to {row.stop ? time(row.stop) : <strong className="text-emerald-600">Live</strong>}</>;
-            const tags = row.tags.map(tag => <span className="mr-1 inline-block rounded-md bg-muted px-2 py-1 text-xs" key={tag}>{tag}</span>);
-            return <TableRow key={index} className={!row.stop ? "bg-emerald-500/5" : ""}>
-              <TableCell className="hidden px-4 md:table-cell">{day(row.start)}</TableCell>
-              <TableCell className="w-full min-w-0 whitespace-pre-wrap break-words px-4 py-3 [overflow-wrap:anywhere]">
-                <div className="mb-1 flex justify-between gap-3 md:hidden"><Project row={row} /><strong>{humanDuration(elapsed(row))}</strong></div>
-                {description(row) || <span className="text-muted-foreground">No description</span>}
-                <div className="mt-1 text-xs text-muted-foreground md:hidden">{day(row.start)} · {times} {tags}</div>
-              </TableCell>
-              <TableCell className="hidden px-4 md:table-cell"><Project row={row} /></TableCell>
-              <TableCell className="hidden max-w-48 whitespace-normal px-4 md:table-cell">{tags}</TableCell>
-              <TableCell className="hidden px-4 tabular-nums md:table-cell">{times}</TableCell>
-              <TableCell className="hidden px-4 font-medium tabular-nums md:table-cell">{humanDuration(elapsed(row))}</TableCell>
-            </TableRow>;
-          })}
-        </TableBody>
-      </Table>
-    </div>
-  </main>;
+  const occurrences = new Map<string, number>();
+  const entries: TimeEntry[] = rows.map(row => {
+    const position = occurrences.get(row.start) ?? 0;
+    occurrences.set(row.start, position + 1);
+    const project = row.project ? { id: id("p:" + row.project), name: row.project, color: row.color ?? "" } : null;
+    if (project) projects.set(project.id, project);
+    return {
+      id: id("row:" + row.start + ":" + position), start: row.start, stop: row.stop ?? "", duration: row.stop ? row.seconds ?? 0 : -1,
+      project_id: project?.id ?? null, project_name: project?.name ?? "", project_color: project?.color ?? "",
+      description: isEncryptedDescription(row.description) ? "Encrypted description" : row.description,
+      tags: row.tags, tag_ids: row.tags.map(name => {
+        const tag = { id: id("t:" + name), name };
+        tags.set(tag.id, tag);
+        return tag.id;
+      }),
+    };
+  });
+  return { entries, projects: Array.from(projects.values()), tags: Array.from(tags.values()) };
+}
+
+export function Tracker({ report, navigate, onDenied }: { report: Report; navigate: (range: string) => void; onDenied: () => void }) {
+  const [fullscreen, setFullscreen] = useState(false);
+  const [error, setError] = useState("");
+  const ids = useRef(new Map<string, number>());
+  const [older, setOlder] = useState<Report[]>([]);
+  const [loading, setLoading] = useState(false);
+  const data = useMemo(() => adapt([...report.rows, ...older.flatMap(page => page.rows.filter(row => row.stop))], ids.current), [report.rows, older]);
+  async function loadMore() {
+    if (loading) return;
+    const before = older.at(-1)?.from ?? report.from;
+    const params = new URLSearchParams({ from: addCalendarDays(before, -7), to: addCalendarDays(before, -1) });
+    setLoading(true);
+    try {
+      const response = await fetch("/api/viewer?" + params, { cache: "no-store" });
+      if (response.status === 401) { onDenied(); return; }
+      if (!response.ok) throw new Error();
+      const page: Report = await response.json();
+      setOlder(previous => [...previous, page]);
+      setError("");
+    } catch {
+      setError("Could not load earlier entries. Try again.");
+    } finally {
+      setLoading(false);
+    }
+  }
+  const date = useMemo(() => ({ from: parseISO(report.from), to: parseISO(report.to) }), [report.from, report.to]);
+  function select(from: string, to: string) {
+    if (addCalendarDays(from, 30) < to) {
+      setError("Choose up to 31 days at a time.");
+      return;
+    }
+    setError("");
+    navigate("?" + new URLSearchParams({ from, to }));
+  }
+  return <TrackerLayout isFullscreen={fullscreen}>
+    <TimeTrackerTable editable={false} onFullscreenChange={setFullscreen} timeline={{
+      ...data, date, timeZone: report.zone, error,
+      reset: () => { setError(""); setOlder([]); navigate(""); },
+      setDate: range => {
+        if (range?.from && range.to) select(format(range.from, "yyyy-MM-dd"), format(range.to, "yyyy-MM-dd"));
+      },
+      loadMore, loading,
+    }} />
+  </TrackerLayout>;
 }

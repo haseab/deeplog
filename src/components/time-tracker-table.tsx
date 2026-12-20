@@ -22,7 +22,8 @@ import { PendingTimerVersions } from "./pending-timer-versions";
 import { isEncryptedDescription } from "@/lib/ai-summary";
 import { trackerCacheScope, readTrackerCache, writeTrackerCache } from "@/lib/local-tracker-cache";
 import { MobileEntryCard, type MobileEntryCardHandle } from "./mobile-entry-card";
-import { MobileTimeTracker } from "./mobile-time-tracker";
+import { TrackerEditing, useTrackerEditing } from "./tracker-editing";
+import { MobileTimerDock, MobileTimeTracker } from "./mobile-time-tracker";
 import { isMobileTrackingLayout, useMobileCurrentEntry } from "@/hooks/use-mobile-current-entry";
 import { deepLogFrontendHost } from "@/lib/frontend-runtime";
 import { openBbAnalytics } from "@/lib/bb-analytics";
@@ -35,7 +36,7 @@ import { EntrySearchControls } from "./entry-search-controls";
 import { TimelineSearchButton } from "./timeline-search-button";
 import { SearchBulkEditDialog, type SearchEntryEdit } from "./search-bulk-edit-dialog";
 import { EntryViewContext } from "./entry-view-context";
-import { searchParamsForEntries, compareEntryOrder, type EntrySearch } from "@/lib/entry-search";
+import { matchesEntrySearch, searchParamsForEntries, compareEntryOrder, type EntrySearch } from "@/lib/entry-search";
 import { useInfiniteScroll } from "@/hooks/use-infinite-scroll";
 import { mobileHistoryKey, refreshMobileStarts, updateMobileStart } from "@/lib/mobile-recent-timers";
 import { useLocalRecentTimers } from "@/hooks/use-local-recent-timers";
@@ -1002,6 +1003,7 @@ const MemoizedDatePickerRow = React.memo(
     searchControls,
     searchOpen,
   }: MemoizedDatePickerRowProps) {
+    const editable = useTrackerEditing();
     const { draftRange, handleDayClick } =
       useAlternatingDateRangeSelection(date, setDate);
 
@@ -1069,7 +1071,7 @@ const MemoizedDatePickerRow = React.memo(
           </Popover>
           <div className="relative min-w-0 flex-1">
           <div aria-hidden={searchOpen || undefined} inert={searchOpen || undefined} className={cn("flex items-center gap-3 transition-opacity duration-200 motion-reduce:transition-none", searchOpen && "pointer-events-none opacity-0")}>
-          <SyncStatusBadge
+          {editable && <><SyncStatusBadge
             status={syncStatus || "synced"}
             lastSyncTime={lastSyncTime}
             onReauthenticate={handleReauthenticate}
@@ -1081,14 +1083,14 @@ const MemoizedDatePickerRow = React.memo(
             isUnlocked={encryption.isUnlocked}
             onLock={handleLockEncryption}
             onUnlock={handleUnlockEncryption}
-          />
+          /></>}
         </div>
         {searchOpen && <div className="absolute inset-0 flex items-center animate-in fade-in duration-200 motion-reduce:animate-none">{searchControls}</div>}
         </div>
         </div>
         <div className="flex shrink-0 items-center gap-3">
           <TimelineSearchButton active={searchOpen} onClick={handleSearchClick} />
-          <Tooltip>
+          {editable && <Tooltip>
             <TooltipTrigger asChild>
               <Button
                 onClick={() =>
@@ -1102,7 +1104,7 @@ const MemoizedDatePickerRow = React.memo(
               </Button>
             </TooltipTrigger>
             <TooltipContent>View Analytics</TooltipContent>
-          </Tooltip>
+          </Tooltip>}
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
@@ -1123,7 +1125,7 @@ const MemoizedDatePickerRow = React.memo(
               {isFullscreen ? "Exit Fullscreen (F)" : "Fullscreen (F)"}
             </TooltipContent>
           </Tooltip>
-          <Tooltip>
+          {editable && <Tooltip>
             <TooltipTrigger asChild>
               <Button
                 onClick={handleNewEntryClick}
@@ -1135,7 +1137,7 @@ const MemoizedDatePickerRow = React.memo(
               </Button>
             </TooltipTrigger>
             <TooltipContent>New (N)</TooltipContent>
-          </Tooltip>
+          </Tooltip>}
         </div>
       </div>
     );
@@ -1260,14 +1262,15 @@ const MemoizedMobileButtonsRow = React.memo(
     searchControls,
     mobileSettings,
   }: MemoizedMobileButtonsRowProps) {
+    const editable = useTrackerEditing();
     return (
       <div className="contents">
         <div className="flex min-h-10 flex-wrap justify-end items-center gap-1">
-          <div className="flex min-w-0 items-center gap-1">
+          {editable && <div className="flex min-w-0 items-center gap-1">
             <SyncStatusBadge compact className="h-10 w-10" status={syncStatus || "synced"} lastSyncTime={lastSyncTime} onReauthenticate={handleReauthenticate} onRetry={() => fetchData()} onCancelSync={handleCancelSync}/>
             <MobileUndo />
             <EncryptionStatus isE2EEEnabled={encryption.isE2EEEnabled} isUnlocked={encryption.isUnlocked} onLock={handleLockEncryption} onUnlock={handleUnlockEncryption}/>
-          </div>
+          </div>}
 
           <div className="[&_button]:h-10 [&_button]:w-10 [&_button]:rounded-xl"><TimelineSearchButton active={searchOpen} onClick={handleSearchClick}/></div>
           {mobileSettings && <div className="[&_button]:h-10 [&_button]:w-10">{mobileSettings}</div>}
@@ -1303,6 +1306,7 @@ const MemoizedTableHeaderRow = React.memo(
     setSelectedRows,
     lastSelectionDirectionRef,
   }: MemoizedTableHeaderRowProps) {
+    const editable = useTrackerEditing();
     const allSelected =
       decryptedEntriesLength > 0 &&
       selectedRows.size === decryptedEntriesLength &&
@@ -1315,7 +1319,7 @@ const MemoizedTableHeaderRow = React.memo(
 
     return (
       <TableRow className="hidden md:table-row hover:bg-muted/30 transition-colors duration-200 border-border/60">
-        <TableHead className="px-2 w-8"></TableHead>
+        {editable && <><TableHead className="px-2 w-8"></TableHead>
         <TableHead className="px-2 w-10">
           {shouldShowHeaderCheckbox && (
             <input
@@ -1337,7 +1341,7 @@ const MemoizedTableHeaderRow = React.memo(
               aria-label="Select all"
             />
           )}
-        </TableHead>
+        </TableHead></>}
         <TableHead className="px-4 py-3 sm:w-28 w-24 font-medium text-muted-foreground">
           Date
         </TableHead>
@@ -1372,7 +1376,7 @@ const MemoizedTableHeaderRow = React.memo(
         <TableHead className="px-4 py-3 sm:w-24 w-20 font-medium text-muted-foreground min-w-[80px]">
           Duration
         </TableHead>
-        <TableHead className="px-4 py-3 sm:w-16 w-12 font-medium text-muted-foreground"></TableHead>
+        {editable && <TableHead className="px-4 py-3 sm:w-16 w-12 font-medium text-muted-foreground"></TableHead>}
       </TableRow>
     );
   },
@@ -1616,6 +1620,7 @@ const MemoizedTableRow = React.memo(
     mobileStartsLocked?: boolean;
     promptDescription?: boolean;
   }) {
+    const editable = useTrackerEditing();
     useTrackerRender("row",{entry,selection:selectedCell,hover:hoveredRowIndex,sync:syncStatus,projects,tags:availableTags,layout:isFullscreen,callbacks:onDescriptionSave,neighbors:previousEntries});
     // Child cells may retain a callback from before a prepend or combine.
     // Ignore their captured index and drop events for removed entries.
@@ -1708,7 +1713,7 @@ const MemoizedTableRow = React.memo(
                 else if (field === "tags") setIsTagSelectorOpen(entry.id, open, instance);
                 else setIsEditingCell(entry.id, open, field === "entry" ? "description" : field, instance);
               }}
-              status={<span data-bulk-status className="shrink-0"><DescriptionDraftIcon entryId={entry.id} rowStatus={syncStatus} onRetry={onRetrySync}/></span>}
+              status={editable && <span data-bulk-status className="shrink-0"><DescriptionDraftIcon entryId={entry.id} rowStatus={syncStatus} onRetry={onRetrySync}/></span>}
               actions={<MemoizedActionsMenu
                 entryId={entry.id} onPin={() => onPin(entry)} onUnpin={() => onUnpin(entry.id.toString())} isPinned={isPinned}
                 onSplit={() => onSplit(entry)} onCombine={() => onCombine(entry)} onCombineReverse={() => onCombineReverse(entry)}
@@ -1738,7 +1743,7 @@ const MemoizedTableRow = React.memo(
           onMouseEnter={enterRow}
           onMouseLeave={onRowMouseLeave}
         >
-          <TableCell className="px-2 w-8 md:table-cell hidden">
+          {editable && <><TableCell className="px-2 w-8 md:table-cell hidden">
             <span data-bulk-status><DescriptionDraftIcon entryId={entry.id} rowStatus={syncStatus} onRetry={onRetrySync} /></span>
             {aiSummaryStatus === "processing" && (
               <Loader2
@@ -1767,6 +1772,7 @@ const MemoizedTableRow = React.memo(
             onSelectCell={onSelectCell}
             onCheckboxToggle={onCheckboxToggle}
           />
+          </>}
           <MemoizedDateCell
             entry={entry}
             rowIndex={rowIndex}
@@ -1902,7 +1908,7 @@ const MemoizedTableRow = React.memo(
             prevEntryEnd={prevEntryEnd}
             nextEntryStart={nextEntryStart}
           />
-          <MemoizedActionsCell
+          {editable && <MemoizedActionsCell
             entry={entry}
             rowIndex={rowIndex}
             selectedCell={selectedCell}
@@ -1918,7 +1924,7 @@ const MemoizedTableRow = React.memo(
             setIsActionsMenuOpen={setIsActionsMenuOpen}
             navigateToNextCell={navigateToNextCell}
             onSelectCell={onSelectCell}
-          />
+          />}
         </TableRow>
       </>
     );
@@ -2155,10 +2161,125 @@ const MemoizedTableRow = React.memo(
   }
 );
 
-export function TimeTrackerTable({
+function TimelineViewport({ specialMode, isFullscreen, ...props }: React.ComponentPropsWithRef<"div"> & {
+  specialMode: boolean; isFullscreen: boolean;
+}) {
+  return (
+      <div
+        className={cn(
+          "overflow-auto overscroll-y-contain",
+          specialMode ? "space-y-3 md:space-y-4" : "space-y-2 md:space-y-6",
+          isFullscreen
+            ? "fixed inset-0 z-50 bg-background p-4 pb-[calc(7rem+env(safe-area-inset-bottom))] md:pb-4 fullscreen-mode"
+            : "h-full min-h-0 flex-1 rounded-xl border-0 px-0 pb-[calc(7rem+env(safe-area-inset-bottom))] pt-0 md:h-[calc(100vh-8rem)] md:border md:p-6 md:pt-0"
+        )}
+        data-deeplog-timeline tabIndex={-1} aria-label="Time entries" {...props} />
+  );
+}
+
+function TimelineCard({ isFullscreen, isTransitioning, children }: React.PropsWithChildren<{
+  isFullscreen: boolean; isTransitioning?: boolean;
+}>) {
+  return (
+          <div
+            className={cn(
+              "bg-card transition-opacity duration-500 rounded-lg",
+              isFullscreen
+                ? "overflow-x-auto"
+                : "rounded-lg border border-border/60 shadow-sm overflow-hidden",
+              isTransitioning && "opacity-30"
+            )}
+          >
+            {children}
+          </div>
+  );
+}
+
+function TimelineToolbar({ ref, children }: React.ComponentPropsWithRef<"div">) {
+  return <div ref={ref} data-deeplog-toolbar className="sticky top-0 z-20 mb-4 bg-background py-2 md:static md:z-auto md:py-0">{children}</div>;
+}
+
+function TimelineControls({ mobile, mobileSettings, ...props }: MemoizedDatePickerRowProps & {
+  mobile: boolean; mobileSettings?: React.ReactNode;
+}) {
+  if (!mobile) return <MemoizedDatePickerRow {...props} />;
+  return <div className="md:hidden grid grid-cols-[minmax(0,1fr)_auto] items-start gap-1.5">
+    <MemoizedMobileDatePickerRow {...props} />
+    <MemoizedMobileButtonsRow {...props} mobileSettings={mobileSettings} />
+  </div>;
+}
+
+function TimelineCount({ count, searchMode, hasMore }: { count: number; searchMode: boolean; hasMore: boolean }) {
+  return <div className={cn("flex justify-center items-center gap-4", searchMode && "hidden")}>
+    <p className="text-sm text-muted-foreground">
+      Showing {count} {searchMode ? "loaded matches" : "entries"}
+      {hasMore && " (click to load more)"}
+    </p>
+  </div>;
+}
+
+function LoadOlderEntries({ specialMode, isLoadingMore, disabled, onClick }: {
+  specialMode: boolean; isLoadingMore?: boolean; disabled?: boolean; onClick: () => void;
+}) {
+  const editable = useTrackerEditing();
+  return <TableRow>
+    <TableCell colSpan={editable ? 8 : 6} className="h-20 text-center">
+      <div className="flex items-center justify-center my-4 mb-8">
+        {isLoadingMore ? (
+          <div className="flex items-center justify-center space-x-2">
+            <div className="w-4 h-4 border-2 border-primary/30 border-t-primary rounded-full animate-spin" />
+            <span className="text-muted-foreground">
+              Loading more entries...
+            </span>
+          </div>
+        ) : (
+          <Button
+            variant={specialMode ? "ghost" : "outline"}
+            onClick={onClick}
+            disabled={disabled}
+            className={cn("hover:bg-accent/60 border-border/60 hover:border-border transition-all duration-200", specialMode && "h-8 rounded-lg text-xs font-normal text-muted-foreground")}
+          >
+            Load more entries
+          </Button>
+        )}
+      </div>
+    </TableCell>
+  </TableRow>;
+}
+
+function TimelineGrid({ children, ...header }: React.PropsWithChildren<MemoizedTableHeaderRowProps>) {
+  return <Table className="md:table-auto table-fixed w-full">
+    <TableHeader><MemoizedTableHeaderRow {...header} /></TableHeader>
+    <TableBody>{children}</TableBody>
+  </Table>;
+}
+
+type TrackerProps = { onFullscreenChange?: (isFullscreen: boolean) => void; mobileSettings?: React.ReactNode };
+export type ViewerTimeline = {
+  entries: TimeEntry[];
+  projects: Project[];
+  tags: Tag[];
+  timeZone: string;
+  date: DateRange;
+  setDate: MemoizedDatePickerRowProps["setDate"];
+  reset: () => void;
+  loadMore: () => void;
+  loading: boolean;
+  error?: string;
+};
+
+export function TimeTrackerTable(props: (TrackerProps & { editable?: true }) |
+  { editable: false; timeline: ViewerTimeline; onFullscreenChange: (fullscreen: boolean) => void }) {
+  if (props.editable === false) return <TrackerEditing.Provider value={false}>
+    <ViewerController {...props.timeline} onFullscreenChange={props.onFullscreenChange} />
+  </TrackerEditing.Provider>;
+  return <OwnerController {...props} />;
+}
+
+function OwnerController({
   onFullscreenChange,
   mobileSettings,
-}: { onFullscreenChange?: (isFullscreen: boolean) => void; mobileSettings?: React.ReactNode } = {}) {
+}: TrackerProps) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const [searchOpen, setSearchOpen] = React.useState(searchParams.get("view") === "search");
@@ -9162,18 +9283,8 @@ export function TimeTrackerTable({
     <SyncActivityActionContext.Provider value={syncActivityAction}>
     <EntryViewContext.Provider value={entryView}>
     <TooltipProvider delayDuration={0}>
-      <div
-        className={cn(
-          "overflow-auto overscroll-y-contain",
-          specialMode ? "space-y-3 md:space-y-4" : "space-y-2 md:space-y-6",
-          isFullscreen
-            ? "fixed inset-0 z-50 bg-background p-4 pb-[calc(7rem+env(safe-area-inset-bottom))] md:pb-4 fullscreen-mode"
-            : "h-full min-h-0 flex-1 rounded-xl border-0 px-0 pb-[calc(7rem+env(safe-area-inset-bottom))] pt-0 md:h-[calc(100vh-8rem)] md:border md:p-6 md:pt-0"
-        )}
+      <TimelineViewport specialMode={specialMode} isFullscreen={isFullscreen}
         ref={tableRef}
-        data-deeplog-timeline
-        tabIndex={-1}
-        aria-label="Time entries"
         onWheel={() => { if (contextId) setContextScrollEnabled(true); }}
         onTouchMove={() => { if (contextId) setContextScrollEnabled(true); }}
         onKeyDown={event => { if (contextId && ["PageUp", "PageDown", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) setContextScrollEnabled(true); }}
@@ -9277,7 +9388,7 @@ export function TimeTrackerTable({
           onNewTimer={handlePinnedNewTimer}
           onNewEntry={handlePinnedNewEntry}
         />}
-        <div ref={toolbarRef} data-deeplog-toolbar className="sticky top-0 z-20 mb-4 bg-background py-2 md:static md:z-auto md:py-0">
+        <TimelineToolbar ref={toolbarRef}>
           {selectedRows.size > 0 && !searchMode && !searchOpen ? (
             <>
               {/* Desktop selected bar */}
@@ -9320,14 +9431,12 @@ export function TimeTrackerTable({
               </div>
             </>
           ) : !contextId ? (
-            <>
-              {/* Desktop layout - single row */}
-              {!mobileTimer.isMobile && <MemoizedDatePickerRow
+            <TimelineControls mobile={mobileTimer.isMobile} mobileSettings={mobileSettings}
                 exactRangeLabel={searchOpen && !dateRangesMatch(toolbarDate, date) ? undefined : exactRangeLabel}
                 exactRangeTitle={exactRangeTitle}
                 date={toolbarDate}
                 setDate={handleToolbarDateChange}
-                onResetDate={searchOpen ? () => setSearchDate(getDefaultDateRange(timeZone)) : undefined}
+                onResetDate={searchOpen ? () => setSearchDate(getDefaultDateRange(timeZone)) : mobileTimer.isMobile ? () => handleDateChange(getDefaultDateRange(timeZone)) : undefined}
                 syncStatus={syncStatus}
                 lastSyncTime={lastSyncTime}
                 handleReauthenticate={handleReauthenticate}
@@ -9343,39 +9452,9 @@ export function TimeTrackerTable({
                 handleSearchClick={handleSearchToggle}
                 searchOpen={searchOpen}
                 searchControls={searchControls}
-              />}
-
-              {/* Mobile layout - two rows */}
-              {mobileTimer.isMobile && <div className="md:hidden grid grid-cols-[minmax(0,1fr)_auto] items-start gap-1.5">
-                <MemoizedMobileDatePickerRow
-                  exactRangeLabel={searchOpen && !dateRangesMatch(toolbarDate, date) ? undefined : exactRangeLabel}
-                  exactRangeTitle={exactRangeTitle}
-                  date={toolbarDate}
-                  setDate={handleToolbarDateChange}
-                onResetDate={searchOpen ? () => setSearchDate(getDefaultDateRange(timeZone)) : () => handleDateChange(getDefaultDateRange(timeZone))}
-                />
-                <MemoizedMobileButtonsRow
-                  mobileSettings={mobileSettings}
-                  syncStatus={syncStatus}
-                  lastSyncTime={lastSyncTime}
-                  handleReauthenticate={handleReauthenticate}
-                  fetchData={handleRefreshData}
-                  handleCancelSync={handleCancelSync}
-                  encryption={encryption}
-                  handleLockEncryption={handleLockEncryption}
-                  handleUnlockEncryption={handleUnlockEncryption}
-                  isFullscreen={isFullscreen}
-                  isTransitioning={isTransitioning}
-                  handleFullscreenToggle={handleFullscreenToggle}
-                  handleNewEntryClick={handleNewEntryClick}
-                  handleSearchClick={handleSearchToggle}
-                  searchOpen={searchOpen}
-                  searchControls={searchControls}
-                />
-              </div>}
-            </>
+            />
           ) : null}
-        </div>
+        </TimelineToolbar>
         {!!contextId && hasNewerContext && <div ref={newerScroll.ref} className="flex justify-center">
           <Button variant="ghost" className="h-8 rounded-lg text-xs font-normal text-muted-foreground" disabled={loading || contextBusy} onClick={() => { newerScroll.clearError(); void loadSpecialData(false, "newer").catch(() => {}); }}>Load newer entries</Button>
         </div>}
@@ -9390,27 +9469,11 @@ export function TimeTrackerTable({
             </div>
           </div>
         ) : searchMode && !appliedSearch ? null : (
-          <div
-            className={cn(
-              "bg-card transition-opacity duration-500 rounded-lg",
-              isFullscreen
-                ? "overflow-x-auto"
-                : "rounded-lg border border-border/60 shadow-sm overflow-hidden",
-              isTransitioning && "opacity-30"
-            )}
-          >
+          <TimelineCard isFullscreen={isFullscreen} isTransitioning={isTransitioning}>
             <PendingTimerVersions onApply={previewTimerRecovery} sync={deviceProtections} liveIds={displayStatuses} loadedEntries={decryptedEntries} projects={projects} tags={availableTags} timeZone={timeZone} onRestored={(id) => { releaseDeviceProtection(id); void fetchData(false); }}>
-            {(renderLocal,recoveryVersions,hiddenRecoveryEntries) => <Table className="md:table-auto table-fixed w-full">
-              <TableHeader>
-                <MemoizedTableHeaderRow
-                  isFullscreen={isFullscreen}
-                  selectedRows={selectedRows}
-                  decryptedEntriesLength={decryptedEntries.length}
-                  setSelectedRows={setSelectedRows}
-                  lastSelectionDirectionRef={lastSelectionDirectionRef}
-                />
-              </TableHeader>
-              <TableBody>
+            {(renderLocal,recoveryVersions,hiddenRecoveryEntries) => <TimelineGrid isFullscreen={isFullscreen} selectedRows={selectedRows}
+              decryptedEntriesLength={decryptedEntries.length} setSelectedRows={setSelectedRows}
+              lastSelectionDirectionRef={lastSelectionDirectionRef}>
                 {timerHistoryRows(decryptedEntries, recoveryVersions, displayStatuses, deviceProtections.device,hiddenRecoveryEntries).map(historyRow => {
                   if (historyRow.kind === "local") {
                     return <React.Fragment key={`local:${historyRow.version.id}`}>{renderLocal(historyRow.version,{fullscreen:isFullscreen})}</React.Fragment>;
@@ -9502,44 +9565,16 @@ export function TimeTrackerTable({
                     }}/></React.Fragment>
                   );
                 })}
-                {hasMore && (
-                  <TableRow>
-                    <TableCell colSpan={8} className="h-20 text-center">
-                      <div className="flex items-center justify-center my-4 mb-8">
-                        {isLoadingMore ? (
-                          <div className="flex items-center justify-center space-x-2">
-                            <div className="w-4 h-4 border-2 border-primary/30 border-t-primary rounded-full animate-spin" />
-                            <span className="text-muted-foreground">
-                              Loading more entries...
-                            </span>
-                          </div>
-                        ) : (
-                          <Button
-                            variant={specialMode ? "ghost" : "outline"}
-                            onClick={() => { olderScroll.clearError(); void loadMore().catch(() => {}); }}
-                            disabled={loading || isLoadingMore || (searchMode && searchNeedsRefresh)}
-                            className={cn("hover:bg-accent/60 border-border/60 hover:border-border transition-all duration-200", specialMode && "h-8 rounded-lg text-xs font-normal text-muted-foreground")}
-                          >
-                            Load more entries
-                          </Button>
-                        )}
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                )}
-              </TableBody>
-            </Table>}
+                {hasMore && <LoadOlderEntries specialMode={specialMode} isLoadingMore={isLoadingMore}
+                  disabled={loading || isLoadingMore || (searchMode && searchNeedsRefresh)}
+                  onClick={() => { olderScroll.clearError(); void loadMore().catch(() => {}); }} />}
+            </TimelineGrid>}
             </PendingTimerVersions>
-          </div>
+          </TimelineCard>
         )}
 
         {specialMode && hasMore && <div ref={olderScroll.ref} className="h-3" aria-hidden="true" />}
-        <div className={cn("flex justify-center items-center gap-4", searchMode && "hidden")}>
-          <p className="text-sm text-muted-foreground">
-            Showing {timeEntries.length} {searchMode ? "loaded matches" : "entries"}
-            {hasMore && " (click to load more)"}
-          </p>
-        </div>
+        <TimelineCount count={timeEntries.length} searchMode={searchMode} hasMore={hasMore} />
 
         <DeleteConfirmationDialog
           open={deleteDialogOpen}
@@ -9729,11 +9764,91 @@ export function TimeTrackerTable({
             </div>
           </DialogContent>
         </Dialog>
-      </div>
+      </TimelineViewport>
     </TooltipProvider>
     </EntryViewContext.Provider>
     </SyncActivityActionContext.Provider>
     </SyncActivityContext.Provider>
     </TrackingFreshnessContext.Provider>
   );
+}
+
+// No session, local drafts, mutation queue, owner shortcuts or recovery effects in a viewer.
+// The same rows and toolbar consume inert callbacks when TrackerEditing is off.
+const ignore = () => {};
+const noEdit = () => ignore;
+const noSelection = new Set<number>();
+const inactiveRow = {
+  selectedCell: null, selectedRows: noSelection, hoveredRowIndex: null,
+  locateRow: () => undefined, onSelectCell: ignore, onCheckboxToggle: ignore,
+  onRowMouseEnter: ignore, onRowMouseLeave: ignore, onDescriptionSave: noEdit,
+  onProjectChange: noEdit, onTagsChange: noEdit, onBulkEntryUpdate: noEdit,
+  onBulkEntryUpdateByRowIndex: noEdit, onTimeChange: noEdit, onTimeChangeWithForcePush: noEdit,
+  onDurationChange: noEdit, onDurationChangeWithStartTimeAdjustment: noEdit,
+  onDurationChangeWithForcePush: noEdit, onDurationChangeWithStartTimeAdjustmentAndForcePush: noEdit,
+  onDelete: ignore, onPin: ignore, onUnpin: ignore, onSplit: ignore, onCombine: ignore,
+  onCombineReverse: ignore, onStartEntry: ignore, onStopTimer: ignore, isPinned: false,
+  onProjectCreated: ignore, onTagCreated: ignore, setIsEditingCell: ignore,
+  setIsProjectSelectorOpen: ignore, setIsTagSelectorOpen: ignore, setIsActionsMenuOpen: ignore,
+  setIsTimeEditorOpen: ignore, navigateToNextCell: ignore, navigateToPrevCell: ignore,
+  navigateToAdjacentRow: ignore, navigateFromDescription: ignore, registerProjectSelector: noEdit,
+  isNewlyLoaded: false, onRetrySync: ignore,
+};
+
+function ViewerController({ entries, projects, tags, timeZone, date, setDate, reset, loadMore, loading, error,
+  onFullscreenChange }: ViewerTimeline & { onFullscreenChange: (full: boolean) => void }) {
+  const [mobile, setMobile] = React.useState(isMobileTrackingLayout);
+  const [fullscreen, setFullscreen] = React.useState(false);
+  const [searchOpen, setSearchOpen] = React.useState(false);
+  const [search, setSearch] = React.useState<EntrySearch>();
+  const direction = React.useRef<"up" | "down" | null>(null);
+  const toggleFullscreen = React.useCallback(() => {
+    setFullscreen(!fullscreen);
+    onFullscreenChange(!fullscreen);
+  }, [fullscreen, onFullscreenChange]);
+  React.useEffect(() => {
+    const resize = () => setMobile(isMobileTrackingLayout());
+    const key = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented ||
+          (event.target instanceof Element && event.target.closest("input,textarea,[contenteditable=true],[role=dialog]"))) return;
+      if (event.key === "f" || (event.key === "Escape" && fullscreen)) toggleFullscreen();
+    };
+    window.addEventListener("resize", resize);
+    window.addEventListener("keydown", key);
+    return () => {
+      window.removeEventListener("resize", resize);
+      window.removeEventListener("keydown", key);
+    };
+  }, [fullscreen, toggleFullscreen]);
+  const range = { from: format(date.from!, "yyyy-MM-dd"), to: format(date.to!, "yyyy-MM-dd") };
+  const visible = entries.filter(entry => !(mobile && isRunningTimeEntry(entry)) &&
+    (!searchOpen || !search || matchesEntrySearch(entry, search)));
+  const current = entries.find(isRunningTimeEntry);
+  return <TooltipProvider delayDuration={0}>
+    <TimelineViewport specialMode={searchOpen && !!search} isFullscreen={fullscreen}>
+      {mobile && <MobileTimerDock current={current ?? null} projects={projects} />}
+      <TimelineToolbar>
+        <TimelineControls mobile={mobile} date={date} setDate={setDate} onResetDate={reset}
+          lastSyncTime={undefined} handleReauthenticate={ignore} fetchData={ignore} handleCancelSync={ignore}
+          encryption={{ isE2EEEnabled: false, isUnlocked: false }} handleLockEncryption={ignore}
+          handleUnlockEncryption={ignore} handleNewEntryClick={ignore} isFullscreen={fullscreen}
+          isTransitioning={false} handleFullscreenToggle={toggleFullscreen}
+          handleSearchClick={() => setSearchOpen(open => !open)} searchOpen={searchOpen}
+          searchControls={searchOpen && <EntrySearchControls compact={!mobile} hideDate dateRange={range}
+            initial={search ?? { ...range, text: "", match: "phrase", projects: [], tags: [] }}
+            projects={projects} tags={tags} busy={false} encrypted={false} onSearch={setSearch} />} />
+      </TimelineToolbar>
+      {error && <p role="alert">{error}</p>}
+      <TimelineCard isFullscreen={fullscreen}>
+        <TimelineGrid isFullscreen={fullscreen} selectedRows={noSelection} setSelectedRows={ignore}
+          lastSelectionDirectionRef={direction} decryptedEntriesLength={visible.length}>
+          {visible.map((entry, index) => <MemoizedTableRow key={entry.id} {...inactiveRow}
+            entry={entry} rowKey={entry.id} rowIndex={index} timeZone={timeZone} projects={projects}
+            availableTags={tags} isFullscreen={fullscreen} mobileLayout={mobile} />)}
+          <LoadOlderEntries specialMode={searchOpen && !!search} isLoadingMore={loading} onClick={loadMore} />
+        </TimelineGrid>
+      </TimelineCard>
+      <TimelineCount count={visible.length} searchMode={searchOpen && !!search} hasMore />
+    </TimelineViewport>
+  </TooltipProvider>;
 }

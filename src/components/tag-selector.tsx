@@ -1,5 +1,7 @@
 "use client";
 
+import { useTrackerEditing } from "./tracker-editing";
+
 import { apiFetch } from "@/lib/api-fetch";
 import { TogglRateLimitError } from "@/lib/toggl-rate-limit";
 
@@ -43,6 +45,7 @@ export function TagSelector({
   onTagCreated,
   "data-testid": dataTestId,
 }: TagSelectorProps) {
+  const editable = useTrackerEditing();
   const editorInstanceId = React.useId();
   const [searchTerm, setSearchTerm] = React.useState("");
   const [internalIsOpen, setInternalIsOpen] = React.useState(false);
@@ -299,12 +302,14 @@ export function TagSelector({
   };
 
   return (
-    <Popover open={isOpen} onOpenChange={handleOpenChange}>
+    <Popover open={editable && isOpen} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         <Button
+          disabled={!editable}
           variant="ghost"
           data-testid={dataTestId}
           className={cn(
+            !editable && "disabled:opacity-100",
             "w-full justify-start border-none shadow-none hover:bg-accent/40 focus:ring-0 focus:ring-offset-0 focus-visible:ring-0 focus-visible:ring-offset-0 h-auto p-2 rounded-md transition-all duration-200 group",
             "hover:scale-[1.01] active:scale-[0.99]",
           )}
@@ -313,13 +318,13 @@ export function TagSelector({
             <TagIcon className="mr-2 h-3 w-3 opacity-50 group-hover:opacity-70 transition-opacity shrink-0" />
             {currentTags.length > 0 ? (
               <div className="flex flex-wrap justify-center gap-1 flex-1 mr-2">
-                {currentTags.slice(0, 3).map((tag) => (
+                {(editable ? currentTags.slice(0, 3) : currentTags).map((tag) => (
                   <span
                     key={tag}
                     className="inline-flex items-center gap-1 px-2 py-0.5 text-xs bg-primary/10 text-primary rounded-md transition-all duration-200 hover:bg-primary/20"
                   >
                     {tag}
-                    <span
+                    {editable && <span
                       role="button"
                       tabIndex={0}
                       aria-label={`Remove ${tag} tag`}
@@ -336,10 +341,10 @@ export function TagSelector({
                       }}
                     >
                       <X className="h-3 w-3" aria-hidden="true" />
-                    </span>
+                    </span>}
                   </span>
                 ))}
-                {currentTags.length > 3 && (
+                {editable && currentTags.length > 3 && (
                   <span className="text-xs text-muted-foreground px-2 py-0.5">
                     +{currentTags.length - 3} more
                   </span>
@@ -350,13 +355,13 @@ export function TagSelector({
                 No tags
               </span>
             )}
-            <ChevronDown
+            {editable && <ChevronDown
               className={cn(
                 "h-4 w-4 shrink-0 opacity-50 transition-all duration-200",
                 "group-hover:opacity-70",
                 isOpen && "rotate-180"
               )}
-            />
+            />}
           </div>
         </Button>
       </PopoverTrigger>

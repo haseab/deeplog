@@ -160,7 +160,7 @@ export interface MemoizedDatePickerRowProps {
   handleReauthenticate: () => void;
   fetchData: () => void;
   handleCancelSync: () => void;
-  encryption: ReturnType<typeof useEncryptionContext>;
+  encryption: Pick<ReturnType<typeof useEncryptionContext>, "isE2EEEnabled" | "isUnlocked">;
   handleLockEncryption: () => void;
   handleUnlockEncryption: () => void;
   isFullscreen: boolean;
@@ -193,7 +193,7 @@ export interface MemoizedMobileButtonsRowProps {
   handleReauthenticate: () => void;
   fetchData: () => void;
   handleCancelSync: () => void;
-  encryption: ReturnType<typeof useEncryptionContext>;
+  encryption: Pick<ReturnType<typeof useEncryptionContext>, "isE2EEEnabled" | "isUnlocked">;
   handleLockEncryption: () => void;
   handleUnlockEncryption: () => void;
   isFullscreen: boolean;

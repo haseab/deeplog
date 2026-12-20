@@ -1,5 +1,7 @@
 "use client";
 
+import { useTrackerEditing } from "./tracker-editing";
+
 import { apiFetch } from "@/lib/api-fetch";
 import { TogglRateLimitError } from "@/lib/toggl-rate-limit";
 
@@ -59,6 +61,7 @@ export const ProjectSelector = React.forwardRef<
   },
   ref
 ) {
+  const editable = useTrackerEditing();
   const editorInstanceId = React.useId();
   const [searchTerm, setSearchTerm] = React.useState("");
   const [internalIsOpen, setInternalIsOpen] = React.useState(false);
@@ -276,12 +279,14 @@ export const ProjectSelector = React.forwardRef<
   );
 
   return (
-    <Popover open={isOpen} onOpenChange={handleOpenChange}>
+    <Popover open={editable && isOpen} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         <Button
+          disabled={!editable}
           variant="ghost"
           data-testid={dataTestId}
           className={cn(
+            !editable && "disabled:opacity-100",
             "w-full justify-start border-none shadow-none hover:bg-accent/40 focus:ring-0 focus:ring-offset-0 focus-visible:ring-0 focus-visible:ring-offset-0 h-auto p-2 rounded-md transition-all duration-200 group",
             "hover:scale-[1.01] active:scale-[0.99]"
           )}
@@ -300,13 +305,13 @@ export const ProjectSelector = React.forwardRef<
               {currentProject || "No Project"}
             </span>
           </div>
-          <ChevronDown
+          {editable && <ChevronDown
             className={cn(
               "ml-auto h-4 w-4 shrink-0 opacity-50 transition-all duration-200",
               "group-hover:opacity-70",
               isOpen && "rotate-180"
             )}
-          />
+          />}
         </Button>
       </PopoverTrigger>
       <PopoverContent
