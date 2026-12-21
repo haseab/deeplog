@@ -876,3 +876,38 @@ it.each([false, true])("focuses an empty description once and retains the split 
   await render(false);
   expect(document.querySelector('[role="dialog"][data-state="open"]')).toBeNull();
 });
+
+it("ranks an exact activity first and learns from an explicit mobile choice", async () => {
+  const timer = { projectId: 31, tagIds: [], usageCount: 0 };
+  localStorage.setItem("deeplog_recent_timers", JSON.stringify([
+    { ...timer, id: 101, description: "Maple notes" },
+    { ...timer, id: 102, description: "Maple call" },
+    { ...timer, id: 103, description: "Maple" },
+  ]));
+  const p = props();
+  await React.act(async () => root.render(<MobileEntryCard {...p} />));
+  await click("Edit entry");
+  await change("Activity description", "maple");
+  const choices = () => document.querySelectorAll<HTMLButtonElement>('[aria-label="Description suggestions"] button');
+  await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 80)); });
+  expect(choices()[0].textContent).toBe("MapleExample project");
+  await React.act(async () => choices()[2].click());
+  const search = (query: string) => suggestionsModule.mobileTimerSuggestions(query, query.length, []).suggestions;
+  expect(search("map")[0]).toMatchObject({ description: "Maple call", usageCount: 1 });
+  expect(search("maple")[0]).toMatchObject({ description: "Maple", usageCount: 0 });
+  expect(p.onDescription).not.toHaveBeenCalled();
+});
+
+it("ranks an uncached exact match above popular prefixes, substrings and fuzzy matches", () => {
+  const timer = { projectId: 31, tagIds: [], usageCount: 50 };
+  localStorage.setItem("deeplog_recent_timers", JSON.stringify([
+    { ...timer, id: 101, description: "M a p" },
+    { ...timer, id: 102, description: "A map" },
+    { ...timer, id: 103, description: "Map notes" },
+  ]));
+  const search = () => suggestionsModule.mobileTimerSuggestions("map", 3, [{ ...entry, description: "Map" }]).suggestions;
+  expect(search().map(row => row.description)).toEqual(["Map", "Map notes", "A map", "M a p"]);
+  suggestionsModule.recordMobileSuggestion(search()[0], "activity");
+  expect(search()[0].usageCount).toBe(1);
+  expect(search()).toHaveLength(4);
+});

@@ -258,7 +258,8 @@ export function updateRecentTimersCache(
 export function incrementTimerUsage(
   description: string,
   projectId: number | null,
-  tagIds: number[]
+  tagIds: number[],
+  selectedId?: number
 ): void {
   try {
     const timers = getRecentTimers();
@@ -276,6 +277,12 @@ export function incrementTimerUsage(
       // Increment usage count
       timers[index].usageCount = (timers[index].usageCount || 0) + 1;
       saveTimers(timers);
+    } else if (selectedId !== undefined && selectedId > 0 &&
+      timers.length < RECENT_TIMER_DICTIONARY_LIMIT &&
+      getRecentTimerDescription(description) === description &&
+      !timers.some(timer => timer.id === selectedId)) {
+      // Mobile can suggest a saved entry before history backfill reaches it.
+      saveTimers([{ id: selectedId, description, projectId, tagIds, usageCount: 1 }, ...timers]);
     }
   } catch (error) {
     console.error("Failed to increment timer usage:", error);
@@ -323,40 +330,23 @@ export function searchRecentTimers(
   query: string,
   limit: number = 10
 ): RecentTimerEntry[] {
-  const timers = getRecentTimers();
+  return rankRecentTimers(query, getRecentTimers()).slice(0, limit);
+}
 
-  if (!query.trim()) {
-    // Modern JavaScript sorting is stable, so equal usage counts retain cache
-    // order without repeatedly calling indexOf inside the comparator.
-    const sorted = [...timers].sort((a, b) => {
-      const usageA = a.usageCount || 0;
-      const usageB = b.usageCount || 0;
-      return usageB - usageA;
-    });
-    return sorted.slice(0, limit);
-  }
+export function rankRecentTimers(query: string, timers: RecentTimerEntry[]): RecentTimerEntry[] {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return [...timers].sort((a, b) => b.usageCount - a.usageCount);
 
-  // Score and filter matches
-  const scoredMatches = timers
-    .map((timer) => {
-      const result = fuzzyMatch(query, timer.description);
-      return {
-        timer,
-        score: result.score,
-        matches: result.matches,
-        usageCount: timer.usageCount || 0
-      };
-    })
-    .filter((item) => item.matches)
-    .sort((a, b) => {
-      const scoreDifference = b.score - a.score;
-      return scoreDifference !== 0
-        ? scoreDifference
-        : b.usageCount - a.usageCount;
-    })
-    .slice(0, limit);
-
-  return scoredMatches.map((item) => item.timer);
+  // A longer completion can have the same fuzzy score as the entire query.
+  // Compare match quality first, preserving input order for remaining ties.
+  return timers.flatMap(timer => {
+    const text = timer.description.trim().toLowerCase();
+    const match = fuzzyMatch(needle, text);
+    if (!match.matches) return [];
+    const tier = text === needle ? 3 : text.startsWith(needle) ? 2 : text.includes(needle) ? 1 : 0;
+    return [{ timer, tier, score: match.score }];
+  }).sort((a, b) => b.tier - a.tier || b.score - a.score || b.timer.usageCount - a.timer.usageCount)
+    .map(({ timer }) => timer);
 }
 
 export function resetRecentTimerRanking(

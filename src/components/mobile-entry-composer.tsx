@@ -5,7 +5,7 @@ import { SlidersHorizontal } from "lucide-react";
 import { Button } from "./ui/button";
 import { MobileProjectChoices, MobileTagChoices } from "./mobile-entry-pickers";
 import { MobileEntryDescription, MobileEntryToolbar, MobileEntryPanelButton } from "./mobile-entry-fields";
-import { mobileTimerSuggestions } from "@/lib/mobile-timer-suggestions";
+import { mobileTimerSuggestions, recordMobileSuggestion } from "@/lib/mobile-timer-suggestions";
 import { descriptionCompletion } from "@/lib/description-sections";
 import { useRecentTimerRevision } from "@/hooks/use-recent-timer-revision";
 import type { RecentTimerEntry } from "@/lib/recent-timers-cache";
@@ -81,6 +81,7 @@ export function MobileEntryComposer({ inputRef, description, onDescription, proj
   const focus = () => inputRef.current?.focus({ preventScroll: true });
   const choose = (suggestion: RecentTimerEntry) => {
     if (!completion) return;
+    recordMobileSuggestion(suggestion, completion.section);
     const sectionOnly = completion.section !== "activity";
     const next = sectionOnly ? description.slice(0, completion.from) + suggestion.description + description.slice(completion.to) : suggestion.description;
     const position = sectionOnly ? completion.from + suggestion.description.length : next.length;
