@@ -110,7 +110,12 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
   }, []);
   const publish = React.useCallback(async () => {
     await refresh();
-    channel.current?.postMessage("changed");
+    // Cross-tab hints are optional. A failed hint must never block draft upload.
+    try {
+      channel.current?.postMessage("changed");
+    } catch {
+      // Other tabs also check persisted drafts periodically.
+    }
   }, [refresh]);
   const rememberDescription = React.useCallback((key:string,from:string,to:string)=>{
     if(from===to)return;
@@ -203,7 +208,9 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
       window.removeEventListener("deeplog-timeline-ready", onTimelineReady);
       window.removeEventListener("online", online); window.removeEventListener("storage", storage);
       document.removeEventListener("visibilitychange", visible);
-      channel.current?.close();
+      const closing = channel.current;
+      channel.current = null;
+      closing?.close();
     };
   }, [refresh, schedule]);
 

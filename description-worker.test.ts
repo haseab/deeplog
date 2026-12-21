@@ -626,3 +626,36 @@ it("keeps a genuine description conflict when a recovery acknowledges another ba
  await React.act(async()=>{await context!.acknowledgeEntryDescription!(3,"original","Recovered description");});
  expect(memory.drafts.get(key)).toMatchObject({status:"conflict",base:"original",local:draft().local});
 });
+
+it("keeps a draft eligible for upload when its notification channel closes during save", async () => {
+  let closed = false;
+  const postMessage = vi.fn(() => {
+    if (closed) throw new DOMException("Channel is closed", "InvalidStateError");
+  });
+  vi.stubGlobal("BroadcastChannel", class {
+    postMessage = postMessage;
+    close() { closed = true; }
+  });
+  let context: ReturnType<typeof useDescriptionDrafts>;
+  function Probe() {
+    context = useDescriptionDrafts();
+    return null;
+  }
+  await mount();
+  await React.act(async () => {
+    root.render(React.createElement(DescriptionDraftsProvider, null, React.createElement(Probe)));
+  });
+  await waitForUI(() => expect(context?.ready).toBe(true));
+  await React.act(async () => {
+    const saving = context!.save(3, "original", "edited");
+    closed = true;
+    await saving;
+  });
+  expect(postMessage).toHaveBeenCalledWith("changed");
+  expect(document.body.textContent).not.toContain("Not saved");
+  expect(memory.drafts.get(key)?.status).toBe("local");
+  await waitForUI(() => expect(memory.drafts.get(key)?.status).toBe("synced"), { timeout: 4000 });
+  expect(writes).toBe(1);
+  expect(remote).toBe("edited");
+  expect(document.body.textContent).not.toContain("Not saved");
+});
