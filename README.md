@@ -186,7 +186,7 @@ Requests canceled while queued do not reach Toggl, and network errors release th
 To keep foreground loads responsive, successful profile, workspace, project and tag
 GETs are cached per credential and full URL for five minutes. Concurrent metadata
 reads share one request; canceling a caller does not cancel other callers' reads.
-Entry descriptions, running timers, and Analytics queries are never cached.
+The server metadata cache excludes entry descriptions, running timers and Analytics queries.
 Project/tag writes and upstream 401 responses invalidate the credential's metadata.
 Background description uploads wait for the first successful timeline load.
 Unresolved conflicts (including missing entries) are retained for explicit review
@@ -520,3 +520,16 @@ the email sign-in flow. Historical database and import paths remain compatible
 with existing recordings. Interactive summaries read the authenticated archive;
 the retired vendor summary cron returns HTTP 410. Task extraction continues using
 the archive receipt worker.
+
+## Offline timeline history
+
+The tracker stores server snapshots in the browser's IndexedDB, including
+additional timeline pages, project and tag options, and the current timer.
+The first read migrates the previous localStorage snapshots for that session.
+Reopening a saved date range restores the loaded pages before contacting the
+server. The tracker refreshes that whole range of pages and applies confirmed
+changes by entry ID. Edits and drafts retain their own recovery mechanisms.
+
+History belongs to the current browser profile and origin. Clearing site data
+or browser storage eviction can remove it. The tracker must already be open
+or able to load the application code to display saved history offline.

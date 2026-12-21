@@ -8,6 +8,7 @@ import {useTrackerPerformance,useTrackerRender} from "@/lib/tracker-performance"
 import { alignedEntry, restoreEntryTimes } from "@/lib/entry-time-rollback";
 import { traceSaveStage } from "../lib/save-trace";
 import { useSaveStatusDiagnostics } from "../hooks/use-save-status-diagnostics";
+import { timelineRequest, useTimelineRange } from "@/hooks/use-timeline-range";
 import { useTimelineToolbar } from "@/hooks/use-timeline-toolbar";
 import { useCompactTrackerKeyboard } from "@/hooks/use-compact-tracker-keyboard";
 import {publishSaveFeedback,clearSaveFeedback,saveResponseError} from "@/lib/save-feedback";
@@ -20,6 +21,7 @@ import { useDeviceProtections } from "@/hooks/use-device-protections";
 import { timerHistoryRows } from "@/lib/device-sync/history";
 import { PendingTimerVersions } from "./pending-timer-versions";
 import { isEncryptedDescription } from "@/lib/ai-summary";
+import { completeRefresh, restoreTimeline, saveTimelinePage, saveTimelineChanges, validTimeline } from "@/lib/timeline-cache";
 import { trackerCacheScope, readTrackerCache, writeTrackerCache } from "@/lib/local-tracker-cache";
 import { MobileEntryCard, type MobileEntryCardHandle } from "./mobile-entry-card";
 import { TrackerEditing, useTrackerEditing } from "./tracker-editing";
@@ -6350,8 +6352,9 @@ function OwnerController({
   React.useEffect(() => {
     const controller = new AbortController();
     let fresh = false;
-    void trackerCacheScope().then(scope => {
-      const cached = readTrackerCache<{ account: string; projects?: Project[]; tags?: Tag[] }>(scope, "options");
+    const optionsScope = trackerCacheScope();
+    void optionsScope.then(async scope => {
+      const cached = await readTrackerCache<{ account: string; projects?: Project[]; tags?: Tag[] }>(scope, "options");
       if (controller.signal.aborted || fresh || !cached?.account) return;
       setBulkAccount(cached.account);
       setSearchReady(true);
@@ -6365,7 +6368,7 @@ function OwnerController({
       const data = await response.json();
       if (controller.signal.aborted) return;
       fresh = true;
-      writeTrackerCache(await trackerCacheScope(), "options", data);
+      void writeTrackerCache(await optionsScope, "options", data);
       if (controller.signal.aborted) return;
       setBulkAccount(data.account ?? "");
       if (searchOpen && data.account) {
@@ -6384,11 +6387,23 @@ function OwnerController({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchOpen, contextId, setProfileTimeZone]);
 
+  const fromDate = date?.fromValue ?? (date?.from && format(date.from, "yyyy-MM-dd"));
+  const toDate = date?.toValue ?? (date?.to && format(date.to, "yyyy-MM-dd"));
+  const snapshotScope = JSON.stringify([fromDate, toDate, timeZone]);
+  const timelineCacheScope = React.useRef<string | null>(null);
+  const cacheWarningShown = React.useRef(false);
+  const checkCacheWrite = React.useCallback((saved: boolean) => {
+    if (!saved && !cacheWarningShown.current) {
+      cacheWarningShown.current = true;
+      toast.error("Could not save history for offline use. Keep this window open.");
+    }
+  }, []);
+
   const fetchData = React.useCallback(
     async (
       showLoadingState = true,
       resetData = true,
-      preservePagination = false
+      rangeChanged = false
     ) => {
       if (resetData && bulkStoreRef.current?.hasUnsettled()) { if (showLoadingState) toast.info("Finish or undo pending bulk edits before reloading."); return; }
       if (specialMode) {
@@ -6396,7 +6411,7 @@ function OwnerController({
         await loadSpecialData(resetData);
         return;
       }
-      if (!date?.from || !date?.to) return;
+      if (!fromDate || !toDate) return;
 
       // Focus/visibility refreshes must not keep aborting a slow initial load.
       // Explicit reloads and date changes may still supersede it.
@@ -6427,22 +6442,6 @@ function OwnerController({
 
       // Only show main loading state for initial loads, not infinite scroll
       if (showLoadingState && resetData) setLoading(true);
-      const fromDate = date.fromValue ?? format(date.from, "yyyy-MM-dd");
-      const toDate = date.toValue ?? format(date.to, "yyyy-MM-dd");
-
-      recordSyncDiagnostic({ event: "timeline.refresh-start", requestId: refreshTiming.requestId,
-        fields: { from: fromDate, to: toDate, timeZone, resetData, showLoadingState,
-          preservePagination, rolling: isRollingDateRange, generation: mutationGenerationAtStart,
-          localCount: timeEntriesRef.current.length, page: currentPageRef.current } });
-
-      // A manual resync refreshes every page the user has already loaded in
-      // one request. Normal resets (such as a date change) still start at one
-      // page, and subsequent Load More requests remain 100 entries each.
-      const retainedPage = preservePagination ? currentPageRef.current : 0;
-      const limit =
-        resetData && preservePagination ? (retainedPage + 1) * 100 : 100;
-      const pageToFetch = resetData ? 0 : currentPageRef.current + 1;
-      const snapshotScope = JSON.stringify([fromDate, toDate, timeZone]);
       const nativeCursor = !resetData && nativeTracking && nativePaginationCursorRef.current
         ? `&before_start=${encodeURIComponent(nativePaginationCursorRef.current.start)}&before_id=${nativePaginationCursorRef.current.id}` : "";
       const snapshot = !resetData && timelineSnapshotRef.current?.scope === snapshotScope ? timelineSnapshotRef.current.id : undefined;
@@ -6452,23 +6451,28 @@ function OwnerController({
 
       try {
         const cacheScope = await trackerCacheScope();
-        const cacheKey = JSON.stringify([fromDate, toDate, timeZone]);
-        if (resetData && !timeEntriesRef.current.length && !syncAbortController.signal.aborted) {
-          type CachedTimeline = { timeEntries: TimeEntry[]; projects: Project[]; tags: Tag[]; pagination: { hasMore: boolean } };
-          const exact = readTrackerCache<CachedTimeline>(cacheScope, cacheKey);
-          const cached = exact ?? readTrackerCache<CachedTimeline>(cacheScope, "latest-timeline");
-          if (cached && Array.isArray(cached.timeEntries) && Array.isArray(cached.projects)) {
-            const range = parseTimeEntryRange(fromDate, toDate, timeZone);
-            setTimeEntries(exact || !range ? cached.timeEntries : cached.timeEntries.filter(entry => {
-              const start = Date.parse(entry.start);
-              return start >= range.start.getTime() && start < range.endExclusive.getTime();
-            }));
-            setProjects(cached.projects);
-            setAvailableTags(cached.tags ?? []);
-            setHasMore(cached.pagination?.hasMore ?? false);
-            setLoading(false);
-          }
+        const cold = resetData && (rangeChanged || !timeEntriesRef.current.length);
+        const cached = cold ? await restoreTimeline(cacheScope, fromDate, toDate, timeZone) : null;
+        if (syncAbortController.signal.aborted || activeSyncAbortControllerRef.current !== syncAbortController ||
+            localStorage.getItem("toggl_session_token") !== sessionToken) return;
+        timelineCacheScope.current = cacheScope;
+        if (cached && clientMutationGenerationRef.current === mutationGenerationAtStart &&
+            !protectedTrackingEntryIds().size && (rangeChanged || !timeEntriesRef.current.length)) {
+          currentPageRef.current = cached.loadedPage;
+          setTimeEntries(cached.timeEntries);
+          setProjects(cached.projects);
+          setAvailableTags(cached.tags ?? []);
+          setHasMore(cached.pagination.hasMore);
+          setLoading(false);
         }
+        const retainedPage = currentPageRef.current;
+        const { page: pageToFetch, limit } = timelineRequest(retainedPage, resetData);
+
+        recordSyncDiagnostic({ event: "timeline.refresh-start", requestId: refreshTiming.requestId,
+          fields: { from: fromDate, to: toDate, timeZone, resetData, showLoadingState,
+            preservePagination: resetData && retainedPage > 0, rolling: isRollingDateRange, generation: mutationGenerationAtStart,
+            localCount: timeEntriesRef.current.length, page: retainedPage } });
+
         setSyncStatus("syncing");
         const response = await apiFetch(
           `/api/time-entries?from_date=${encodeURIComponent(fromDate)}&to_date=${encodeURIComponent(toDate)}&timezone=${encodeURIComponent(timeZone)}&page=${pageToFetch}&limit=${limit}&sync_nonce=${now}${nativeCursor}${snapshot ? `&snapshot=${encodeURIComponent(snapshot)}` : ""}`,
@@ -6501,6 +6505,10 @@ function OwnerController({
             validShape: !!(data.timeEntries && data.projects && data.pagination),
             protectedCount: entrySyncStatusRef.current.size, generation: clientMutationGenerationRef.current } });
 
+        if (!(resetData ? completeRefresh(data, limit) : validTimeline(data))) {
+          throw new Error("Incomplete timeline response");
+        }
+        if (localStorage.getItem("toggl_session_token") !== sessionToken) return;
         if (typeof data.profileTimeZone === "string") {
           setProfileTimeZone(data.profileTimeZone);
         }
@@ -6538,142 +6546,131 @@ function OwnerController({
         // State transitions below are synchronous; attach their originating request.
         timelineTransitionContext.current = { source: resetData ? "refresh" : "pagination", requestId: refreshTiming.requestId,
           serverEntryIds: Array.isArray(data.timeEntries) ? data.timeEntries.map((entry: TimeEntry) => entry.id) : undefined };
-        // Handle the new response structure
-        if (data.timeEntries && data.projects && data.pagination) {
-          if (resetData) {
-            const snapshot = { timeEntries: data.timeEntries, projects: data.projects, tags: data.tags ?? [], pagination: data.pagination };
-            writeTrackerCache(cacheScope, cacheKey, snapshot);
-            writeTrackerCache(cacheScope, "latest-timeline", snapshot);
-          }
-          const transitionEntryIds = new Set(
-            Array.from(protectedEntryIdsRef.current.keys(), id =>
-              syncQueueRef.current.getRealId(id) ?? id
-            )
-          );
-          // Protected IDs absent locally are optimistic deletions. Suppress
-          // their stale server rows for both refreshes and pagination.
-          const localEntryIds = new Set(timeEntriesRef.current.map(entry => entry.id));
-          data.timeEntries = data.timeEntries.filter((entry: TimeEntry) =>
-            !deletedEntryIdsRef.current.has(entry.id) && (!transitionEntryIds.has(entry.id) || localEntryIds.has(entry.id))
-          );
-          if (resetData) {
-            // Update recent timers cache with new entries
-            updateRecentTimersCache(data.timeEntries);
-            refreshMobileStarts(historyKey, data.timeEntries);
-
-            // Reconcile server data without discarding optimistic mutations.
-            // Pending/syncing entries may not exist in Toggl's response yet,
-            // while errored/recently-synced entries still represent the local
-            // version the user expects to see.
-            setTimeEntries((prevEntries) => {
-              const protectedEntryIds = new Set(
-                [...entrySyncStatusRef.current.keys(), ...transitionEntryIds, ...protectedTrackingEntryIds()]
-              );
-
-              if (protectedEntryIds.size === 0) {
-                const normalizedEntries = enforceSingleRunningTimeEntry(
-                  data.timeEntries as TimeEntry[]
-                );
-                timeEntriesRef.current = normalizedEntries;
-                return normalizedEntries;
-              }
-
-              const protectedEntries = prevEntries.filter((entry) =>
-                protectedEntryIds.has(entry.id)
-              );
-
-              const serverEntryIds = new Set(
-                data.timeEntries.map((e: TimeEntry) => e.id)
-              );
-              const mergedEntries = [
-                ...data.timeEntries.map((serverEntry: TimeEntry) => {
-                  const protectedVersion = protectedEntries.find(
-                    (e) => e.id === serverEntry.id
-                  );
-                  return protectedVersion || serverEntry;
-                }),
-                ...protectedEntries.filter(
-                  (entry) => !serverEntryIds.has(entry.id)
-                ),
-              ];
-
-              // Missing optimistic entries are added locally, so restore the
-              // table's normal newest-first ordering after reconciliation.
-              const sortedEntries = mergedEntries.sort(
-                (a, b) =>
-                  new Date(b.start).getTime() - new Date(a.start).getTime()
-              );
-              const normalizedEntries = enforceSingleRunningTimeEntry(
-                sortedEntries
-              );
-              timeEntriesRef.current = normalizedEntries;
-              return normalizedEntries;
-            });
-            setNewlyLoadedEntries(new Set()); // Clear new entries on reset
-            currentPageRef.current = retainedPage;
-            // Set tags from the response - only update if they actually changed
-            if (data.tags) {
-              setAvailableTags((currentTags) => {
-                if (JSON.stringify(currentTags) === JSON.stringify(data.tags)) {
-                  return currentTags; // Keep same reference
-                }
-                return data.tags;
-              });
-            }
-          } else {
-            // Filter out duplicates by ID to prevent React key conflicts
-            setTimeEntries((prev) => {
-              const existingIds = new Set(
-                prev.map((entry: TimeEntry) => entry.id)
-              );
-              const newEntries = data.timeEntries.filter(
-                (entry: TimeEntry) => !existingIds.has(entry.id)
-              );
-
-              // Track newly loaded entry IDs
-              const newEntryIds = new Set<number>(
-                newEntries.map((entry: TimeEntry) => entry.id)
-              );
-              setNewlyLoadedEntries(newEntryIds);
-
-              // Clear the highlighting after 3 seconds
-              setTimeout(() => {
-                setNewlyLoadedEntries(new Set());
-              }, 3000);
-
-              const normalizedEntries = enforceSingleRunningTimeEntry([
-                ...prev,
-                ...newEntries,
-              ]);
-              timeEntriesRef.current = normalizedEntries;
-              return normalizedEntries;
-            });
-            currentPageRef.current = pageToFetch;
-          }
-
-          // Only update projects if they actually changed
-          setProjects((currentProjects) => {
-            if (
-              JSON.stringify(currentProjects) === JSON.stringify(data.projects)
-            ) {
-              return currentProjects; // Keep same reference
-            }
-            return data.projects;
-          });
-
-          setHasMore(data.pagination.hasMore);
-          window.dispatchEvent(new Event("deeplog-timeline-ready"));
-          refreshTiming.ready = true;
-          setSyncStatus("synced");
-          setLastSyncTime(new Date());
-        } else {
-          // Handle error or empty response
-          if (resetData) {
-            setTimeEntries([]);
-            setProjects([]);
-            setHasMore(false);
-          }
+        if (cacheScope) {
+          void saveTimelinePage(cacheScope, snapshotScope, data, pageToFetch,
+            resetData ? retainedPage : pageToFetch).then(checkCacheWrite);
         }
+        const transitionEntryIds = new Set(
+          Array.from(protectedEntryIdsRef.current.keys(), id =>
+            syncQueueRef.current.getRealId(id) ?? id
+          )
+        );
+        // Protected IDs absent locally are optimistic deletions. Suppress
+        // their stale server rows for both refreshes and pagination.
+        const localEntryIds = new Set(timeEntriesRef.current.map(entry => entry.id));
+        data.timeEntries = data.timeEntries.filter((entry: TimeEntry) =>
+          !deletedEntryIdsRef.current.has(entry.id) && (!transitionEntryIds.has(entry.id) || localEntryIds.has(entry.id))
+        );
+        if (resetData) {
+          // Update recent timers cache with new entries
+          updateRecentTimersCache(data.timeEntries);
+          refreshMobileStarts(historyKey, data.timeEntries);
+
+          // Reconcile server data without discarding optimistic mutations.
+          // Pending/syncing entries may not exist in Toggl's response yet,
+          // while errored/recently-synced entries still represent the local
+          // version the user expects to see.
+          setTimeEntries((prevEntries) => {
+            const protectedEntryIds = new Set(
+              [...entrySyncStatusRef.current.keys(), ...transitionEntryIds, ...protectedTrackingEntryIds()]
+            );
+
+            if (protectedEntryIds.size === 0) {
+              const normalizedEntries = enforceSingleRunningTimeEntry(
+                data.timeEntries as TimeEntry[]
+              );
+              timeEntriesRef.current = normalizedEntries;
+              return normalizedEntries;
+            }
+
+            const protectedEntries = prevEntries.filter((entry) =>
+              protectedEntryIds.has(entry.id)
+            );
+
+            const serverEntryIds = new Set(
+              data.timeEntries.map((e: TimeEntry) => e.id)
+            );
+            const mergedEntries = [
+              ...data.timeEntries.map((serverEntry: TimeEntry) => {
+                const protectedVersion = protectedEntries.find(
+                  (e) => e.id === serverEntry.id
+                );
+                return protectedVersion || serverEntry;
+              }),
+              ...protectedEntries.filter(
+                (entry) => !serverEntryIds.has(entry.id)
+              ),
+            ];
+
+            // Missing optimistic entries are added locally, so restore the
+            // table's normal newest-first ordering after reconciliation.
+            const sortedEntries = mergedEntries.sort(
+              (a, b) =>
+                new Date(b.start).getTime() - new Date(a.start).getTime()
+            );
+            const normalizedEntries = enforceSingleRunningTimeEntry(
+              sortedEntries
+            );
+            timeEntriesRef.current = normalizedEntries;
+            return normalizedEntries;
+          });
+          setNewlyLoadedEntries(new Set()); // Clear new entries on reset
+          currentPageRef.current = retainedPage;
+          // Set tags from the response - only update if they actually changed
+          if (data.tags) {
+            setAvailableTags((currentTags) => {
+              if (JSON.stringify(currentTags) === JSON.stringify(data.tags)) {
+                return currentTags; // Keep same reference
+              }
+              return data.tags;
+            });
+          }
+        } else {
+          // Filter out duplicates by ID to prevent React key conflicts
+          setTimeEntries((prev) => {
+            const existingIds = new Set(
+              prev.map((entry: TimeEntry) => entry.id)
+            );
+            const newEntries = data.timeEntries.filter(
+              (entry: TimeEntry) => !existingIds.has(entry.id)
+            );
+
+            // Track newly loaded entry IDs
+            const newEntryIds = new Set<number>(
+              newEntries.map((entry: TimeEntry) => entry.id)
+            );
+            setNewlyLoadedEntries(newEntryIds);
+
+            // Clear the highlighting after 3 seconds
+            setTimeout(() => {
+              setNewlyLoadedEntries(new Set());
+            }, 3000);
+
+            const normalizedEntries = enforceSingleRunningTimeEntry([
+              ...prev,
+              ...newEntries,
+            ]);
+            timeEntriesRef.current = normalizedEntries;
+            return normalizedEntries;
+          });
+          currentPageRef.current = pageToFetch;
+        }
+
+        // Only update projects if they actually changed
+        setProjects((currentProjects) => {
+          if (
+            JSON.stringify(currentProjects) === JSON.stringify(data.projects)
+          ) {
+            return currentProjects; // Keep same reference
+          }
+          return data.projects;
+        });
+
+        setHasMore(data.pagination.hasMore);
+        window.dispatchEvent(new Event("deeplog-timeline-ready"));
+        refreshTiming.ready = true;
+        setSyncStatus("synced");
+        setLastSyncTime(new Date());
       } catch (error) {
         recordSyncDiagnostic({ event: "timeline.refresh-error", requestId: refreshTiming.requestId,
           fields: { aborted: syncAbortController.signal.aborted, status: refreshTiming.status,
@@ -6747,7 +6744,7 @@ function OwnerController({
         }
       }
     },
-    [date, timeZone, setProfileTimeZone, setTimeEntries, timeEntriesRef, specialMode, loadSpecialData, isRollingDateRange, protectedTrackingEntryIds, nativeTracking]
+    [fromDate, toDate, snapshotScope, checkCacheWrite, timeZone, setProfileTimeZone, setTimeEntries, timeEntriesRef, specialMode, loadSpecialData, isRollingDateRange, protectedTrackingEntryIds, nativeTracking]
   );
 
   // Load more function for infinite scrolling
@@ -6926,16 +6923,16 @@ function OwnerController({
     availableTagsRef.current = availableTags;
   }, [availableTags]);
 
-  React.useEffect(() => {
-    if (specialMode) return;
-    trackingRevisionRef.current = null;
-    deferredTrackingChanges.current.clear();
-    currentPageRef.current = 0;
-    setHasMore(true);
-    if (date?.from && date?.to) void fetchData(true, true);
-    // fetchData includes selection/editor callbacks; only date changes reset the timeline.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [date, timeZone, specialMode]);
+  useTimelineRange(specialMode || !fromDate || !toDate ? null : snapshotScope, currentPageRef, (changed) => {
+    if (changed) {
+      trackingRevisionRef.current = null;
+      nativePaginationCursorRef.current = null;
+      timelineSnapshotRef.current = null;
+      deferredTrackingChanges.current.clear();
+      setHasMore(true);
+    }
+    void fetchData(changed || currentPageRef.current === 0, true, changed);
+  });
 
   React.useEffect(() => {
     if (!specialMode) return;
@@ -7028,7 +7025,7 @@ function OwnerController({
       if (date?.from && date?.to) {
         // Silently refresh every page currently loaded so auto-sync does not
         // collapse the expanded result set back to the first page.
-        void fetchData(false, true, true);
+        void fetchData(false, true);
       }
     };
 
@@ -7186,7 +7183,7 @@ function OwnerController({
     if (date?.from && date?.to) {
       // Replace the current data while retaining the number of pages already
       // loaded. The next Load More request will continue from that boundary.
-      void fetchData(false, true, true);
+      void fetchData(false, true);
     }
   }, [date, fetchData]);
 
@@ -9115,6 +9112,9 @@ function OwnerController({
     setNativeTracking(true);
     const protectedIds = protectedTrackingEntryIds();
     const existing = timeEntriesRef.current;
+    if (!specialMode && timelineCacheScope.current && (data.timeEntries.length || data.removed.length || data.projects || data.tags)) {
+      void saveTimelineChanges(timelineCacheScope.current, snapshotScope, data).then(checkCacheWrite);
+    }
     const changes = specialMode ? { ...data, timeEntries: data.timeEntries.filter(entry => existing.some(row => row.id === entry.id)) } : data;
     if (specialMode && (data.timeEntries.length || data.removed.length)) setSearchNeedsRefresh(true);
     const oldest = hasMoreRef.current && existing.length ? Math.min(...existing.map(entry => Date.parse(entry.start))) : undefined;
@@ -9143,7 +9143,7 @@ function OwnerController({
     from: date?.fromValue ?? (date?.from ? format(date.from, "yyyy-MM-dd") : undefined),
     to: date?.toValue ?? (date?.to ? format(date.to, "yyyy-MM-dd") : undefined), timeZone,
     generation: clientMutationGenerationRef, revision: trackingRevisionRef,
-    apply: applyTrackingChanges, reset: () => { void fetchData(false, true, true); }, checked: () => { trackingReconcileBarrier.current = false; setLastSyncTime(new Date()); },
+    apply: applyTrackingChanges, reset: () => { void fetchData(false, true); }, checked: () => { trackingReconcileBarrier.current = false; setLastSyncTime(new Date()); },
   });
   // Reconcile deferred rows when local protection ends, without another read.
   React.useEffect(() => {

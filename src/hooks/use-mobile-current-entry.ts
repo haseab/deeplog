@@ -46,10 +46,12 @@ export function useMobileCurrentEntry(
       inflight = false;
     let controller: AbortController | undefined;
     let cacheScope: string | null = null;
-    const cacheReady = trackerCacheScope().then(scope => {
+    let receivedChange = false;
+    const scopeReady = trackerCacheScope();
+    const cacheReady = scopeReady.then(async scope => {
       cacheScope = scope;
-      const cached = readTrackerCache<{ entry: Current | null }>(scope, "current");
-      if (!disposed && cached && generation.current === initialGeneration) {
+      const cached = await readTrackerCache<{ entry: Current | null }>(scope, "current");
+      if (!disposed && !receivedChange && cached && generation.current === initialGeneration) {
         setRemote(cached.entry);
         setCheckedAccount(account);
       }
@@ -88,7 +90,7 @@ export function useMobileCurrentEntry(
             if (remoteRevision.current !== null && BigInt(data.revision) < BigInt(remoteRevision.current)) return;
             remoteRevision.current = data.revision;
           }
-          writeTrackerCache(cacheScope, "current", { entry: data.entry });
+          void writeTrackerCache(cacheScope, "current", { entry: data.entry });
           setCheckedAccount(account);
           setRemote(data.entry);
           setRemoteGeneration(started);
@@ -111,6 +113,8 @@ export function useMobileCurrentEntry(
         if (remoteRevision.current !== null && BigInt(detail.revision) < BigInt(remoteRevision.current)) return;
         remoteRevision.current = detail.revision;
       }
+      receivedChange = true;
+      void scopeReady.then(scope => writeTrackerCache(scope, "current", { entry: detail.entry }));
       setRemote(detail.entry); setRemoteGeneration(detail.generation);
       setCheckedAccount(account); setUnavailable(false);
     };
