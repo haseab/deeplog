@@ -17,6 +17,7 @@ export default defineConfig({
       "src/lib/tracker-performance.test.tsx",
       "mobile-save-undo.test.tsx",
       "src/hooks/use-timeline-toolbar.test.tsx",
+      "src/hooks/use-timeline-range.test.tsx",
       "src/components/mobile-entry-fields.test.tsx",
       "src/hooks/use-compact-tracker-keyboard.test.ts",
       "src/lib/save-feedback.test.ts",

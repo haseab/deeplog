@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import * as React from "react";
+import { IDBFactory } from "fake-indexeddb";
 import { trackerCacheScope, writeTrackerCache } from "./src/lib/local-tracker-cache";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -103,7 +104,8 @@ it("distinguishes an unchecked current timer from a confirmed idle state", async
 
 it("restores the saved current timer while the network read remains pending", async () => {
   localStorage.setItem("toggl_session_token", "invented-cached-session");
-  writeTrackerCache(await trackerCacheScope(), "current", { entry: remote });
+  vi.stubGlobal("indexedDB", new IDBFactory());
+  await writeTrackerCache(await trackerCacheScope(), "current", { entry: remote });
   request.mockReturnValue(new Promise(() => {}));
   await React.act(async () => root.render(<Harness />));
   await vi.waitFor(async () => {
