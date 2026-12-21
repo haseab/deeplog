@@ -1,5 +1,6 @@
 "use client";
 import * as React from "react";
+import { LocalSavesContext } from "@/contexts/sync-activity-context";
 import {AlertCircle} from "lucide-react";
 import {entrySaveFeedback,subscribeSaveFeedback,clearSaveFeedback} from "@/lib/save-feedback";
 import {useDescriptionDrafts} from "@/contexts/description-drafts-context";
@@ -30,7 +31,11 @@ export function EntrySaveFeedbackRow({entryId,onRetry,onRefresh,onReconnect,entr
  const draftFailure=draft?.status==="error"||draft?.status==="conflict";
  const failed=draftFailure||feedback?.phase==="failed"||feedback?.phase==="conflict";
  // Routine progress and acknowledgments already have an icon in the entry row.
+ const local = React.useContext(LocalSavesContext).ids.has(entryId);
  if(!failed)return null;
+ if (local && draft?.status !== "conflict" &&
+     (feedback?.phase !== "failed" || feedback.code === "SAVE_UNCONFIRMED") &&
+     feedback?.phase !== "conflict") return null;
  const message=draftFailure?(draft.error??"The saved description differs from your local draft. Your draft is kept for comparison."):feedback?.message;
  const code=feedback?.code??"",needsReview=code.includes("PENDING")||code.includes("STALE")||code.includes("RELEASED")||code.includes("CONFLICT");
  const reconnect=feedback?.status===401,unknown=code==="SAVE_UNCONFIRMED";

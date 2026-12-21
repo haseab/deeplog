@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import { LocalSavesContext } from "@/contexts/sync-activity-context";
+import { useLocalSaves } from "@/hooks/use-local-saves";
+import type { DescriptionDraft } from "@/lib/description-sync";
 import * as React from "react";
 import {act} from "react";
 import {createRoot,type Root} from "react-dom/client";
@@ -58,4 +61,39 @@ it.each([
    expect(Array.from(host.querySelectorAll(selector), item => item.textContent)).toEqual([mine, saved]);
   }
  } finally { drafts.mockReset(); }
+});
+
+it("shows a durable draft after a slow save or timeout but surfaces storage failures", async () => {
+  vi.useFakeTimers();
+  const draft: DescriptionDraft = { key: "draft", account: "test", entryId: 41, base: "Original",
+    local: "Edited", status: "local", updatedAt: 1, revision: 1 };
+  function Tracker() {
+    const values = new Map([[41, draft]]);
+    drafts.mockReturnValue({ drafts: values });
+    const local = useLocalSaves([], "", new Map(), values, false);
+    return <LocalSavesContext.Provider value={local}>
+      {local.ids.has(41) && <span>Saved locally</span>}
+      <table><tbody><EntrySaveFeedbackRow entryId={41} onRetry={vi.fn()} onReview={vi.fn()}
+        onRefresh={vi.fn()} onReconnect={vi.fn()}/></tbody></table>
+    </LocalSavesContext.Provider>;
+  }
+  try {
+    await act(async () => root.render(<Tracker/>));
+    expect(host.textContent).toBe("");
+    await act(async () => vi.advanceTimersByTime(3000));
+    expect(host.textContent).toBe("Saved locally");
+    Object.assign(draft, { status: "error", error: "signal timed out", retryAt: 100 });
+    await act(async () => {
+      publishSaveFeedback({entryId:41, phase:"failed", code:"SAVE_UNCONFIRMED", message:"Check the saved entry"});
+      root.render(<Tracker/>);
+    });
+    expect(host.textContent).toBe("Saved locally");
+    draft.error = "NOT SAVED LOCALLY: Storage full";
+    await act(async () => root.render(<Tracker/>));
+    expect(host.textContent).toContain("Storage full");
+    expect(host.textContent).not.toContain("Saved locally");
+  } finally {
+    drafts.mockReturnValue(null);
+    vi.useRealTimers();
+  }
 });
