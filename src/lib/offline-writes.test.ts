@@ -106,3 +106,23 @@ it.each(["TimeoutError","AbortError"])("keeps dependent native starts ordered af
   await result;
   expect(events).toEqual(["first","first","next"]);
 });
+
+it("bounds each entry request while preserving caller cancellation", async () => {
+  const caller = new AbortController();
+  const timeout = vi.spyOn(AbortSignal, "timeout");
+  const network = vi.fn(async (_url: string, init: RequestInit) => {
+    expect(init.signal).not.toBe(caller.signal);
+    caller.abort();
+    expect(init.signal?.aborted).toBe(true);
+    throw init.signal?.reason;
+  });
+  vi.stubGlobal("fetch", network);
+  try {
+    await expect(apiFetch("/api/time-entries/41", { method: "PATCH", body: "{}", signal: caller.signal }))
+      .rejects.toMatchObject({ name: "AbortError" });
+    expect(timeout).toHaveBeenCalledWith(12000);
+    expect(network).toHaveBeenCalledOnce();
+  } finally {
+    timeout.mockRestore();
+  }
+});

@@ -102,7 +102,8 @@ import {
 import { DateRange } from "react-day-picker";
 import { PinnedTimeEntries } from "./pinned-time-entries";
 import { commitEntryDeletion } from "@/lib/entry-deletion";
-import { TrackingFreshnessContext, SyncActivityContext, SyncActivityActionContext, type SyncActivity } from "@/contexts/sync-activity-context";
+import { useLocalSaves } from "@/hooks/use-local-saves";
+import { LocalSavesContext, TrackingFreshnessContext, SyncActivityContext, SyncActivityActionContext, type SyncActivity } from "@/contexts/sync-activity-context";
 import { MobileUndo } from "./mobile-undo";
 import { SyncStatusBadge } from "./sync-status-badge";
 
@@ -9283,11 +9284,15 @@ function OwnerController({
   useTrackerPerformance(tableRef,timeEntries.length);
   useTrackerRender("tracker",{entries:timeEntries,selection:selectedCell,hover:hoveredRowIndex,drafts:descriptionDrafts?.drafts,sync:entrySyncStatus,protections:deviceProtections.versions,projects,tags:availableTags,layout:isFullscreen,editor:isEditingCell});
   const { displayStatuses } = deviceProtections;
+  const localSaves = useLocalSaves(
+    deviceProtections.error ? [] : deviceProtections.versions, deviceProtections.device,
+    displayStatuses, descriptionDrafts?.drafts, deviceProtections.unavailable,
+  );
   const statuses = [...displayStatuses.values()];
-  const failedEntry = [...displayStatuses].find(([, status]) => status === "error")?.[0];
-  const recoveredTimers = [...deviceProtections.versions,...deviceProtections.remoteVersions].some(row => !["pending","syncing"].includes(displayStatuses.get(row.entryId) ?? ""));
+  const failedEntry = [...displayStatuses].find(([id, status]) => status === "error" && !localSaves.ids.has(id))?.[0];
+  const recoveredTimers = [...deviceProtections.versions,...deviceProtections.remoteVersions].some(row => !localSaves.copies.has(row.id) && !["pending","syncing"].includes(displayStatuses.get(row.entryId) ?? ""));
   const syncActivity: SyncActivity = failedEntry !== undefined || recoveredTimers ? "failed"
-    : statuses.includes("syncing") ? "saving"
+    : localSaves.ids.size ? "local" : statuses.includes("syncing") ? "saving"
     : statuses.includes("pending") ? "pending" : null;
   const syncActivityAction = recoveredTimers ? () => {
     const row = tableRef.current?.querySelector<HTMLElement>(window.matchMedia("(min-width: 768px)").matches?"[data-desktop-pending-timer-row]":"[data-mobile-pending-timer-row]");
@@ -9312,6 +9317,7 @@ function OwnerController({
 
   return (
     <TrackingFreshnessContext.Provider value={nativeTracking ? { state: trackingFreshness, checkedAt: lastSyncTime } : null}>
+    <LocalSavesContext.Provider value={localSaves}>
     <SyncActivityContext.Provider value={syncActivity}>
     <SyncActivityActionContext.Provider value={syncActivityAction}>
     <EntryViewContext.Provider value={entryView}>
@@ -9802,6 +9808,7 @@ function OwnerController({
     </EntryViewContext.Provider>
     </SyncActivityActionContext.Provider>
     </SyncActivityContext.Provider>
+    </LocalSavesContext.Provider>
     </TrackingFreshnessContext.Provider>
   );
 }

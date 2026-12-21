@@ -1,6 +1,7 @@
 "use client";
 import * as React from "react";
 import { followsRunningTimer, matchesSavedVersion, mergeEntryIntent } from "@/lib/device-sync/saved-version";
+import { LocalSavesContext } from "@/contexts/sync-activity-context";
 import { auditTimer } from "@/lib/timer-audit";
 import type { EntryVersion, ProtectedVersion } from "@/lib/device-sync/model";
 import type { Project, Tag } from "@/types";
@@ -19,6 +20,8 @@ type Props = {
 };
 /** Show competing choices together; standalone drafts can also be discarded. */
 export function EntryConflictGroup({rows,competingStarts,comparisonKey,projects,tags,timeZone,fullscreen=false,table,busy,error,inspect,choose,discard,initialSnapshot}:Props) {
+  const localSaves = React.useContext(LocalSavesContext);
+  const localOnly = rows.every(row => localSaves.copies.has(row.id)) && !busy && !error;
   const [snapshot,setSnapshot]=React.useState<ConflictSnapshot|null>(initialSnapshot??null);
   const [loadError,setLoadError]=React.useState("");
   const [revision,reload]=React.useReducer(n=>n+1,0);
@@ -27,10 +30,11 @@ export function EntryConflictGroup({rows,competingStarts,comparisonKey,projects,
   const inspectRef=React.useRef(inspect);inspectRef.current=inspect;
   const signature=JSON.stringify(rows.map(row=>[row.id,row.version,row.value]));
   React.useEffect(()=>{
+    if (localOnly) return;
     let active=true;setLoadError("");
     void inspectRef.current().then(value=>{if(active)setSnapshot(value);},failure=>{if(active)setLoadError(failure instanceof Error?failure.message:"Could not load entries.");});
     return()=>{active=false;};
-  },[signature,revision,comparisonKey]);
+  },[signature,revision,comparisonKey,localOnly]);
   const running=rows.some(row=>row.value?.stop===null);
   const saved=React.useMemo(()=>{
     const alternatives=running&&snapshot?.current?[snapshot.current]:snapshot?.saved??[];
@@ -104,6 +108,17 @@ export function EntryConflictGroup({rows,competingStarts,comparisonKey,projects,
     try {if(!await discard(rows))reload();}
     finally {setChoosing(false);}
   };
+  if (localOnly && !snapshot && !choosing) {
+    return <>{rows.map(row => {
+      const label = row.value ? "Saved locally" : "Deletion saved locally";
+      const value = row.value ?? row.base;
+      const mobile = <PendingTimerRow key={row.id} {...{value,projects,tags,timeZone,label}}/>;
+      return table ? <React.Fragment key={row.id}>
+        <TableRow className="md:hidden"><TableCell colSpan={9} className="max-w-0 whitespace-normal p-0">{mobile}</TableCell></TableRow>
+        <PendingTimerTableRow protectionId={row.id} {...{value,projects,tags,timeZone,fullscreen,label}} busy={false} conflict={false}/>
+      </React.Fragment> : mobile;
+    })}</>;
+  }
   const onDiscard=!conflict&&!choosing?()=>void discardPending():undefined;
   const issue=loadError||error;
   const notice=<>{!snapshot&&!loadError&&<p role="status">Loading entries…</p>}{issue&&<p role="alert">{issue}</p>}{loadError&&<button type="button" className="mt-1 underline" onClick={reload}>Try again</button>}</>;

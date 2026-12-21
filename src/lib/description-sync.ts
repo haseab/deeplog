@@ -21,6 +21,7 @@ export interface DescriptionDraft {
   // Original entry time allows timeline navigation after deletion in Toggl.
   start?: string;
   error?: string;
+  connectionLost?: boolean;
   // Kept before sending, so an ambiguous timeout can be reconciled on the next attempt.
   sent?: string;
   // Retain uncertain attempts until an acknowledgement, including newer typing.

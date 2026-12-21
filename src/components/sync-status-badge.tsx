@@ -10,6 +10,7 @@ import { cn } from "@/lib/utils";
 import {
   AlertCircle,
   CheckCircle2,
+  HardDrive,
   RefreshCw,
   Square,
   WifiOff,
@@ -56,7 +57,13 @@ export function SyncStatusBadge({
   }, []);
   const [isHovered, setIsHovered] = React.useState(false);
   const getStatusConfig = () => {
-    if (!online || waitingWrites) return {
+    if (activity === "local") return {
+      icon: HardDrive, text: compact ? "Local" : "Saved locally",
+      color: "text-muted-foreground", bgColor: "bg-muted/30", borderColor: "border-border",
+      description: "Changes are on this device. Keep this tab open while DeepLog checks for a connection.",
+      animate: false,
+    };
+    if ((!online || waitingWrites) && activity !== "failed") return {
       icon: WifiOff, text: waitingWrites ? "Waiting to sync" : "Offline",
       color: "text-amber-700 dark:text-amber-400", bgColor: "bg-amber-50 dark:bg-amber-900/20", borderColor: "border-amber-200 dark:border-amber-800",
       description: "Local changes are kept in this open tab and sync when the connection returns. Keep the tab open until saved.", animate: false,

@@ -2,6 +2,16 @@ import { auditTimer } from "./timer-audit";
 // Keep unsent writes attached to their optimistic UI transaction in this tab.
 // A request that may have reached the server is retried only with native
 // DeepLog's stable idempotency key. Direct Toggl writes are never replayed.
+export function connectionLost(error: unknown) {
+  return (error instanceof Error || error instanceof DOMException) && (error.name === "TimeoutError" ||
+    /^(signal timed out|failed to fetch|load failed|networkerror|network request failed|the operation timed out)/i.test(error.message));
+}
+
+export function writeSignal(caller?: AbortSignal | null) {
+  const timeout = AbortSignal.timeout(12000);
+  return caller ? AbortSignal.any([caller, timeout]) : timeout;
+}
+
 let waiting = 0;
 const listeners = new Set<() => void>();
 export const subscribeOfflineWrites = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };

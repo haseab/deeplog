@@ -9,6 +9,8 @@ import { apiFetch, togglRetryAt } from "@/lib/api-fetch";
 import { TogglRateLimitError } from "@/lib/toggl-rate-limit";
 
 import * as React from "react";
+import { LocalSavesContext } from "./sync-activity-context";
+import { connectionLost } from "@/lib/offline-writes";
 import { createPortal } from "react-dom";
 import { deepLogFrontendHost } from "@/lib/frontend-runtime";
 import { ReviewControlsContext } from "./review-controls-context";
@@ -353,7 +355,8 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
             notifySynced(id, result.remote!);
           }
         } catch (error) {
-          await changeDraft(draft.key, current => current && current.status !== "conflict" ? { ...current, status: "error", attempts: (current.attempts ?? 0) + 1, retryAt: error instanceof TogglRateLimitError ? error.retryAt : Date.now() + Math.min(300000, 30000 * 2 ** (current.attempts ?? 0)), error: error instanceof Error ? error.message : "Waiting to retry" } : current);
+          await changeDraft(draft.key, current => current && current.status !== "conflict" ? { ...current, status: "error", connectionLost: connectionLost(error),
+            attempts: (current.attempts ?? 0) + 1, retryAt: error instanceof TogglRateLimitError ? error.retryAt : Date.now() + Math.min(300000, 30000 * 2 ** (current.attempts ?? 0)), error: connectionLost(error) ? "Waiting for a connection" : error instanceof Error ? error.message : "Waiting to retry" } : current);
           if (error instanceof TogglRateLimitError) break;
         } finally {
           setSyncing(old => { const next = new Set(old); next.delete(id); return next; });
@@ -755,7 +758,11 @@ export function DescriptionDraftIcon({ entryId, rowStatus, onRetry, onOpen, show
   let title: string;
   let icon: React.ReactNode;
   let action: (() => void) | undefined;
-  if (warning) {
+  const local = React.useContext(LocalSavesContext).ids.has(entryId);
+  if (local) {
+    title = "Saved locally";
+    icon = <HardDrive className="h-4 w-4 text-muted-foreground" />;
+  } else if (warning) {
     title = draft.status === "conflict" ? "Description conflict — click to resolve" :
       draft.error?.startsWith("NOT SAVED") ? draft.error : `Saved locally · ${draft.error ?? "Description sync failed"}`;
     icon = <AlertTriangle className="h-4 w-4 text-amber-500" />;
@@ -777,7 +784,7 @@ export function DescriptionDraftIcon({ entryId, rowStatus, onRetry, onOpen, show
   } else {
     return null;
   }
-  const label = warning || rowStatus === "error" ? "Not saved · Retry" : syncing || rowStatus === "syncing" ? "Saving…" : descriptionPending || rowStatus === "pending" ? "Pending" : "Saved";
+  const label = local ? "Saved locally" : warning || rowStatus === "error" ? "Not saved · Retry" : syncing || rowStatus === "syncing" ? "Saving…" : descriptionPending || rowStatus === "pending" ? "Pending" : "Saved";
   const content = <>{icon}{showLabel && <span className="text-xs">{label}</span>}</>;
   return action ? <button type="button" title={title} aria-label={title} onClick={e => { e.stopPropagation(); action(); }} className={`inline-flex shrink-0 items-center gap-1 p-0.5 ${showLabel ? "min-h-11 px-2" : ""}`}>{content}</button> :
     <span title={title} aria-label={title} className="inline-flex shrink-0 items-center gap-1 p-0.5">{content}</span>;

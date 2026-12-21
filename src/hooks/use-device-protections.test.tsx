@@ -298,3 +298,14 @@ it.each(["running", "stopped", "edited", "uncertain"] as const)(
     }
   },
 );
+
+it("keeps a persisted timer through a ledger timeout and checks again on reconnect", async () => {
+  vi.mocked(fetch).mockRejectedValueOnce(new DOMException("signal timed out", "TimeoutError"));
+  const row = captureProtection(namespace, value.id, entryVersion(value), null);
+  await act(async () => root.render(<Host entries={[]} statuses={new Map()}/>));
+  expect(output.unavailable).toBe(true);
+  expect(output.error).toBe("");
+  expect(output.versions.some(copy => copy.id === row.id)).toBe(true);
+  await act(async () => { window.dispatchEvent(new Event("online")); });
+  expect(output.unavailable).toBe(false);
+});

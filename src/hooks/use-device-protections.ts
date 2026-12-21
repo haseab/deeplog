@@ -1,5 +1,6 @@
 "use client";
 import * as React from "react";
+import { connectionLost } from "@/lib/offline-writes";
 import { observeDeviceAcknowledgements } from "@/lib/device-sync/acknowledged-writes";
 import { observeEditOwner, recoverWithOwnerLock, restoredCopies } from "@/lib/device-sync/edit-owner";
 import { canCheckEdit, reconcileEdit } from "@/lib/device-sync/reconcile-edit";
@@ -18,6 +19,7 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
   const [remoteVersions,setRemoteVersions]=React.useState<ProtectedVersion[]>([]);
   const [remote,setRemote]=React.useState<SharedProtection[]>([]);
   const [waitingFor,setWaitingFor]=React.useState(0);
+  const [unavailable,setUnavailable]=React.useState(true);
   const [error,setError]=React.useState("");
   const [busy,setBusy]=React.useState(false);
   const [checking,setChecking]=React.useState(false);
@@ -26,7 +28,7 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
   const published=React.useRef(new Map<string,string>());
   const live=React.useRef({account,encode,release,statuses});live.current={account,encode,release,statuses};
   const namespace=account?`${browserTrackingBackend()}:${account}`:"";
-  React.useLayoutEffect(()=>{setProtectionAccount(account);selectBaselineAccount(namespace);seen.current.clear();setRemoteVersions([]);setRemote([]);published.current.clear();},[account,namespace]);
+  React.useLayoutEffect(()=>{setUnavailable(true);setProtectionAccount(account);selectBaselineAccount(namespace);seen.current.clear();setRemoteVersions([]);setRemote([]);published.current.clear();},[account,namespace]);
   const refresh=React.useCallback(()=>{
     if(!namespace){setVersions([]);setRemote([]);setRemoteVersions([]);setWaitingFor(0);return;}
     try {
@@ -172,9 +174,14 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
           }
           for (const key of checked.keys()) if (!active.has(key)) checked.delete(key);
         }
-        if(!disposed){setError("");refresh();}
+        if(!disposed){setUnavailable(false);setError("");refresh();}
       }
-      catch(e){if(!disposed)setError(e instanceof Error?e.message:"Timer protection could not sync.");}
+      catch(e){
+        if (!disposed) {
+          setUnavailable(connectionLost(e));
+          if (!connectionLost(e)) setError(e instanceof Error ? e.message : "Timer protection could not sync.");
+        }
+      }
       finally{if(!disposed)setReviewed(checkingKey);inflight=false;if(queued&&!disposed){queued=false;queueMicrotask(()=>void run());}}
     };
     const changed=()=>refresh();
@@ -242,5 +249,5 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
     catch(e){setError(e instanceof Error?e.message:"Could not check device sync.");}
     finally{checkingRef.current=false;setChecking(false);}
   };
-  return {account,cancelSplitPreview,displayStatuses,versions,remote,remoteVersions,chooseBatch:choosePendingBatch,claim:claimPendingVersion,resolveRemote:discardPendingVersion,waitingFor,error,busy,resolve,discardSaved,checkSync,checking,device:account?syncDevice():""};
+  return {account,unavailable,cancelSplitPreview,displayStatuses,versions,remote,remoteVersions,chooseBatch:choosePendingBatch,claim:claimPendingVersion,resolveRemote:discardPendingVersion,waitingFor,error,busy,resolve,discardSaved,checkSync,checking,device:account?syncDevice():""};
 }

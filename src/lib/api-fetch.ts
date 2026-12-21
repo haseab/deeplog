@@ -6,7 +6,7 @@ import { entryWriteOrder, nextEntryOperationSequence } from "./entry-operation-o
 import { deviceAcknowledgements, observeDeviceAcknowledgements, publishDeviceAcknowledgements } from "./device-sync/acknowledged-writes";
 import { acknowledgeDeletions,baseline } from "./device-sync/local";
 import { acknowledgeEntries, baselineReadVersion, observeEntries, observeCurrent, syncDevice, syncWriter } from "./device-sync/local";
-import { connectedWrite } from "./offline-writes";
+import { connectedWrite, writeSignal } from "./offline-writes";
 import { browserTrackingBackend, DEEPLOG_SIGN_IN_REQUIRED_EVENT, TRACKING_BACKEND_HEADER } from "./tracking-backend";
 import { toast } from "./toast";
 import { TOGGL_RATE_LIMIT_CODE, TOGGL_QUOTA_LIMIT_CODE, TogglRateLimitError, retryAfterSeconds } from "./toggl-rate-limit";
@@ -47,7 +47,7 @@ async function performApiFetch(input: string | URL | Request, init?: RequestInit
     if (lostStartResponse && traceDetails.requestId) {
       const receipt = await fetch("/api/time-entries/requests?requestId=" + encodeURIComponent(traceDetails.requestId), {
         headers: { [TRACKING_BACKEND_HEADER]: backend, "x-toggl-session-token": queuedToken ?? "" },
-        cache: "no-store", signal: init?.signal,
+        cache: "no-store", signal: writeSignal(init?.signal),
       });
       if (receipt.ok) {
         const { entry } = await receipt.json();
@@ -65,6 +65,10 @@ async function performApiFetch(input: string | URL | Request, init?: RequestInit
     let result: Response;
     progress?.("sending");
     const finishNetwork = isEntryWrite ? traceSaveStage("write.network", {...traceDetails, count: saveAttempt}) : undefined;
+    if (isEntryWrite && typeof window !== "undefined") {
+      const caller = protectedInit?.signal ?? (input instanceof Request ? input.signal : undefined);
+      protectedInit = { ...protectedInit, signal: writeSignal(caller) };
+    }
     try { result = await fetch(input instanceof Request ? input.clone() : input, protectedInit); finishNetwork?.("response", result.status); }
     catch(error) {
       lostStartResponse = backend === "deeplog" && method === "POST" && url === "/api/time-entries" &&

@@ -1,4 +1,8 @@
 // @vitest-environment jsdom
+import { LocalSavesContext } from "@/contexts/sync-activity-context";
+import { useLocalSaves } from "@/hooks/use-local-saves";
+import { SyncActivityContext } from "@/contexts/sync-activity-context";
+import { SyncStatusBadge } from "./sync-status-badge";
 import React,{act} from "react";
 import {createRoot,type Root} from "react-dom/client";
 import {afterEach,beforeEach,expect,it,vi} from "vitest";
@@ -420,4 +424,29 @@ it("recovers a single unsent switch at its original boundary",async()=>{
  await mount([start]);
  await choose();
  expect(JSON.parse(writes()[0][1].body).stopped_at).toBe(local.start);
+});
+
+it("keeps recovered timers quiet until a server comparison is possible", async () => {
+  const row = draft();
+  const sync = { ...state(), versions: [row], device: row.device };
+  function Tracker({ offline }: { offline: boolean }) {
+    const local = useLocalSaves(sync.versions, sync.device, new Map(), undefined, offline);
+    return <LocalSavesContext.Provider value={local}>
+      <SyncActivityContext.Provider value={local.ids.size ? "local" : null}>
+        <SyncStatusBadge status="synced"/>
+      </SyncActivityContext.Provider>
+      <PendingTimerVersions sync={sync} liveIds={new Map()} onRestored={vi.fn()}>
+        {render => <table><tbody>{render(row, { fullscreen: false })}</tbody></table>}
+      </PendingTimerVersions>
+    </LocalSavesContext.Provider>;
+  }
+  await act(async () => root.render(<Tracker offline/>));
+  expect(api).not.toHaveBeenCalled();
+  expect(node.textContent).toContain("Local activity");
+  expect(node.textContent).toContain("Saved locally");
+  expect(node.textContent).not.toMatch(/Loading entries|Discard|Save entry|Not saved/);
+  expect(node.querySelector(".animate-spin")).toBeNull();
+  await act(async () => root.render(<Tracker offline={false}/>));
+  expect(api).toHaveBeenCalled();
+  expect(node.textContent).toContain("Conflict");
 });
