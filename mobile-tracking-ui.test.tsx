@@ -457,3 +457,19 @@ it("opens the focused running timer with Enter without relying on browser defaul
   await React.act(async () => current.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
   expect(onEditCurrent).toHaveBeenCalledOnce(); expect(p.onStart).not.toHaveBeenCalled(); expect(p.onStop).not.toHaveBeenCalled();
 });
+
+it("counts a keyboard suggestion choice once without starting a timer", async () => {
+  const timer = { id: 101, description: "Maple notes", projectId: 31, tagIds: [], usageCount: 0 };
+  localStorage.setItem("deeplog_recent_timers", JSON.stringify([timer]));
+  const p = props();
+  await React.act(async () => root.render(<MobileTimeTracker {...p} />));
+  await click(button("Start timer"));
+  const input = document.querySelector("textarea")!;
+  await setInput(input, "Map");
+  await React.act(async () => {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  });
+  expect(input.value).toBe(timer.description);
+  expect(JSON.parse(localStorage.getItem("deeplog_recent_timers")!)).toEqual([{ ...timer, usageCount: 1 }]);
+  expect(p.onStart).not.toHaveBeenCalled();
+});

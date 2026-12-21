@@ -24,7 +24,7 @@ import { parseHumanDuration } from "@/lib/human-duration";
 import { MobileProjectChoices, MobileTagChoices } from "./mobile-entry-pickers";
 import { frequentMobileTimers, mobileHistoryKey } from "@/lib/mobile-recent-timers";
 import { descriptionCompletion } from "@/lib/description-sections";
-import { mobileTimerSuggestions } from "@/lib/mobile-timer-suggestions";
+import { mobileTimerSuggestions, recordMobileSuggestion } from "@/lib/mobile-timer-suggestions";
 import { useRecentTimerRevision } from "@/hooks/use-recent-timer-revision";
 import type { RecentTimerEntry } from "@/lib/recent-timers-cache";
 export type MobileTimerInput = {
@@ -139,6 +139,7 @@ export function MobileTimeTracker({
   const { visible: suggestions, scrollRef, onScroll } = useSuggestionPages(allSuggestions, JSON.stringify([open, manual, historyKey, description, descriptionFocused, picker, completion?.section, completion?.from]), highlighted, setHighlighted);
   const selectSuggestion = (suggestion: RecentTimerEntry) => {
     if (!completion) return;
+    recordMobileSuggestion(suggestion, completion.section);
     const sectionOnly = completion.section !== "activity";
     const next = sectionOnly
       ? description.slice(0, completion.from) + suggestion.description + description.slice(completion.to)
