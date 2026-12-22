@@ -26,6 +26,7 @@ import { frequentMobileTimers, mobileHistoryKey } from "@/lib/mobile-recent-time
 import { descriptionCompletion } from "@/lib/description-sections";
 import { mobileTimerSuggestions, recordMobileSuggestion } from "@/lib/mobile-timer-suggestions";
 import { useRecentTimerRevision } from "@/hooks/use-recent-timer-revision";
+import { MobileTimerLabel } from "./mobile-timer-label";
 import type { RecentTimerEntry } from "@/lib/recent-timers-cache";
 export type MobileTimerInput = {
   description: string;
@@ -294,8 +295,7 @@ export function MobileTimeTracker({
                   <p className="px-2 py-1 text-xs text-muted-foreground">{completion?.section === "item" ? "Description items" : completion?.section === "context" ? "Contexts" : description.trim() ? "Suggestions" : mobileRecents ? "Frequently used on mobile" : "Frequently used"}</p>
                   <div id="mobile-timer-suggestions" role="group" aria-label="Activity suggestions">
                     {suggestions.map((suggestion, index) => <button data-suggestion-index={index} key={JSON.stringify([suggestion.description, suggestion.projectId, suggestion.tagIds])} type="button" onPointerDown={event => event.preventDefault()} onMouseDown={event => event.preventDefault()} onClick={() => selectSuggestion(suggestion)} className={`flex min-h-11 w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left ${index === highlighted ? "bg-accent/60" : "hover:bg-accent/40"}`}>
-                      <span className="min-w-0 flex-1"><span className="block truncate text-sm">{suggestion.description}</span>{(completion?.section === "activity" || (completion?.section === "context" && projects.some(project => project.id === suggestion.projectId))) && <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"><span aria-hidden="true" className="size-2 shrink-0 rounded-full" style={{ backgroundColor: projects.find(p => p.id === suggestion.projectId)?.color || "#6b7280" }}/><span className="truncate">{projects.find(p => p.id === suggestion.projectId)?.name || "No Project"}</span></span>}</span>
-                    </button>)}
+                      <MobileTimerLabel suggestion={suggestion} section={completion?.section} projects={projects} tags={tags} /></button>)}
                     {!suggestions.length && <p className="px-2 py-2 text-xs text-muted-foreground">{description.trim() ? "New activity. Ready to start." : mobileRecents ? "Type to search all timers or start a new activity." : "Type an activity to get started."}</p>}
                   </div>
                 </>}

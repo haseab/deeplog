@@ -396,7 +396,15 @@ export const MobileEntryCard = React.forwardRef<MobileEntryCardHandle, Props>(
           }} className="mobile-entry-trigger flex min-h-[88px] min-w-0 flex-1 items-center gap-3 rounded-lg py-3 text-left focus-visible:outline-none">
             {!selectionMode && <span aria-hidden className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: entry.project_color || "#6b7280" }} />}
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-base font-semibold leading-6" style={{ color: entry.project_color || undefined }}>{entry.project_name || "No Project"}</span>
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span className="truncate text-base font-semibold leading-6" style={{ color: entry.project_color || undefined }}>{entry.project_name || "No Project"}</span>
+                {!expanded && entry.tags.length > 0 && (
+                  <span className="flex max-w-[55%] shrink-0 items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+                    <span className="truncate">{entry.tags[0]}</span>
+                    {entry.tags.length > 1 && <span className="shrink-0">+{entry.tags.length - 1}</span>}
+                  </span>
+                )}
+              </span>
               <span className={expanded ? "mobile-expanded-description mt-1 block whitespace-pre-wrap break-words text-base leading-6" : "mt-1 line-clamp-2 whitespace-normal break-words text-base leading-6"}>{text || "No description"}</span>
               {expanded && <span className="mt-1 block text-xs text-muted-foreground">{formatDateInTimeZone(entry.start, timeZone)} · {entry.tags.join(", ") || "No tags"}</span>}
             </span>
