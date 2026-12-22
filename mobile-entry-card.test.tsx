@@ -911,3 +911,16 @@ it("ranks an uncached exact match above popular prefixes, substrings and fuzzy m
   expect(search()[0].usageCount).toBe(1);
   expect(search()).toHaveLength(4);
 });
+
+it("summarizes tags in history and shows all tags in the editor suggestions", async () => {
+  const tags = ["Research", "Planning", "Review"].map((name, id) => ({ id: id + 1, name }));
+  const tagged = { ...entry, tags: tags.map(t => t.name), tag_ids: tags.map(t => t.id) };
+  await React.act(async () => root.render(<MobileEntryCard {...props()} entry={tagged} tags={tags} />));
+  const row = document.querySelector(".mobile-entry-trigger")!;
+  expect(row.textContent).toContain("Research+2");
+  expect(row.textContent).not.toContain("Planning");
+  await click("Edit entry");
+  await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 80)); });
+  const suggestion = document.querySelector('[aria-label="Description suggestions"] button')!;
+  for (const tag of tags) expect(suggestion.textContent).toContain(tag.name);
+});

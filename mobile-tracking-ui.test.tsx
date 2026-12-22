@@ -116,13 +116,18 @@ it("shows one prominent New action in the live dock and opens a draft without st
   expect(p.onStart).not.toHaveBeenCalled(); expect(p.onStop).not.toHaveBeenCalled();
 });
 
-it("selects frequent work into the draft without starting until submitted", async () => {
+it("distinguishes matching activities by tag and stages the selected tags until submitted", async () => {
   const p = props();
+  p.tags.push({ id: 52, name: "Planning" });
+  p.entries.push({ ...entry, id: 42, tags: ["Planning"], tag_ids: [52] });
   await React.act(async () => root.render(<MobileTimeTracker {...p} />));
   await click(button("Start timer"));
   expect(document.activeElement).toBe(document.querySelector("textarea"));
   await setInput(document.querySelector("textarea")!, "Example");
-  await click(document.querySelector("#mobile-timer-suggestions button")!);
+  const choices = [...document.querySelectorAll<HTMLButtonElement>("#mobile-timer-suggestions button")];
+  expect(choices).toHaveLength(2);
+  expect(choices.some(choice => choice.textContent?.includes("Planning"))).toBe(true);
+  await click(choices.find(choice => choice.textContent?.includes("Example tag"))!);
   expect(document.querySelector("textarea")?.value).toBe(entry.description);
   expect(p.onStart).not.toHaveBeenCalled();
   expect(document.activeElement).toBe(document.querySelector("textarea"));
@@ -224,7 +229,7 @@ it("ranks only mobile starts, breaks ties by recency and searches all timers on 
   await React.act(async () => root.render(<MobileTimeTracker {...props()} />));
   await click(button("Start timer"));
   const labels = () => [...document.querySelectorAll("#mobile-timer-suggestions button")].map(b => b.textContent);
-  expect(labels()).toEqual(["Frequent workExample project","LaterExample project","EarlierExample project"]);
+  expect(labels()).toEqual(["Frequent workExample projectExample tag","LaterExample projectExample tag","EarlierExample projectExample tag"]);
   await React.act(async () => updateMobileStart(key, 103));
   expect(labels()[0]).toContain("Later");
   await setInput(document.querySelector("textarea")!, "Frequent");
