@@ -498,14 +498,14 @@ public actor PageStore {
         return nil
     }
     public func missingPages(pendant:String,stream:String,oldest:UInt64,lastComplete:UInt64) throws -> MissingPages {
-        guard lastComplete>=oldest,lastComplete<UInt32.max else{return MissingPages(count:0,saved:0,first:nil,leadingGap:0)}
+        guard lastComplete>=oldest,lastComplete<UInt32.max else{return MissingPages(count:0,saved:0,first:nil,leadingGap:0,ranges:[])}
         let state=try read(pendant,stream)
         var stored=try rawPages(state)
         if let ack=state.acknowledged,ack>=oldest {stored.insert(oldest...ack)}
         let ranges=stored.missing(in:oldest...lastComplete)
         let missing=ranges.reduce(UInt64(0)){$0+$1.upperBound-$1.lowerBound+1}
         return MissingPages(count:missing,saved:lastComplete-oldest+1-missing,first:ranges.first?.lowerBound,
-            leadingGap:ranges.first.map{$0.upperBound-$0.lowerBound+1} ?? 0)
+            leadingGap:ranges.first.map{$0.upperBound-$0.lowerBound+1} ?? 0,ranges:ranges)
     }
     public func append(_ payload:Data,index:UInt64,pendant:String,stream:String) throws -> Bool {
         if case .rejected = Wire.storageReceipt(payload) {throw CustodyError.invalidPage}

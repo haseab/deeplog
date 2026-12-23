@@ -22,6 +22,7 @@ public struct ReplayCursor:Codable,Equatable,Sendable {
     public var completedAfterProvisionalZero:Bool {
         first==0 && goal>0 && observedCount==goal && !observed.ranges.contains(where:{$0.contains(0)})
     }
+    public var awaitingReplayObservations:Bool {!complete && !completedAfterProvisionalZero}
     public var nextPage:UInt64? {observed.missing(in:first...goal).first?.lowerBound}
     /// Only first observations within the frozen replay range advance backfill.
     @discardableResult public mutating func receive(_ page:UInt64,at now:Date)->Bool {
@@ -32,7 +33,17 @@ public struct ReplayCursor:Codable,Equatable,Sendable {
         guard page>=first,!observed.ranges.contains(where:{$0.contains(page)}) else{return false}
         observed.insert(page...page);observedCount += 1;lastProgressAt=now;return true
     }
-    public func stopReason(at now:Date,savesDrained:Bool)->String? {
+    public func stopReason(at now:Date,savesDrained:Bool,remainingMissing:[ClosedRange<UInt64>]?=nil)->String? {
+        // A local inventory says which bytes still need an attempt. Already saved
+        // ranges do not need another traversal. Errors prove an attempt, not custody.
+        if savesDrained,let remainingMissing {
+            let scoped=remainingMissing.compactMap { range -> ClosedRange<UInt64>? in
+                let low=max(first,range.lowerBound),high=min(goal,range.upperBound)
+                return low<=high ? low...high:nil
+            }
+            if (!scoped.isEmpty || !complete),
+               scoped.allSatisfy({observed.missing(in:$0).isEmpty}) {return "missing_ranges_checked"}
+        }
         if complete,savesDrained {return "range_replayed"}
         if now.timeIntervalSince(lastProgressAt)>=35 {return "no_forward_progress"}
         return nil
