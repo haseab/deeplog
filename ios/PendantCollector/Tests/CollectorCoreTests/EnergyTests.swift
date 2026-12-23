@@ -125,4 +125,17 @@ final class EnergyTests:XCTestCase {
         let complete=try await store.savedThrough(pendant:"example",stream:stream.id);XCTAssertEqual(complete,13)
         let safe=try await store.maximumAcknowledgement(pendant:"example",stream:stream.id,transcribed:13);XCTAssertNil(safe)
     }
+    func testBackgroundDrainCallbacksPublishNothingAndForegroundGetsFreshSnapshot() {
+        var gate=CollectorFeedbackGate(),publications=0
+        for event in 0..<10_000 {
+            if gate.permits(at:epoch.addingTimeInterval(Double(event)/20),inBackground:true,force:true) {publications+=1}
+        }
+        XCTAssertEqual(publications,0)
+        let opened=epoch.addingTimeInterval(500)
+        XCTAssertTrue(gate.permits(at:opened,inBackground:false,force:true))
+        for event in 1..<20 {XCTAssertFalse(gate.permits(at:opened.addingTimeInterval(Double(event)/20),inBackground:false))}
+        XCTAssertTrue(gate.permits(at:opened.addingTimeInterval(1),inBackground:false))
+        XCTAssertFalse(gate.permits(at:opened.addingTimeInterval(2),inBackground:true))
+    }
+
 }

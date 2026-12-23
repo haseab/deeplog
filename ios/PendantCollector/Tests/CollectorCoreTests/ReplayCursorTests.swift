@@ -9,6 +9,7 @@ final class ReplayCursorTests:XCTestCase {
         XCTAssertFalse(cursor.completedAfterProvisionalZero)
         cursor.receive(2,at:now)
         XCTAssertTrue(cursor.completedAfterProvisionalZero);XCTAssertFalse(cursor.complete)
+        XCTAssertFalse(cursor.awaitingReplayObservations)
     }
     func testLivePagesCannotCompleteOrKeepBackfillAlive() throws {
         var cursor=try XCTUnwrap(ReplayCursor(first:100,goal:199,at:now))
@@ -77,4 +78,49 @@ final class ReplayCursorTests:XCTestCase {
         cursor.receive(102,at:now);cursor.receive(1000,at:now)
         XCTAssertEqual(try JSONDecoder().decode(ReplayCursor.self,from:JSONEncoder().encode(cursor)),cursor)
     }
+    func testUnreadableGapStopsBeforeTraversingAlreadySavedTail() throws {
+        var cursor=try XCTUnwrap(ReplayCursor(first:100,goal:80_000,at:now))
+        for page:UInt64 in 100...611 {cursor.receive(page,at:now)}
+        XCTAssertFalse(cursor.complete)
+        XCTAssertNil(cursor.stopReason(at:now,savesDrained:false,remainingMissing:[100...611]))
+        XCTAssertEqual(cursor.stopReason(at:now,savesDrained:true,remainingMissing:[100...611]),"missing_ranges_checked")
+        XCTAssertEqual(cursor.observedCount,512)
+        XCTAssertNil(cursor.stopReason(at:now,savesDrained:true))
+    }
+    func testLaterMissingAudioMustStillBeAttemptedAndLiveTailCannotExtendReplay() throws {
+        var cursor=try XCTUnwrap(ReplayCursor(first:100,goal:1000,at:now))
+        for page:UInt64 in 100...104 {cursor.receive(page,at:now)}
+        XCTAssertNil(cursor.stopReason(at:now,savesDrained:true,remainingMissing:[100...104,800...801]))
+        cursor.receive(800,at:now)
+        XCTAssertNil(cursor.stopReason(at:now,savesDrained:true,remainingMissing:[100...104,800...801]))
+        cursor.receive(801,at:now);cursor.receive(5000,at:now)
+        XCTAssertEqual(cursor.stopReason(at:now,savesDrained:true,remainingMissing:[100...104,800...801,1001...5000]),"missing_ranges_checked")
+        XCTAssertFalse(cursor.complete)
+    }
+    func testAttemptedGapStillCannotAuthorizeDeletion() async throws {
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer{try? FileManager.default.removeItem(at:root)}
+        let store=try PageStore(root:root),stream=try await store.prepare(pendant:"example",first:100)
+        let payload=Wire.bytes(2,Wire.int(5,612)+Wire.bytes(6,Wire.int(2,1)))
+        _=try await store.append(payload,index:612,pendant:"example",stream:stream.id)
+        let missing=try await store.missingPages(pendant:"example",stream:stream.id,oldest:100,lastComplete:612)
+        XCTAssertEqual(missing.ranges,[100...611])
+        var cursor=try XCTUnwrap(ReplayCursor(first:100,goal:612,at:now))
+        for page:UInt64 in 100...611 {cursor.receive(page,at:now)}
+        XCTAssertEqual(cursor.stopReason(at:now,savesDrained:true,remainingMissing:missing.ranges),"missing_ranges_checked")
+        let acknowledgement=try await store.maximumAcknowledgement(pendant:"example",stream:stream.id,transcribed:612)
+        XCTAssertNil(acknowledgement)
+        let stillMissing=try await store.missingPages(pendant:"example",stream:stream.id,oldest:100,lastComplete:612)
+        XCTAssertEqual(stillMissing.count,512)
+        XCTAssertEqual(try Data(contentsOf:root.appendingPathComponent("example/"+stream.id+"/612.bin")),payload)
+    }
+
+    func testFullTraversalWithRemainingErrorsStillDefersThatGap() throws {
+        var cursor=try XCTUnwrap(ReplayCursor(first:100,goal:110,at:now))
+        for page:UInt64 in 100...110 {cursor.receive(page,at:now)}
+        XCTAssertTrue(cursor.complete)
+        XCTAssertEqual(cursor.stopReason(at:now,savesDrained:true,remainingMissing:[100...104]),"missing_ranges_checked")
+        XCTAssertEqual(cursor.stopReason(at:now,savesDrained:true,remainingMissing:[]),"range_replayed")
+    }
+
 }

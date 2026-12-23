@@ -159,4 +159,41 @@ final class GapRecoveryTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf:file),payload)
         XCTAssertTrue(FileManager.default.fileExists(atPath:bundle.file.path))
     }
+    func testAttemptedUnchangedGapBackoffPersistsAndLiveReceiptsDoNotResetIt() throws {
+        var recovery=configured(),date=now
+        for delay:TimeInterval in [300,900,3600,3600] {
+            XCTAssertTrue(recovery.begin(goal:1000,at:date))
+            recovery.received(page:2000,inserted:true,at:date)
+            recovery.finish(outcome:"missing_ranges_checked",at:date)
+            XCTAssertEqual(recovery.retryAt,date.addingTimeInterval(delay))
+            recovery=try JSONDecoder().decode(GapRecovery.self,from:JSONEncoder().encode(recovery))
+            recovery.observeGap(stream:"sample-stream",first:100,count:5,at:date)
+            XCTAssertFalse(recovery.mayBegin(at:date.addingTimeInterval(delay-1)))
+            date=date.addingTimeInterval(delay)
+        }
+        recovery.observeGap(stream:"sample-stream",first:101,count:4,at:date)
+        XCTAssertTrue(recovery.mayBegin(at:date));XCTAssertEqual(recovery.unsuccessfulPasses,0)
+    }
+
+    func testCheckedGapDoesNotRestartAnOngoingDurableTransfer() {
+        var recovery=configured()
+        recovery.begin(goal:1000,at:now)
+        recovery.finish(outcome:"missing_ranges_checked",at:now)
+        let later=now.addingTimeInterval(3600)
+        XCTAssertFalse(recovery.mayBegin(at:later,transferRunning:true))
+        XCTAssertFalse(recovery.mayBegin(at:later,transferRunning:true,traversalIncomplete:true,hasAdditionalMissing:true))
+        XCTAssertTrue(recovery.mayBegin(at:later,transferRunning:true,hasAdditionalMissing:true))
+        XCTAssertTrue(recovery.mayBegin(at:later,transferRunning:false))
+        recovery.observeGap(stream:"sample-stream",first:200,count:2,at:later)
+        XCTAssertTrue(recovery.mayBegin(at:later,transferRunning:true))
+    }
+
+    func testNormalUnreceivedTailIsNotAReplayableHole() {
+        var recovery=GapRecovery()
+        recovery.observeGap(stream:"sample-stream",first:nil,count:0,at:now)
+        XCTAssertFalse(recovery.mayBegin(at:now))
+        XCTAssertFalse(recovery.mayBegin(at:now,transferRunning:true,hasAdditionalMissing:true))
+        XCTAssertFalse(recovery.begin(goal:1000,at:now))
+    }
+
 }

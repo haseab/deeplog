@@ -33,4 +33,5 @@ public struct MissingPages:Sendable {
     public let saved:UInt64
     public let first:UInt64?
     public let leadingGap:UInt64
+    public let ranges:[ClosedRange<UInt64>]
 }

@@ -37,10 +37,15 @@ the missing range, first/highest verified receipts, duplicates, and firmware,
 parser and save errors. Diagnostics export includes the latest eight attempts
 and at most 32 recent page errors. Error replies are never counted as saved audio.
 For holes followed by saved pages, each batch replay has a frozen end page and a
-35-second forward-progress watchdog checked while the app has runtime. Healthy
-replays can exceed 45 minutes to reach newer recordings. Repeated identical
-page IDs do not extend the watchdog. Two unsuccessful
-attempts trigger 1, 2, 4, then 5-minute retry pauses. Retry state survives relaunch
+35-second forward-progress watchdog checked while the app has runtime. A retained prefix may still require one long traversal after reconnect; no
+selective page-read command is assumed. Repeated identical
+page IDs do not extend the watchdog. Two interrupted attempts trigger 1, 2, 4, then 5-minute retry pauses.
+A pass stops once all currently missing ranges within its frozen goal have been
+attempted, even when firmware errors leave them unreadable. It does not replay
+the saved tail merely to finish diagnostic coverage. Unchanged attempted gaps
+back off for 5, 15, then 60 minutes. While a durable batch transfer is running,
+a checked unchanged gap does not restart it; new holes can retry after the
+current traversal finishes, and natural reconnects retain normal recovery. Retry state survives relaunch
 and reconnect; a shrinking gap resets backoff. New microphone audio remains on the durable flash-page path.
 During pauses the pendant retains new recordings, while phone uploads and cloud
 transcription continue. Neither exhaustion nor a firmware error authorizes
@@ -69,7 +74,9 @@ Page ingestion reuses validated stream metadata in the store actor and creates c
 
 The transfer watchdog recognizes increasing page indices only after their saved bytes have been verified, including identical retained duplicates. Replaying a long retained prefix therefore does not restart every stall interval. Repeated identical indices still time out. The replay goal remains bounded until contiguous custody catches up, so continuing live pages beyond an unresolved hole cannot keep postponing recovery.
 
-The Pendant tab includes a rolling hour of phone-transfer receipts, with separate new-page and replay counts. Only successful page-store completions are counted; replay is not additional audio coverage. Minute bars support touch and VoiceOver inspection. History starts when tracking begins, persists locally in a bounded metadata file, and appears in diagnostic exports. UI updates are coalesced to one per second; history writes are limited to every five seconds plus background flushes. An abrupt termination can lose the most recent unflushed diagnostic counts without affecting stored audio.
+The Pendant tab includes a rolling hour of phone-transfer receipts, with separate new-page and replay counts. Only successful page-store completions are counted; replay is not additional audio coverage. Minute bars support touch and VoiceOver inspection. History starts when tracking begins, persists locally in a bounded metadata file, and appears in diagnostic exports. Transfer/save feedback is published at most once per second while foregrounded;
+background drain callbacks and verified duplicates do not publish per-record UI
+updates. Diagnostic counters and raw recording persistence continue. History writes are limited to every five seconds plus background flushes. An abrupt termination can lose the most recent unflushed diagnostic counts without affecting stored audio.
 
 Phone inventory counts the actual missing raw-page ranges, including holes, rather than treating every page after the contiguous checkpoint as absent. A cached interval inventory is updated only after successful raw writes. The active stream can package later contiguous saved ranges while retaining its original origin and missing prefix; late prefix pages can be packaged afterward. Contiguous upload/transcription acknowledgement gates still prevent release across gaps. Archived recovery copies retain prefix-only packaging. The main Pendant screen shows inventory, transfer bars, upload and processing status; explanations and recovery actions live under Details.
 

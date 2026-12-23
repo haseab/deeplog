@@ -34,3 +34,15 @@ public enum CollectorEnergy {
     public static func tailDelay(inBackground:Bool)->TimeInterval {inBackground ? 30:5}
     public static func batchPages(inBackground:Bool,backlog:UInt64)->Int {inBackground || backlog>96 ? 96:8}
 }
+
+/// Drain callbacks are not presentation events. Accessory work continues while
+/// backgrounded without waking the view graph for every saved or duplicate page.
+public struct CollectorFeedbackGate:Sendable {
+    private var publishedAt:Date?
+    public init() {}
+    public mutating func permits(at now:Date,inBackground:Bool,force:Bool=false)->Bool {
+        guard !inBackground else{return false}
+        guard force || publishedAt.map({now.timeIntervalSince($0)>=1}) ?? true else{return false}
+        publishedAt=now;return true
+    }
+}

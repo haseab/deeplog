@@ -45,8 +45,17 @@ public struct GapRecovery: Codable, Equatable, Sendable {
     public private(set) var rejectedCount = 0
     public init() {}
     public var last: GapReplay? { history.last }
-    public func mayBegin(at now: Date) -> Bool {
-        active == nil && (retryAt.map { now >= $0 } ?? true)
+    public func mayBegin(at now:Date,transferRunning:Bool=false,traversalIncomplete:Bool=false,hasAdditionalMissing:Bool=false)->Bool {
+        guard firstMissing != nil,missingCount>0,active == nil,(retryAt.map{now >= $0} ?? true) else{return false}
+        // Never restart a healthy stored transfer before its current range drains.
+        // An attempted unchanged gap can wait for a natural reconnect while the
+        // same transfer keeps collecting new durable recordings at the tail.
+        if transferRunning {
+            if traversalIncomplete {return false}
+            if !hasAdditionalMissing,last?.outcome == "missing_ranges_checked",
+               last?.firstMissing == firstMissing,last?.missingCount == missingCount {return false}
+        }
+        return true
     }
     public mutating func observeGap(stream: String, first: UInt64?, count: UInt64, at now: Date) {
         guard self.stream != stream || firstMissing != first || missingCount != count else { return }
@@ -99,8 +108,12 @@ public struct GapRecovery: Codable, Equatable, Sendable {
         history.append(pass); history = Array(history.suffix(8)); active = nil
         if outcome != "gap_changed" && outcome != "stream_changed" && outcome != "app_interrupted" {
             unsuccessfulPasses = min(unsuccessfulPasses + 1, 10)
-            // One immediate second attempt, then 1, 2, 4, 5 minute pauses.
-            if unsuccessfulPasses >= 2 {
+            if outcome == "missing_ranges_checked" {
+                // An unchanged attempted gap stays explicit. Keep live collection
+                // running while retries back off to five, fifteen and sixty minutes.
+                let delays:[TimeInterval]=[300,900,3600]
+                retryAt=now.addingTimeInterval(delays[min(unsuccessfulPasses-1,delays.count-1)])
+            }else if unsuccessfulPasses >= 2 {
                 retryAt = now.addingTimeInterval(min(300, 60 * pow(2, Double(unsuccessfulPasses - 2))))
             }
         }
