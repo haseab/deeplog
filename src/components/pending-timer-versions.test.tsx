@@ -450,3 +450,29 @@ it("keeps recovered timers quiet until a server comparison is possible", async (
   expect(api).toHaveBeenCalled();
   expect(node.textContent).toContain("Conflict");
 });
+
+it("keeps mobile Toggl saves out of idle desktop history while allowing explicit recovery",async()=>{
+ const sync=state();
+ sync.device=crypto.randomUUID();
+ const phone=crypto.randomUUID();
+ const stopped={...draft({...saved,stop:"2026-01-01T10:59:56Z",duration:3596}),device:phone};
+ const running={...draft({...current,id:-90},null),device:phone,dispatched:true};
+ sync.remoteVersions=[stopped,running];
+ sync.remote=sync.remoteVersions.map(sharedMetadata);
+ const render=()=>root.render(<PendingTimerVersions sync={sync} liveIds={new Map()} onRestored={()=>{}}>
+   {(renderRow,rows)=><section>{rows.map(row=>renderRow(row))}</section>}
+ </PendingTimerVersions>);
+ await act(async()=>render());
+ expect(node.textContent).not.toContain("Conflict");
+ expect(node.textContent).toContain("View sync details");
+ expect(api).not.toHaveBeenCalled();
+ await act(async()=>node.querySelector<HTMLButtonElement>("[data-timer-sync-notice] button")!.click());
+ expect(document.querySelectorAll("[data-entry-conflict-group]")).toHaveLength(2);
+ expect(sync.claim).not.toHaveBeenCalled();
+ expect(sync.resolveRemote).not.toHaveBeenCalled();
+ expect(writes()).toHaveLength(0);
+ sync.remoteVersions=[];sync.remote=[];
+ await act(async()=>render());
+ expect(node.querySelector("[data-timer-sync-notice]")).toBeNull();
+ expect(document.querySelector("[data-entry-conflict-group]")).toBeNull();
+});

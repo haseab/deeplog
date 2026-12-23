@@ -6,7 +6,7 @@ import { ReviewControlsContext } from "@/contexts/review-controls-context";
 import { Dialog,DialogContent,DialogHeader,DialogTitle,DialogDescription } from "./ui/dialog";
 import { Button } from "./ui/button";
 import { EntryConflictGroup,type ConflictSnapshot } from "./entry-conflict-group";
-import { conflictGroups } from "@/lib/device-sync/conflict-groups";
+import { conflictGroups, timelineRecoveries } from "@/lib/device-sync/conflict-groups";
 import { followsRunningTimer,changedFields,mergeEntryIntent,matchesSavedVersion,savedIntent } from "@/lib/device-sync/saved-version";
 import { apiFetch } from "@/lib/api-fetch";
 import { clearSaveFeedback, responseFailure } from "@/lib/save-feedback";
@@ -61,6 +61,8 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
   const resolvingIds=new Set([...resolvingGroups.values()].flatMap(group=>[...group.ids]));
   const hiddenEntries=new Set([...resolvingGroups.values()].flatMap(group=>[...group.ids].filter(id=>id<0&&id!==group.keepId)));
   const historyVersions=visibleVersions.filter(peer=>!resolvingIds.has(peer.entryId)&&!(hiddenRows.has(peer.id)&&hiddenSnapshots.current.get(peer.id)===signature(peer)));
+  const inlineVersions=timelineRecoveries(historyVersions,sync.device,browserTrackingBackend());
+  const otherBrowserOnly=historyVersions.some(row=>!inlineVersions.some(copy=>copy.id===row.id));
   const groups=conflictGroups(historyVersions);
   const competingStarts=groups.filter(group=>group.some(row=>row.value?.stop===null)).length>1;
   const currentEntry=loadedEntries.find(entry=>entry.id>0 && !entry.stop);
@@ -325,8 +327,8 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
     {localCount>0?`Review ${localCount} ${localCount===1?"timer":"timers"}`:sync.error?"Timer sync issue":count>0?"Changes on other browsers":"Device sync"}
   </Button>;
   return <>
-    {children&&children(renderRow,historyVersions,hiddenEntries)}
-    {children ? ((remoteGroups.length>0||sync.error)&&<div className="flex flex-wrap items-center gap-2 border-b px-4 py-3 text-sm text-muted-foreground" data-timer-sync-notice>{missingRemote>0&&<span>{missingRemote} unsaved {missingRemote===1?"timer":"timers"} on other browsers</span>}{sync.error&&<span role="status">{sync.error}</span>}<Button variant="ghost" size="sm" onClick={()=>setOpen(true)}>View sync details</Button></div>) : reviewControls?createPortal(control,reviewControls):control&&<div className={`${count===0&&!sync.error?"hidden sm:block ":""}fixed bottom-[calc(max(0.5rem,env(safe-area-inset-bottom))+7rem)] md:bottom-16 right-4 z-40 rounded-md border bg-background p-2 shadow-sm`} data-pending-timer-fallback>{control}</div>}
+    {children&&children(renderRow,inlineVersions,hiddenEntries)}
+    {children ? ((otherBrowserOnly||remoteGroups.length>0||sync.error)&&<div className="flex flex-wrap items-center gap-2 border-b px-4 py-3 text-sm text-muted-foreground" data-timer-sync-notice>{otherBrowserOnly&&<span>Pending changes on another browser</span>}{missingRemote>0&&<span>{missingRemote} unsaved {missingRemote===1?"timer":"timers"} on other browsers</span>}{sync.error&&<span role="status">{sync.error}</span>}<Button variant="ghost" size="sm" onClick={()=>setOpen(true)}>View sync details</Button></div>) : reviewControls?createPortal(control,reviewControls):control&&<div className={`${count===0&&!sync.error?"hidden sm:block ":""}fixed bottom-[calc(max(0.5rem,env(safe-area-inset-bottom))+7rem)] md:bottom-16 right-4 z-40 rounded-md border bg-background p-2 shadow-sm`} data-pending-timer-fallback>{control}</div>}
     <Dialog open={!!confirmCreation} onOpenChange={value=>{if(!value){confirmCreation?.(false);setConfirmCreation(null);}}}>
       <DialogContent><DialogHeader><DialogTitle>Create another timer?</DialogTitle>
         <DialogDescription>Toggl could not confirm whether the earlier timer was saved. Check Toggl before continuing. Creating this timer may duplicate that earlier save. Choosing a running timer also stops the current timer and keeps its recorded time in history.</DialogDescription>
@@ -336,7 +338,7 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
       </div></DialogContent>
     </Dialog>
     <Dialog open={open} onOpenChange={setOpen}><DialogContent className="max-h-[90dvh] overflow-y-auto p-0 sm:w-[calc(100%-3rem)] sm:max-w-3xl lg:max-w-5xl">
-      <DialogHeader className="px-5 pt-6"><DialogTitle>{localCount>0?"Conflicts":"Device sync"}</DialogTitle><DialogDescription>{localCount>0?"Choose the entry to keep in each outlined group. Choosing a running timer stops the current timer; its recorded time stays in history.":sync.remote.length>0?"This browser has no local changes to review. Unsaved timers are still stored in the browsers where they were edited.":"Your changes are saved. Check sync to refresh this browser."}</DialogDescription></DialogHeader>
+      <DialogHeader className="px-5 pt-6"><DialogTitle>{localCount>0&&!otherBrowserOnly?"Conflicts":"Device sync"}</DialogTitle><DialogDescription>{otherBrowserOnly?"Another browser may still be saving to Toggl. Review these copies if the save was interrupted. Choosing a running timer stops the current timer.":localCount>0?"Choose the entry to keep in each outlined group. Choosing a running timer stops the current timer; its recorded time stays in history.":sync.remote.length>0?"This browser has no local changes to review. Unsaved timers are still stored in the browsers where they were edited.":"Your changes are saved. Check sync to refresh this browser."}</DialogDescription></DialogHeader>
       {sync.error&&<p role="status" className="px-5 text-sm text-amber-700">{sync.error}</p>}
       {localCount>0&&<div className="divide-y border-y sm:space-y-3 sm:divide-y-0 sm:border-0 sm:px-5" data-pending-timer-rows>
         {groups.map(group=>renderRow(group[0]))}

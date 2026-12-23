@@ -1,5 +1,5 @@
 import {expect,it} from "vitest";
-import {conflictGroups} from "./conflict-groups";
+import {conflictGroups,timelineRecoveries} from "./conflict-groups";
 import type {ProtectedVersion} from "./model";
 const row=(id:string,entryId:number,running=false):ProtectedVersion=>({id,entryId,device:"example-device",version:1,state:"active",base:null,updatedAt:1,value:{id:entryId,start:"2026-01-01T10:00:00Z",stop:running?null:"2026-01-01T11:00:00Z",duration:running?-1:3600,description:id,project_id:null,tag_ids:[]}});
 it("groups all alternatives for an identity, including deletion",()=>{
@@ -34,4 +34,12 @@ it("uses operation identity even when two tabs allocate the same temporary numbe
  expect(conflictGroups([a,b])).toHaveLength(2);
  expect(conflictGroups([a,b].map(copy=>({...copy,createRequestId:"same"})))).toHaveLength(1);
  expect(conflictGroups([{...a,state:"resolved",version:2},a])).toHaveLength(0);
+});
+
+it("only promotes remote Toggl copies when this browser has a competing change",()=>{
+ const local=row("local",41), other={...row("other",41),device:"phone"};
+ const running={...row("running",-1,true),device:"phone"};
+ expect(timelineRecoveries([other,running],local.device,"toggl")).toEqual([]);
+ expect(timelineRecoveries([local,other,running],local.device,"toggl")).toEqual([local,other]);
+ expect(timelineRecoveries([other,running],local.device,"deeplog")).toEqual([other,running]);
 });

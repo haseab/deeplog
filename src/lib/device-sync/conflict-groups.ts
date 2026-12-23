@@ -31,3 +31,15 @@ export function conflictGroups(versions: ProtectedVersion[]): ProtectedVersion[]
     group.sort((a, b) => a.updatedAt - b.updatedAt || a.id.localeCompare(b.id)),
   );
 }
+
+/** A different browser can publish a backup before Toggl confirms its write.
+ * Keep those copies in device sync. Only show a comparison inline when this
+ * browser has an alternative for the same entry or creation request. */
+export function timelineRecoveries(
+  versions: ProtectedVersion[], device: string, backend: import("../tracking-backend").TrackingBackend,
+) {
+  if (backend !== "toggl" || !device || versions.every(row => row.device === device)) return versions;
+  return conflictGroups(versions)
+    .filter(group => group.some(row => row.device === device))
+    .flat();
+}
