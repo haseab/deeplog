@@ -18,6 +18,7 @@ import {entryVersion,type ProtectedVersion,type EntryVersion} from "@/lib/device
 import {syncWriter,captureProtection,localProtections,resolveLocal,forkRecoveryProtection} from "@/lib/device-sync/local";
 import { browserTrackingBackend } from "@/lib/tracking-backend";
 import { useDeviceProtections } from "@/hooks/use-device-protections";
+import { timelineRecoveries } from "@/lib/device-sync/conflict-groups";
 import { timerHistoryRows } from "@/lib/device-sync/history";
 import { PendingTimerVersions } from "./pending-timer-versions";
 import { isEncryptedDescription } from "@/lib/ai-summary";
@@ -6962,6 +6963,14 @@ function OwnerController({
     }
   }, [date, isRollingDateRange, specialMode]);
 
+  // A phone can suspend after saving to Toggl but before clearing its backup.
+  // Recheck the timeline once per new remote snapshot, using the focus guards.
+  const remoteTogglRevision = browserTrackingBackend() === "toggl"
+    ? deviceProtections.remoteVersions
+        .filter(row => row.device !== deviceProtections.device)
+        .map(row => row.id + ":" + row.version).sort().join(",")
+    : "";
+  const refreshedRemoteRevision = React.useRef("");
   // Refresh data when tab becomes visible or window gains focus (with debouncing)
   React.useEffect(() => {
     // Track if this is the initial mount
@@ -6970,8 +6979,13 @@ function OwnerController({
     const DEBOUNCE_DELAY = 3000; // Minimum 3 seconds between visibility/focus fetches
 
     // Wait a bit after mount before enabling auto-refresh
+    if (!remoteTogglRevision) refreshedRemoteRevision.current = "";
     const mountTimer = setTimeout(() => {
       isMounted = true;
+      if (remoteTogglRevision && refreshedRemoteRevision.current !== remoteTogglRevision &&
+          document.visibilityState === "visible" && navigator.onLine) {
+        debouncedFetch();
+      }
     }, 2000);
 
     const debouncedFetch = () => {
@@ -7024,6 +7038,7 @@ function OwnerController({
       lastFetchTime = now;
 
       if (date?.from && date?.to) {
+        refreshedRemoteRevision.current = remoteTogglRevision;
         // Silently refresh every page currently loaded so auto-sync does not
         // collapse the expanded result set back to the first page.
         void fetchData(false, true);
@@ -7063,6 +7078,7 @@ function OwnerController({
     isActionsMenuOpen,
     isTimeEditorOpen,
     nativeTracking,
+    remoteTogglRevision,
   ]);
 
   // Memoize expensive calculations
@@ -9290,7 +9306,11 @@ function OwnerController({
   );
   const statuses = [...displayStatuses.values()];
   const failedEntry = [...displayStatuses].find(([id, status]) => status === "error" && !localSaves.ids.has(id))?.[0];
-  const recoveredTimers = [...deviceProtections.versions,...deviceProtections.remoteVersions].some(row => !localSaves.copies.has(row.id) && !["pending","syncing"].includes(displayStatuses.get(row.entryId) ?? ""));
+  const timelineCopies = timelineRecoveries(
+    [...deviceProtections.versions, ...deviceProtections.remoteVersions],
+    deviceProtections.device, browserTrackingBackend(),
+  );
+  const recoveredTimers = timelineCopies.some(row => !localSaves.copies.has(row.id) && !["pending","syncing"].includes(displayStatuses.get(row.entryId) ?? ""));
   const syncActivity: SyncActivity = failedEntry !== undefined || recoveredTimers ? "failed"
     : localSaves.ids.size ? "local" : statuses.includes("syncing") ? "saving"
     : statuses.includes("pending") ? "pending" : null;
@@ -9498,7 +9518,7 @@ function OwnerController({
           <Button variant="ghost" className="h-8 rounded-lg text-xs font-normal text-muted-foreground" disabled={loading || contextBusy} onClick={() => { newerScroll.clearError(); void loadSpecialData(false, "newer").catch(() => {}); }}>Load newer entries</Button>
         </div>}
         {searchMode && appliedSearch && !loading && !timeEntries.length && <p className="py-6 text-center text-sm text-muted-foreground">{!appliedSearch ? "Choose your filters and search past entries." : hasMore ? "No matches in the entries checked so far. Load more to continue searching." : "No entries match these filters."}</p>}
-        {loading && !timeEntries.length && !deviceProtections.versions.length && !deviceProtections.remoteVersions.length ? (
+        {loading && !timeEntries.length && !timelineCopies.length ? (
           <div className="flex items-center justify-center py-20">
             <div className="flex flex-col items-center space-y-4">
               <div className="w-8 h-8 border-4 border-primary/30 border-t-primary rounded-full animate-spin" />
