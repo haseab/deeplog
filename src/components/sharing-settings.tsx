@@ -69,7 +69,7 @@ export function SharingSettings() {
   }
 
   return <section className="space-y-5 text-sm">
-    <h3 className="text-xl font-semibold">Sharing</h3>
+    <h3 className="text-xl font-semibold">Read-only history links</h3>
     <p>Anyone with the link can view your full tracking history, projects, descriptions,
       tags and live timers. They cannot edit entries or access settings.</p>
     <form className="space-y-4" onSubmit={event => { event.preventDefault(); void update(); }}>

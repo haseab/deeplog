@@ -1,0 +1,188 @@
+import { NextRequest } from "next/server";
+import { isEncryptedDescription } from "@/lib/ai-summary";
+import { ownerSettings } from "@/lib/auth/policy";
+import { togglFetch } from "@/lib/toggl-fetch";
+import { TogglRateLimitError } from "@/lib/toggl-rate-limit";
+import {
+  configuredTrackingClient,
+  trackingRequest,
+  trackingRoute,
+  trackingStore,
+} from "@/lib/tracking/runtime";
+import { shareHash, shareSecret, validSecret } from "@/lib/tracking/share";
+
+function reply(data: unknown, status = 200) {
+  return Response.json(data, { status, headers: { "Cache-Control": "private, no-store" } });
+}
+const fail = (error: string, status = 409) => reply({ error }, status);
+const ended = () => fail("This invitation or connection has ended.");
+const validId = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+
+// Exit the native compatibility gateway, but keep the shared credential queue.
+function external(token: string, path: string, init: RequestInit & { authorize?: () => Promise<void> } = {}) {
+  return trackingRequest.exit(() =>
+    togglFetch("https://track.toggl.com/api/v9/" + path, {
+      ...init,
+      cache: "no-store",
+      redirect: "error",
+      signal: AbortSignal.timeout(15000),
+      headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+    }),
+  );
+}
+
+export const POST = trackingRoute(async (request: NextRequest) => {
+  const settings = ownerSettings();
+  if (
+    request.headers.get("origin") !== settings.origin ||
+    !request.headers.get("content-type")?.startsWith("application/json")
+  )
+    return fail("Invalid request.", 403);
+  const body = await request.json().catch(() => null);
+  if (!body) return fail("Invalid request.", 400);
+  const store = await trackingStore();
+  const key = process.env.SUPABASE_SECRET_KEY;
+  if (!key) return fail("Shared tracking is unavailable.", 503);
+  const db = store?.client ?? configuredTrackingClient({ ...settings, key });
+  const token = request.headers.get("x-toggl-session-token")?.trim() || "";
+  const actor = store ? "owner" : token ? shareHash(token) : "";
+  async function rpc(action: string, args: object = {}) {
+    const { data, error } = await db.rpc("tracking_pair", {
+      p_owner: settings.ownerId,
+      p_actor: actor,
+      p_action: action,
+      p_args: args,
+    });
+    if (error) throw Error("Pair operation failed");
+    return data;
+  }
+  const { action, pair, source } = body;
+  try {
+    if (action === "preview" || action === "accept" || action === "decline") {
+      if (!validSecret(body.secret)) return ended();
+      const hash = shareHash(body.secret);
+      if (action === "decline") return (await rpc("decline", { hash })) ? reply(true) : ended();
+      const preview = await rpc("preview", { hash });
+      if (!preview) return ended();
+      if (action === "preview") return reply(preview);
+      if (store || !token || body.consent !== true)
+        return fail("Connect a Toggl account and confirm sharing.", 400);
+      const me = await external(token, "me");
+      if (!me.ok) return fail("Check your Toggl session key.", 401);
+      const { id: user, fullname: name } = await me.json();
+      const workspaces = await external(token, "workspaces");
+      const workspace = workspaces.ok ? (await workspaces.json())[0]?.id : null;
+      if (!validId(user) || !validId(workspace)) return fail("No Toggl workspace available.");
+      const connected = await rpc("accept", { hash, token, user, workspace, name });
+      return connected ? reply(connected) : fail("Invite used, expired or for the same account.");
+    }
+    if (!actor) return fail("Sign in first.", 401);
+    if (action === "invite" && store) {
+      const secret = shareSecret();
+      const expires = Date.parse(body.expires);
+      if (!(expires > Date.now())) return fail("Choose a future date and time.", 400);
+      const state = await rpc("invite", {
+        hash: shareHash(secret),
+        expires: new Date(expires).toISOString(),
+      });
+      return state
+        ? reply({ ...state, link: settings.origin + "/together#" + secret })
+        : fail("End your current connection first.");
+    }
+    if (action === "status") return reply(await rpc("status"));
+    if (typeof pair !== "string") return ended();
+    if (action === "disconnect") return (await rpc("disconnect", { pair })) ? reply(null) : ended();
+    if (action !== "save" || !validId(source)) return fail("Invalid entry.", 400);
+    const args = { pair, source, create: body.create === true };
+    const active = await rpc("active", { pair });
+    if (!active) return ended();
+    const authorize = async () => {
+      if (!(await rpc("active", { pair })) || Date.parse(active.expires) <= Date.now())
+        throw Error("Connection expired");
+    };
+    // Never accept the counterpart ID, text or time range from a caller.
+    const row = store
+      ? (await store.entries((q) => q.eq("legacy_id", source)))[0]
+      : await external(token, "me/time_entries/" + source, { authorize }).then((r) =>
+          r.ok ? r.json() : null,
+        );
+    if (row?.id !== source || !Number.isFinite(Date.parse(row.start)) || row.server_deleted_at)
+      return fail("Could not verify the saved entry.");
+    if (
+      !store &&
+      ((row.user_id ?? row.uid) !== active.user || (row.workspace_id ?? row.wid) !== active.workspace)
+    )
+      return fail("This timer is outside your connected workspace.", 403);
+    const entry = { description: row.description ?? "", start: row.start, stop: row.stop ?? null };
+    if (isEncryptedDescription(entry.description)) return fail("Encrypted descriptions cannot be shared.");
+    const expected = body.expected;
+    if (
+      expected &&
+      (expected.description !== entry.description ||
+        Math.floor(Date.parse(expected.start) / 1000) !== Math.floor(Date.parse(entry.start) / 1000) ||
+        (expected.stop ? Math.floor(Date.parse(expected.stop) / 1000) : null) !==
+          (entry.stop ? Math.floor(Date.parse(entry.stop) / 1000) : null))
+    )
+      return fail("Waiting for your changes to save.", 425);
+    const busy = () => fail("Your partner already has a timer running. Their timer was left alone.");
+    if (!store) {
+      const result = await rpc("native", { ...args, entry });
+      if (result?.busy) return busy();
+      return result ? reply(true) : ended();
+    }
+    const grant = await rpc("dispatch", args);
+    if (!grant) return ended();
+    if (grant.pending)
+      return fail("A previous share is unconfirmed. Check both timelines before continuing.");
+    const { workspace, target } = grant;
+    let dispatched = false;
+    try {
+      if (!grant.token || !validId(workspace)) return ended();
+      if (!entry.stop) {
+        const current = await external(grant.token, "me/time_entries/current", { authorize });
+        if (!current.ok) return fail("Could not check your partner’s current timer.");
+        const running = await current.json();
+        if (running && running.id !== target) return busy();
+      }
+      const duration = entry.stop
+        ? Math.floor((Date.parse(entry.stop) - Date.parse(entry.start)) / 1000)
+        : -1;
+      const response = await external(
+        grant.token,
+        "workspaces/" + workspace + "/time_entries" + (target ? "/" + target : ""),
+        {
+          method: target ? "PUT" : "POST",
+          authorize: async () => {
+            await authorize();
+            dispatched = true;
+          },
+          body: JSON.stringify(
+            target ? entry : { ...entry, duration, workspace_id: workspace, created_with: "deeplog" },
+          ),
+        },
+      );
+      if (!response.ok) {
+        if (response.status >= 400 && response.status < 500) dispatched = false;
+        return fail(
+          response.status === 401
+            ? "Your partner needs to reconnect Toggl."
+            : "Toggl did not confirm the shared save.",
+        );
+      }
+      const saved = await response.json();
+      if (
+        !validId(saved?.id) ||
+        (target ? saved.id !== target : !(await rpc("finish", { pair, source, target: saved.id })))
+      )
+        return fail("Could not confirm the link. Check both timelines.");
+      return reply(true);
+    } finally {
+      // A lost POST acknowledgement must never lead to an automatic duplicate.
+      if (!target && !dispatched) await rpc("release", { pair, source });
+    }
+  } catch (error) {
+    if (error instanceof TogglRateLimitError) return error.response();
+    return fail("Shared tracking could not confirm this action. Check both timelines.", 503);
+  }
+});

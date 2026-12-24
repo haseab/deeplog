@@ -1,3 +1,4 @@
+import { readPair,mirrorSavedEntries } from "./together";
 import { TRACKING_PUSH_ENABLED } from "./cross-device-sync";
 import { traceSaveStage } from "./save-trace";
 import {publishSaveFeedback,responseFailure,rememberResponseFailure,setSaveFeedbackScope} from "./save-feedback";
@@ -200,7 +201,8 @@ export function apiFetch(input:string|URL|Request,init?:RequestInit):Promise<Res
  if(!write)return observedApiFetch(input,init);
  const namespace=protectionNamespace();
  const token=typeof localStorage==="undefined"?null:localStorage.getItem("toggl_session_token");
- return entryWriteOrder.run(namespace,()=>{
+ const pair=readPair();
+ return entryWriteOrder.run(namespace,async()=>{
   if(protectionNamespace()!==namespace||(typeof localStorage!=="undefined"&&localStorage.getItem("toggl_session_token")!==token))throw new Error("Your tracking account changed before the operation started. Your draft is retained.");
   const headers=new Headers(init?.headers??(input instanceof Request?input.headers:undefined));
   headers.set("x-deeplog-operation-sequence",String(nextEntryOperationSequence(namespace)));
@@ -224,6 +226,10 @@ export function apiFetch(input:string|URL|Request,init?:RequestInit):Promise<Res
     } catch {/* The server validates malformed inputs. */}
    }
   }
-  return observedApiFetch(input,init);
+  const response=await observedApiFetch(input,init);
+  if(response.ok&&method!=="DELETE"&&pair?.connected&&readPair()?.pair===pair.pair){
+    try{await mirrorSavedEntries(pair,url,response);}catch{toast.error("Check your partner’s copy. Shared save unconfirmed.");}
+  }
+  return response;
  },init?.signal??(input instanceof Request?input.signal:undefined));
 }

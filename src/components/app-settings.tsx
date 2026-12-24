@@ -30,6 +30,8 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { PairSettings } from "./together";
+import { browserTrackingBackend } from "@/lib/tracking-backend";
 import { SharingSettings } from "@/components/sharing-settings";
 import { BbAnalyticsSettings } from "@/components/bb-analytics-settings";
 import { KeyboardShortcutSettings } from "@/components/keyboard-shortcut-settings";
@@ -483,7 +485,7 @@ export function AppSettings({
           {/* Content */}
           <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain">
             <div className="p-5 md:p-8">
-              {activeSection === "sharing" && <SharingSettings />}
+              {activeSection === "sharing" && <><PairSettings/>{browserTrackingBackend()==="deeplog"&&<SharingSettings />}</>}
               {activeSection === "shortcuts" && <KeyboardShortcutSettings />}
               {activeSection === "general" && (
                 <div className="space-y-6">

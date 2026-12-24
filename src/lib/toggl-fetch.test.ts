@@ -249,3 +249,12 @@ test("Request inputs and init header overrides share lanes across Toggl hosts", 
   await queue.fetch(new Request(url, auth()), auth("different-session"));
   assert.equal(mock.mock.callCount(), 2);
 });
+
+test("revoked temporary grants neither dispatch nor consume a session token", async t => {
+  const queue = new TogglRequestQueue();
+  t.mock.method(performance, "now", () => 0);
+  const mock = t.mock.method(globalThis, "fetch", async () => new Response());
+  await assert.rejects(queue.fetch(url,auth(),undefined,async()=>{ throw new Error("revoked"); }),/revoked/);
+  for(let i=0;i<8;i++)await queue.fetch(url,auth("session-a",AbortSignal.timeout(200)));
+  assert.equal(mock.mock.callCount(),8);
+});

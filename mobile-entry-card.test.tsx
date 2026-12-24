@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { setPair } from "./src/lib/together";
 import * as React from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -923,4 +924,32 @@ it("summarizes tags in history and shows all tags in the editor suggestions", as
   await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 80)); });
   const suggestion = document.querySelector('[aria-label="Description suggestions"] button')!;
   for (const tag of tags) expect(suggestion.textContent).toContain(tag.name);
+});
+
+it("offers shared saves beside snap only during a connection and submits the selected entry", async () => {
+  const p = props();
+  const onTimeSnap = vi.fn();
+  const send = vi.fn<(url:string, init:RequestInit)=>Promise<Response>>().mockResolvedValue(Response.json(true));
+  vi.stubGlobal("fetch", send);
+  vi.stubGlobal("ResizeObserver", class {observe(){} unobserve(){} disconnect(){}});
+  await React.act(async () => root.render(<MobileEntryCard {...p} onTimeSnap={onTimeSnap}/>));
+  await click("Edit entry");
+  const more = () => document.querySelector<HTMLButtonElement>('[aria-label="More save options"]');
+  expect(more()).toBeNull();
+  const expires = new Date(Date.now()+60000).toISOString();
+  try {
+    await React.act(async () => setPair({pair:"example",connected:true,expires,until:expires,entries:[]}));
+    expect(more()?.closest("[data-mobile-entry-footer]")?.textContent).toContain("Save & snap");
+    await React.act(async () => {
+      more()!.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}));
+    });
+    const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    expect(items.map(item=>item.textContent)).toEqual(["Save for both","Save & snap for both"]);
+    await React.act(async () => items[1].click());
+    expect(onTimeSnap).toHaveBeenCalledOnce();
+    expect(send).toHaveBeenCalledOnce();
+    expect(JSON.parse(String(send.mock.calls[0][1].body))).toMatchObject({action:"save",pair:"example",source:41,create:true});
+  } finally {
+    await React.act(async () => setPair(null));
+  }
 });

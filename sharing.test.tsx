@@ -223,3 +223,43 @@ it("filters shared rows by full description length even when the preview is coll
     expect(container.querySelector("table")?.textContent).toContain("Notes");
   }
 });
+
+it("requires consent for a temporary Toggl connection and strips the accepted invite", async () => {
+  const {default: Invitation} = await import("./src/app/together/page");
+  vi.useFakeTimers();
+  localStorage.setItem("toggl_session_token","fixture-session");
+  history.replaceState(null,"","/together#sample");
+  fetcher.mockResolvedValueOnce(Response.json({inviter:"Example owner",expires:new Date(Date.now()+60000),until:new Date(Date.now()+60000)}))
+    .mockResolvedValueOnce(Response.json({valid:true,user:{fullname:"Example guest"}}))
+    .mockResolvedValueOnce(Response.json({connected:true}));
+  try {
+    await act(async()=>root.render(<Invitation/>));
+    expect(fetcher.mock.calls[0][1].headers["x-toggl-session-token"]).toBeUndefined();
+    await act(async()=>{await vi.advanceTimersByTimeAsync(650);});
+    expect(container.textContent).toContain("Example owner");
+    expect(container.textContent).toContain("Example guest");
+    const accept=container.querySelector("button")!;
+    expect(accept.disabled).toBe(true);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    await act(async()=>container.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
+    await act(async()=>accept.click());
+    expect(JSON.parse(fetcher.mock.calls[2][1].body)).toEqual({secret:"sample",action:"accept",consent:true});
+    expect(location.hash).toBe("");
+    expect(container.textContent).toContain("Shared tracking connected");
+  }finally{
+    localStorage.clear();
+  }
+});
+
+it("mirrors confirmed edits to a newly linked entry but never shares an unrelated entry", async()=>{
+  const {setPair,mirrorSavedEntries}=await import("./src/lib/together");
+  const state={pair:"test",entries:[] as number[],expires:new Date(Date.now()+60000).toISOString(),connected:true,until:""};
+  setPair(state);
+  try{
+    fetcher.mockResolvedValueOnce(Response.json({...state,entries:[10]})).mockResolvedValueOnce(Response.json(true));
+    await mirrorSavedEntries(state,"/api/time-entries/align",Response.json({timeEntries:[{id:10},{id:15}]}));
+    expect(fetcher.mock.calls.map(([,init])=>JSON.parse(init.body))).toEqual([
+      {action:"status"},{action:"save",pair:"test",source:10,create:false}
+    ]);
+  }finally{setPair(null);}
+});

@@ -46,7 +46,7 @@ export class TogglRequestQueue {
   // Explicit spacing/cooldown overrides also support isolated transport tests.
   constructor(private readonly spacingMs?: number, private readonly cooldownMs?: number) {}
 
-  async fetch(input: string | URL | Request, init?: RequestInit, metrics?: { requestId?: string; queueWaitMs: number; networkMs: number; upstream: boolean }): Promise<Response> {
+  async fetch(input: string | URL | Request, init?: RequestInit, metrics?: { requestId?: string; queueWaitMs: number; networkMs: number; upstream: boolean }, authorize?: () => Promise<void>): Promise<Response> {
     const queuedAt = Date.now();
     const request = input instanceof Request ? input : undefined;
     const url = new URL(request?.url ?? String(input));
@@ -104,11 +104,18 @@ export class TogglRequestQueue {
       signal?.throwIfAborted();
       if (lane.budget) {
         let waitMs: number;
-        while ((waitMs = lane.budget.take()) > 0) {
+        while ((waitMs = lane.budget.waitTime()) > 0) {
           await delay(waitMs, undefined, { signal: signal ?? undefined });
           signal?.throwIfAborted();
         }
       }
+      // A temporary grant may have ended while waiting for the credential lane.
+      if (authorize) {
+        await authorize();
+        signal?.throwIfAborted();
+      }
+      // The exclusive lane still owns the available token.
+      lane.budget?.take();
       lane.nextStart = Date.now() + spacingMs;
       const networkStarted = Date.now();
       if (metrics) { metrics.queueWaitMs = networkStarted - queuedAt; metrics.upstream = true; }

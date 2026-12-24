@@ -14,9 +14,9 @@ export function createTogglFetch(
   metadata = new TogglMetadataCache(),
   log: (event: TogglRequestDiagnostic) => void = logTogglRequest,
 ) {
-  return async (input: string | URL | Request, options?: RequestInit & {expectedFields?:object}): Promise<Response> => {
+  return async (input: string | URL | Request, options?: RequestInit & {expectedFields?:object; authorize?:()=>Promise<void>}): Promise<Response> => {
     // Database preconditions must never be forwarded to external providers.
-    const {expectedFields,...init}=options??{};
+    const {expectedFields,authorize,...init}=options??{};
     const started = Date.now();
     const request = input instanceof Request ? input : undefined;
     const url = new URL(request?.url ?? String(input));
@@ -42,7 +42,7 @@ export function createTogglFetch(
         ? await metadata.get(`${credential}:${url.href}`, () => queue.fetch(input, {
             ...init, headers, signal: AbortSignal.timeout(15_000),
           }, event), signal, state => { event.cache = state; })
-        : await queue.fetch(input, init, event);
+        : await queue.fetch(input, init, event, authorize);
       event.status = response.status;
       event.outcome = "completed";
       if (isToggl) {

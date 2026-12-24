@@ -84,6 +84,19 @@ try:
     print("tracking-shares.sql: passed", flush=True)
     sql((root / "supabase/migrations/202612190002_tracking_viewers.sql").read_text())
     sql((root / "supabase/tests/tracking-viewers.sql").read_text())
+    # Disposable database adapters exercise lifecycle and deletion, not encryption.
+    sql("""CREATE SCHEMA vault;
+      CREATE TABLE vault.secrets(id uuid default gen_random_uuid() primary key, decrypted_secret text);
+      CREATE VIEW vault.decrypted_secrets AS SELECT * FROM vault.secrets;
+      CREATE FUNCTION vault.create_secret(text) RETURNS uuid LANGUAGE sql AS
+        $$ INSERT INTO vault.secrets(decrypted_secret) VALUES ($1) RETURNING id $$;
+      CREATE SCHEMA cron;
+      CREATE TABLE cron.job(command text);
+      CREATE FUNCTION cron.schedule(text,text,text) RETURNS bigint LANGUAGE sql AS
+        $$ INSERT INTO cron.job VALUES($3) RETURNING 1::bigint $$;""")
+    sql((root / "supabase/migrations/202612230001_tracking_together.sql").read_text())
+    sql((root / "supabase/tests/tracking-together.sql").read_text())
+    print("tracking-together.sql: passed", flush=True)
     # Race independent transactions for the last slot.
     viewer_owner = uuid.uuid4()
     sql(f"""INSERT INTO auth.users(id) VALUES ('{viewer_owner}');

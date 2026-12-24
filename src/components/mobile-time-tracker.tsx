@@ -1,5 +1,6 @@
 "use client";
 
+import { SharedSaveMenu } from "./together";
 import { useTrackerEditing } from "./tracker-editing";
 import * as React from "react";
 import { MOBILE_CREATE_EVENT } from "@/hooks/use-compact-tracker-keyboard";
@@ -29,6 +30,7 @@ import { useRecentTimerRevision } from "@/hooks/use-recent-timer-revision";
 import { MobileTimerLabel } from "./mobile-timer-label";
 import type { RecentTimerEntry } from "@/lib/recent-timers-cache";
 export type MobileTimerInput = {
+  pair?:string;
   description: string;
   projectId: number | null;
   tagIds: number[];
@@ -199,6 +201,8 @@ export function MobileTimeTracker({
     }
   }, [key, persistDraft, description, projectId, tagIds, minutes]);
   const viewport = useMobileDrawerViewport(open, true);
+  const share=React.useRef<string|undefined>(undefined);
+  const form=React.useRef<HTMLFormElement>(null);
   const start = (input: MobileTimerInput) => {
     if (launching.current || locked || !account) return;
     launching.current = true;
@@ -234,7 +238,7 @@ export function MobileTimeTracker({
             <DialogTitle className="text-base">{manual ? "Add past time" : "New timer"}</DialogTitle>
             <DialogDescription className="sr-only">{current && !manual ? "Starting a new timer stops the current one." : "Describe your activity or choose a suggestion."}</DialogDescription>
           </DialogHeader>
-          <form
+          <form ref={form}
             onKeyDown={event => {
               if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault(); event.stopPropagation(); event.currentTarget.requestSubmit();
@@ -250,7 +254,7 @@ export function MobileTimeTracker({
               }
               setError("");
               start(
-                { description, projectId, tagIds, minutes: manual ? seconds! / 60 : null },
+                { ...(share.current?{pair:share.current}:{}),description, projectId, tagIds, minutes: manual ? seconds! / 60 : null },
               );
             }}
             className="flex min-h-0 flex-1 flex-col gap-2"
@@ -302,10 +306,16 @@ export function MobileTimeTracker({
               {manual && <label className="mt-2 block space-y-1 text-sm"><span>Duration · ending now</span><input name="duration" aria-label="Duration" type="text" required value={minutes} onFocus={e => e.currentTarget.select()} onChange={e => setMinutes(e.target.value)} placeholder="30m or 1h 15m" className="h-10 w-full rounded-lg border bg-background px-3 text-base" /></label>}
             </div>
             {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-            <Button type="submit" disabled={!manual && checking} className="h-11 w-full shrink-0 gap-2 rounded-lg text-sm">
+            <div className="flex shrink-0 gap-2">
+            <Button type="submit" disabled={!manual && checking} className="h-11 flex-1 gap-2 rounded-lg text-sm">
               {manual ? <Check className="h-5 w-5" /> : <Play className="h-5 w-5 fill-current" />}
               {manual ? "Add entry" : current ? "Switch timer" : "Start timer"}
             </Button>
+            <SharedSaveMenu disabled={!manual&&checking} onSave={id=>{
+              share.current=id;
+              try{form.current?.requestSubmit();}finally{share.current=undefined;}
+            }}/>
+            </div>
           </form>
         </MobileDrawerContent>
       </Dialog>
