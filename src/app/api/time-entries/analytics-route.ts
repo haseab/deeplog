@@ -454,7 +454,8 @@ async function handlePOST(request: NextRequest) {
     const requireIdle = body._deeplog_require_idle === true;
     if (requireIdle && (nativeAction || previous_entry_id !== undefined))
       return rejectCreation("An independent start cannot replace another timer.", 400);
-    const protection = await protectEntryWrite(request,session,null,(!hasStop || previous_entry_id !== undefined || requireIdle) ? "start" : false,nativeAction);
+    const { verifyCurrent, ...protection } = await protectEntryWrite(request, session, null,
+      (!hasStop || previous_entry_id !== undefined || requireIdle) ? { start } : false, nativeAction);
     if (typeof start !== "string" || !Number.isFinite(Date.parse(start)))
       return rejectCreation("A valid start time is required", 400);
     if (
@@ -482,8 +483,9 @@ async function handlePOST(request: NextRequest) {
         // Its predecessor must still end at this timer's original start.
         // Legacy callers without an explicit predecessor use the current timer.
         const currentEntryResponse = await togglFetch(
-          `https://track.toggl.com/api/v9/me/time_entries/${previous_entry_id ?? "current"}`,
+          `https://track.toggl.com/api/v9/me/time_entries/${verifyCurrent ? "current" : previous_entry_id ?? "current"}`,
           {
+            cache: "no-store",
             headers: {
               Accept: "application/json",
               Authorization: `Bearer ${sessionToken}`,
@@ -501,6 +503,12 @@ async function handlePOST(request: NextRequest) {
         }
 
         const currentEntry = await currentEntryResponse.json();
+        // A historical entry lookup cannot prove which timer is running.
+        // Require explicit consent for the live predecessor under the start lock.
+        if (verifyCurrent && currentEntry !== null &&
+            (!Number.isSafeInteger(currentEntry?.id) || currentEntry.id <= 0 ||
+             currentEntry.stop !== null || !body._deeplog_current))
+          return rejectCreation("Review the running timer before starting another one.", 409);
         if (requireIdle && currentEntry !== null)
           return rejectCreation("Toggl already has a running timer. Your new entry is kept locally.", 409);
         if (!requireIdle && "_deeplog_current" in body) {

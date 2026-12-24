@@ -19,7 +19,7 @@ it("uses one authenticated RPC for both timer changes and allowlists local field
 it.each([{...body,_deeplog_current:undefined},{...body,entry_id:41},{...body,stop:"2026-01-01T12:00:00Z"}])("rejects missing comparisons and completed-timer requests before mutation",async value=>{
  const response=await POST(request(value));expect(response.status).toBe(400);expect(mock.rpc).not.toHaveBeenCalled();expect((await response.json()).code).toBe("DEEPLOG_CREATE_NOT_APPLIED");
 });
-it("routes session recovery through guarded Toggl writes",async()=>{mock.native=false;expect((await POST(request())).status).toBe(200);expect(mock.guard).toHaveBeenCalledWith(expect.anything(),expect.anything(),null,"start");expect(mock.external).toHaveBeenCalledWith({workspaceId:37},body);expect(mock.rpc).not.toHaveBeenCalled();});
+it("routes session recovery through guarded Toggl writes",async()=>{mock.native=false;expect((await POST(request())).status).toBe(200);expect(mock.guard).toHaveBeenCalledWith(expect.anything(),expect.anything(),null,{start:body.start});expect(mock.external).toHaveBeenCalledWith({workspaceId:37},body);expect(mock.rpc).not.toHaveBeenCalled();});
 it("only declares a definite rejection when storage confirms rollback",async()=>{
  mock.rpc.mockRejectedValueOnce(new TrackingError("Review changed timer",409));let response=await POST(request());expect(response.status).toBe(409);expect((await response.json()).code).toBe("DEEPLOG_CREATE_NOT_APPLIED");
  mock.rpc.mockRejectedValueOnce(new TrackingError("Unavailable",503));response=await POST(request());expect(response.status).toBe(503);expect((await response.json()).code).toBeUndefined();
