@@ -555,6 +555,13 @@ entry for the first time stops the partner's current timer at the shared start
 time. A newer timer or one in another workspace blocks the switch. Sharing a
 completed entry or editing a linked entry never switches another timer.
 
+When either person switches from a shared timer to a private timer in DeepLog,
+the other person gets a blank, unlinked timer at the shared stop time. Their
+own new timer takes precedence if they already switched. Stopping without
+starting another entry leaves both timers stopped. **Save for both** starts
+the new shared entry directly. An unconfirmed switch needs review before
+any further action.
+
 Press **U** on one selected entry to share it or unlink it. The row menu
 and mobile editor show **Share it** or **Unlink entry**. Unlink before
 editing a description privately. Both accounts keep their copies and future edits are

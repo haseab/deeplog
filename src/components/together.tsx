@@ -103,6 +103,7 @@ function SharedReviewDialog({state}: {state:Pair}) {
       {reviews.map(item=><div className="space-y-2 rounded-md border p-3 text-sm" key={item.operation}>
         <p className="font-medium">Entry {item.source} · {item.kind} {item.fields.join(", ")}</p>
         <p>{new Date(item.started).toLocaleString()}</p>
+        {item.kind === "continuation" && <p>Check that your partner’s private timer started when the shared timer ended.</p>}
         {item.kind === "switch" && item.snapshot?.start && <p>Check whether the previous timer stopped and the new one started at {new Date(item.snapshot.start).toLocaleString()}.</p>}
         {item.snapshot?.absorbed?.start && <p>Second entry · {new Date(item.snapshot.absorbed.start).toLocaleString()} to {item.snapshot.absorbed.stop ? new Date(item.snapshot.absorbed.stop).toLocaleString() : "running"}</p>}
         {item.kind !== "switch" && item.snapshot?.start && <p>Before the change · {new Date(item.snapshot.start).toLocaleString()} to {item.snapshot.stop ? new Date(item.snapshot.stop).toLocaleString() : "running"}</p>}
@@ -224,7 +225,7 @@ export function PairSettings() {
             <p>Sharing ends {new Date(state.expires).toLocaleString()}</p>
             {state.connected ? (
               <p className="text-muted-foreground">
-                Press U or choose Share it in the ••• menu. Sharing a running timer switches both accounts. Project changes apply only when exactly one active project matches by name. Matching tags are added to the other entry. Press U again or choose Unlink entry to keep both copies and edit them independently. Other shared entries stay connected.
+                Press U or choose Share it in the ••• menu. Sharing a running timer switches both accounts. Switching from a shared timer to a private one starts a blank private timer for your partner. Project changes apply only when exactly one active project matches by name. Matching tags are added to the other entry. Press U again or choose Unlink entry to keep both copies and edit them independently. Other shared entries stay connected.
               </p>
             ) : (
               <p className="text-muted-foreground">

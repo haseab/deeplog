@@ -100,6 +100,7 @@ try:
     sql((root / "supabase/migrations/202612240003_tracking_pair_transforms.sql").read_text())
     sql((root / "supabase/migrations/202612240004_tracking_pair_link.sql").read_text())
     sql((root / "supabase/migrations/202612240005_tracking_pair_safety.sql").read_text())
+    sql((root / "supabase/migrations/202612240006_tracking_pair_continuity.sql").read_text())
     sql((root / "supabase/tests/tracking-together.sql").read_text())
     print("tracking-together.sql: passed", flush=True)
     # Race independent transactions for the last slot.

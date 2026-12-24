@@ -362,3 +362,57 @@ it("alerts both sides of a rejected session without returning the guest key",asy
   expect(await (await call({action:"status"})).json()).toEqual({connected:true,pair:"test",reauthenticate:true});
   expect(fixture.rpc.mock.lastCall?.[1].p_action).toBe("expired");
 });
+
+const continuation = () => ({...save,create:false,operation:crypto.randomUUID(),fields:["stop"],continueAt:entry.stop});
+function prepareSwitch() {
+  fixture.rpc.mockResolvedValueOnce({data:active}).mockResolvedValueOnce({data:{recorded:true}})
+    .mockResolvedValueOnce({data:{target:33,workspace:17,token:"fixture"}});
+}
+const currentShared = {...row,id:33,stop:null};
+it("starts one unlinked private timer at the confirmed partner stop",async()=>{
+  prepareSwitch();
+  const replies=[currentShared,{id:33,stop:entry.stop},null,{id:34,start:entry.stop,stop:null}];
+  fixture.external.mockImplementation(async (_,init)=>{
+    await init.authorize();
+    return Response.json(replies.shift());
+  });
+  expect((await call(continuation())).ok).toBe(true);
+  expect(fixture.external.mock.calls.map(([,init])=>init.method)).toEqual(["GET","PUT","GET","POST"]);
+  expect(JSON.parse(fixture.external.mock.calls[1][1].body)).toEqual({stop:entry.stop});
+  expect(JSON.parse(fixture.external.mock.calls[3][1].body)).toEqual({
+    workspace_id:17,created_with:"deeplog",start:entry.stop,duration:-1,description:"",project_id:null,tag_ids:[],
+  });
+  expect(fixture.rpc.mock.calls.some(([,args])=>args.p_action==="finish")).toBe(false);
+  expect(fixture.rpc.mock.lastCall?.[1].p_action).toBe("done");
+});
+it.each([null, {id:44}])("leaves the partner alone if the shared timer is no longer current (%j)",async current=>{
+  prepareSwitch();
+  fixture.external.mockResolvedValueOnce(Response.json(current));
+  expect((await call(continuation())).ok).toBe(true);
+  expect(fixture.external).toHaveBeenCalledOnce();
+});
+it("does not displace a new partner timer between stop and start",async()=>{
+  prepareSwitch();
+  fixture.external.mockResolvedValueOnce(Response.json(currentShared))
+    .mockResolvedValueOnce(Response.json({id:33,stop:entry.stop})).mockResolvedValueOnce(Response.json({id:44}));
+  expect((await call(continuation())).ok).toBe(true);
+  expect(fixture.external.mock.calls.map(([,init])=>init.method)).toEqual(["GET","PUT","GET"]);
+});
+it("leaves a lost private start for review without replay",async()=>{
+  prepareSwitch();
+  fixture.external.mockResolvedValueOnce(Response.json(currentShared))
+    .mockResolvedValueOnce(Response.json({id:33,stop:entry.stop})).mockResolvedValueOnce(Response.json(null))
+    .mockRejectedValueOnce(Error("lost response"));
+  expect((await call(continuation())).status).toBe(503);
+  expect(fixture.external).toHaveBeenCalledTimes(4);
+  expect(fixture.rpc.mock.calls.some(([,args])=>args.p_action==="done")).toBe(false);
+});
+it("uses only the verified stop for the atomic native switch",async()=>{
+  fixture.owner=false;
+  fixture.external.mockResolvedValueOnce(Response.json(row));
+  const change=continuation();
+  expect((await call(change)).ok).toBe(true);
+  expect(fixture.rpc).toHaveBeenCalledWith("tracking_pair_continue",expect.objectContaining({
+    p_args:{pair:save.pair,source:save.source,operation:change.operation,patch:{stop:entry.stop}},
+  }));
+});

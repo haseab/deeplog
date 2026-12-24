@@ -197,7 +197,7 @@ async function observedApiFetch(input:string|URL|Request,init?:RequestInit):Prom
 }
 
 /** All entry writers share ordering, even outside the tracker/Undo queue. */
-export function apiFetch(input:string|URL|Request,init?:RequestInit):Promise<Response> {
+export function apiFetch(input:string|URL|Request,init?:RequestInit, sharingNextWith?:string):Promise<Response> {
  const url=input instanceof Request?input.url:String(input);
  const method=(init?.method??(input instanceof Request?input.method:"GET")).toUpperCase();
  const write=!["GET","HEAD","OPTIONS"].includes(method)&&/^(?:https?:\/\/[^/]+)?\/api\/time-entries(?:[/?]|$)/.test(url);
@@ -248,7 +248,7 @@ export function apiFetch(input:string|URL|Request,init?:RequestInit):Promise<Res
   const response=await observedApiFetch(input,init);
   if(response.ok && pair?.connected && readPair()?.pair===pair.pair){
     try {
-      if (method !== "DELETE") await mirrorSavedEntries(pair,url,response,init?.body,original);
+      if (method !== "DELETE") await mirrorSavedEntries(pair,url,response,init?.body,original,sharingNextWith);
       const uncertain = (action || method === "DELETE") && response.status !== 204 &&
         (await response.clone().json().catch(() => null))?.together === "unconfirmed";
       if (!uncertain) finish?.();

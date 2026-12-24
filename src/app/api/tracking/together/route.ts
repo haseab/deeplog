@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { isEncryptedDescription } from "@/lib/ai-summary";
 import { ownerSettings } from "@/lib/auth/policy";
+import { serializeTimerStart } from "@/lib/serialize-timer-start";
 import { togglFetch } from "@/lib/toggl-fetch";
 import { TogglRateLimitError } from "@/lib/toggl-rate-limit";
 import {
@@ -250,8 +251,12 @@ export const POST = trackingRoute(async (request: NextRequest) => {
       return fail("Waiting for your changes to save.", 425);
     const patch = partial ? Object.fromEntries(Object.entries(entry).filter(([name]) => fields.includes(name))) : entry;
     const identity = {pair, source, operation};
+    const continuing = partial && !!operation && fields.length === 1 && fields[0] === "stop" &&
+      typeof body.continueAt === "string";
+    if (continuing && (!entry.stop || Date.parse(entry.stop) !== Date.parse(body.continueAt)))
+      return fail("The switch time changed. Check both timelines.");
     if (partial && operation) {
-      const claim = await rpc("record", { ...identity, kind: "edit", fields, versions: body.versions ?? {} });
+      const claim = await rpc("record", { ...identity, kind: continuing ? "continuation" : "edit", fields, versions: body.versions ?? {} });
       if (claim?.completed) return reply(true);
       if (!claim?.recorded) return fail("A shared field changed or is awaiting review. Check both timelines.");
     }
@@ -262,6 +267,13 @@ export const POST = trackingRoute(async (request: NextRequest) => {
     };
     const busy = () => fail("Your partner already has a timer running. Their timer was left alone.");
     if (!store) {
+      if (continuing) {
+        const {data,error} = await db.rpc("tracking_pair_continue", {
+          p_owner: settings.ownerId, p_actor: actor, p_args: {...identity, patch:{stop:entry.stop}},
+        });
+        if (error || data !== true) return fail("Could not confirm the timer switch. Check both timelines.");
+        return complete();
+      }
       const project = matchProject ? await togglProject(token, active.workspace, projectId, authorize) : undefined;
       const names: string[] = [];
       if (matchTags && tagIds.length) {
@@ -288,6 +300,51 @@ export const POST = trackingRoute(async (request: NextRequest) => {
     let switchedFromPrevious = false;
     try {
       if (!grant.token || !validId(workspace)) return ended();
+      if (continuing && entry.stop) {
+        if (!validId(target) || !validId(active.user)) return ended();
+        const boundary = entry.stop;
+        const checkLink = async () => {
+          if (!await link(false, target) || !await rpc("verify",identity)) throw Error("Link changed");
+        };
+        const send = async (path:string, method = "GET", payload?:object) => {
+          const response = await external(grant.token,path,{
+            method, authorize:checkLink, ...(payload && {body:JSON.stringify(payload)}),
+          });
+          if (response.status === 401) await rpc("expired",{pair});
+          if (!response.ok) throw Error("Unconfirmed timer switch");
+          return response.json();
+        };
+        return await serializeTimerStart(active.user,async () => {
+          const currentPath = "me/time_entries/current";
+          const running = await send(currentPath);
+          // Never restart an idle account or replace a newer timer.
+          if (running === null || (validId(running?.id) && running.id !== target)) return complete();
+          if (running?.id !== target || running.stop != null || running.server_deleted_at ||
+              (running.user_id ?? running.uid) !== active.user ||
+              (running.workspace_id ?? running.wid) !== workspace ||
+              !(Date.parse(running.start) <= Date.parse(boundary))) return fail("Could not verify the shared timer.");
+          const base = "workspaces/" + workspace + "/time_entries";
+          const stopped = await send(base + "/" + target,"PUT",{stop:boundary});
+          // Toggl may normalize the timestamp to whole seconds. Start from
+          // its acknowledged value so both entries on this timeline touch.
+          if (stopped?.id !== target ||
+              Math.floor(Date.parse(stopped.stop)/1000) !== Math.floor(Date.parse(boundary)/1000))
+            return fail("Could not confirm the shared stop. Check both timelines.");
+          const latest = await send(currentPath);
+          if (latest !== null) {
+            if (validId(latest?.id) && latest.id !== target) return complete();
+            return fail("Check whether the shared timer stopped.");
+          }
+          const next = await send(base,"POST",{
+            workspace_id:workspace, created_with:"deeplog", start:stopped.stop, duration:-1,
+            description:"", project_id:null, tag_ids:[],
+          });
+          if (!validId(next?.id) || next.id === target || next.stop != null ||
+              Date.parse(next.start) !== Date.parse(stopped.stop))
+            return fail("Could not confirm the private timer. Check both timelines.");
+          return complete();
+        });
+      }
       // Finish lookup before stopping a predecessor. Omission preserves an
       // existing assignment on PUT and creates an unassigned entry on POST.
       if (matchProject) {
