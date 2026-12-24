@@ -10,6 +10,15 @@ import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuIte
 export function usePair() {
   return useSyncExternalStore(subscribePair, readPair, () => null);
 }
+
+// Only invalidate a memoized timeline row when its own link changes.
+export function useSharedEntry(entryId: number | null) {
+  return useSyncExternalStore(subscribePair, () => {
+    const pair = readPair();
+    return entryId !== null && !!pair?.connected && pair.entries.includes(entryId);
+  }, () => false);
+}
+
 export function PairMonitor() {
   const state = usePair();
   const waiting = !!state && !state.connected;

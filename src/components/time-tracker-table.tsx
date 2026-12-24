@@ -26,6 +26,7 @@ import { isEncryptedDescription } from "@/lib/ai-summary";
 import { completeRefresh, restoreTimeline, saveTimelinePage, saveTimelineChanges, validTimeline } from "@/lib/timeline-cache";
 import { trackerCacheScope, readTrackerCache, writeTrackerCache } from "@/lib/local-tracker-cache";
 import { saveForBoth } from "@/lib/together";
+import { useSharedEntry } from "./together";
 import { MobileEntryCard, type MobileEntryCardHandle } from "./mobile-entry-card";
 import { TrackerEditing, useTrackerEditing } from "./tracker-editing";
 import { MobileTimerDock, MobileTimeTracker } from "./mobile-time-tracker";
@@ -1639,6 +1640,7 @@ const MemoizedTableRow = React.memo(
     promptDescription?: boolean;
   }) {
     const editable = useTrackerEditing();
+    const shared = useSharedEntry(editable ? entry.id : null);
     useTrackerRender("row",{entry,selection:selectedCell,hover:hoveredRowIndex,sync:syncStatus,projects,tags:availableTags,layout:isFullscreen,callbacks:onDescriptionSave,neighbors:previousEntries});
     // Child cells may retain a callback from before a prepend or combine.
     // Ignore their captured index and drop events for removed entries.
@@ -1692,6 +1694,8 @@ const MemoizedTableRow = React.memo(
         {/* Mobile View */}
         {(mobileLayout || mobileEditing) && <TableRow
           data-entry-id={entry.id}
+          data-shared-entry={shared || undefined}
+          aria-description={shared ? "Shared in DeepLog Together" : undefined}
           onClickCapture={reviewPending}
           onDoubleClickCapture={reviewPending}
           onKeyDownCapture={reviewPending}
@@ -1746,6 +1750,8 @@ const MemoizedTableRow = React.memo(
         {/* Desktop View */}
         <TableRow
           data-entry-id={entry.id}
+          data-shared-entry={shared || undefined}
+          aria-description={shared ? "Shared in DeepLog Together" : undefined}
           data-keyboard-selected={selectedCell?.rowIndex === rowIndex || undefined}
           onClickCapture={reviewPending}
           onDoubleClickCapture={reviewPending}
