@@ -42,7 +42,9 @@ async function handlePATCH(
     // Native metadata patches compare only the touched fields under the row
     // lock. SQL still checks foreign snapshots for overlapping edits.
     const guarded=!!fields && !("start" in body || "stop" in body || "duration" in body) && !!(await trackingStore());
-    const protection = await protectEntryWrite(request, session, Number(id),false,false,guarded);
+    const stopOnly = typeof stop === "string" && Number.isFinite(Date.parse(stop)) &&
+      Object.keys(body).every(key => key === "stop" || key === "_deeplog_expected");
+    const protection = await protectEntryWrite(request, session, Number(id),stopOnly ? "stop" : false,false,guarded);
     const expected = expectedTiming(body);
     const writer = body._deeplog_writer;
     const sequence = body._deeplog_sequence;

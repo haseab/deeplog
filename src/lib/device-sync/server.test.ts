@@ -1,4 +1,4 @@
-import {beforeEach,afterEach,expect,it,vi} from "vitest";
+import {describe,beforeEach,afterEach,expect,it,vi} from "vitest";
 import {NextRequest} from "next/server";
 const mock=vi.hoisted(()=>({rpc:vi.fn(),upstream:vi.fn(),native:vi.fn<() => Promise<unknown>>(async()=>null)}));
 vi.mock("@supabase/supabase-js",()=>({createClient:()=>({rpc:mock.rpc})}));
@@ -230,4 +230,57 @@ it("only retires an automatically bounded start from a proven receipt with uncha
  })});
  const response=await pendingList(request("tracking/pending-versions",laptop));
  expect((await response.json()).versions).toEqual([other,edited]);
+});
+
+describe("Toggl timer boundaries with another browser's pending edit", () => {
+  const boundary = "2026-01-01T11:00:00Z";
+  const draft = {
+    id, device: phone, state: "active", version: 1, entryId: value.id, value: { ...value, project_id: 22 }, base: value, updatedAt: 1,
+  };
+  const switchTimer = () => startTimer(request("time-entries", laptop, "invented-session-b", {
+    start: boundary, previous_entry_id: value.id, _deeplog_current: value,
+  }));
+  const patch = (fields: object) => PATCH(request("time-entries/41", laptop, "invented-session-b", fields),
+    { params: Promise.resolve({id:"41"}) });
+
+  function publishDraft(snapshot: object | null) {
+    mock.rpc.mockImplementation(async name => ({error:null, data:name === "tracking_pending_versions"
+      ? {versions:snapshot ? [snapshot] : [], claimed:null}
+      : {ledger:id,sequence:0,devices:[],versions:[row]}}));
+    mock.upstream.mockImplementation(async (_url, init) => Response.json({
+      ...value, workspace_id:31, user_id:17,
+      ...(init.body ? JSON.parse(init.body) : {}), id:init.method==="POST" ? 42 : 41,
+    }));
+  }
+
+  it("stops the previous timer and starts its successor without writing or resolving the other project", async () => {
+    publishDraft(draft);
+    expect((await switchTimer()).status).toBe(201);
+    const writes=mock.upstream.mock.calls.filter(([,init])=>init.body);
+    expect(writes.map(([,init])=>init.method)).toEqual(["PUT","POST"]);
+    expect(JSON.parse(writes[0][1].body)).toEqual({stop:boundary});
+    expect(JSON.parse(writes[1][1].body).start).toBe(boundary);
+    expect(mock.rpc.mock.calls.every(([,args])=>["inspect","list"].includes(args.p_operation))).toBe(true);
+  });
+
+  it("allows a standalone stop but keeps mixed edits protected", async () => {
+    publishDraft(draft);
+    expect((await patch({stop:boundary,_deeplog_expected:{start:value.start,stop:null}})).status).toBe(200);
+    expect((await patch({stop:boundary,project_id:33})).status).toBe(409);
+    expect(mock.upstream.mock.calls.filter(([,init])=>init.body)).toHaveLength(1);
+  });
+
+  it.each([
+    ["missing snapshot",null],
+    ["different revision",{...draft,version:2}],
+    ["pending start change",{...draft,value:{...draft.value,start:"2026-01-01T09:59:00Z"}}],
+    ["pending stop",{...draft,value:{...draft.value,stop:boundary,duration:3600}}],
+    ["pending deletion",{...draft,value:null}],
+    ["missing baseline",{...draft,base:null}],
+    ["unchanged copy",{...draft,value}],
+  ])("still blocks a %s before making any Toggl request", async (_,snapshot) => {
+    publishDraft(snapshot);
+    expect((await switchTimer()).status).toBe(409);
+    expect(mock.upstream).not.toHaveBeenCalled();
+  });
 });
