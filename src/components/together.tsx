@@ -123,10 +123,12 @@ function SharedReviewDialog({state}: {state:Pair}) {
 }
 
 export function SharedSaveMenu({
+  label = "Save for both",
   onSave,
   snap,
   disabled,
 }: {
+  label?: string;
   onSave: (pair: string, snap: boolean) => void;
   snap?: boolean;
   disabled?: boolean;
@@ -149,7 +151,7 @@ export function SharedSaveMenu({
       <DropdownMenuContent align="end" side="top" className="z-[80] min-w-48 rounded-xl p-1.5 shadow-lg">
         <DropdownMenuItem className="min-h-11" onSelect={() => onSave(state.pair, false)}>
           <Users />
-          Save for both
+          {label}
         </DropdownMenuItem>
         {snap && (
           <DropdownMenuItem className="min-h-11" onSelect={() => onSave(state.pair, true)}>

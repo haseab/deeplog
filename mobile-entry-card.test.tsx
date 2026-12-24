@@ -944,7 +944,7 @@ it("offers shared saves beside snap only during a connection and submits the sel
       more()!.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}));
     });
     const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
-    expect(items.map(item=>item.textContent)).toEqual(["Save for both","Save & snap for both"]);
+    expect(items.map(item=>item.textContent)).toEqual(["Share it","Save & snap for both"]);
     await React.act(async () => items[1].click());
     expect(onTimeSnap).toHaveBeenCalledOnce();
     expect(send).toHaveBeenCalledOnce();
@@ -975,7 +975,8 @@ it("unlinks from the mobile editor without submitting or losing a private draft"
   }
 });
 
-it("shares the mobile draft from the same footer as Unlink entry", async () => {
+it("shares the edited draft through the menu without an extra footer row", async () => {
+  vi.stubGlobal("ResizeObserver", class {observe(){} unobserve(){} disconnect(){}});
   const p = props();
   const expires = new Date(Date.now()+60000).toISOString();
   const send = vi.fn().mockResolvedValue(Response.json(true));
@@ -985,7 +986,14 @@ it("shares the mobile draft from the same footer as Unlink entry", async () => {
     await React.act(async () => root.render(<MobileEntryCard {...p} />));
     await click("Edit entry");
     await change("Activity description", "Shared draft");
-    await click("Share it");
+    const more = document.querySelector<HTMLButtonElement>('[aria-label="More save options"]')!;
+    expect(more.closest("[data-mobile-entry-footer]")!.textContent).not.toContain("Share it");
+    await React.act(async () => {
+      more.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}));
+    });
+    const share = document.querySelector<HTMLElement>('[role="menuitem"]')!;
+    expect(share.textContent).toBe("Share it");
+    await React.act(async () => share.click());
     expect(p.onDescription).toHaveBeenCalledExactlyOnceWith("Shared draft", true, entry.description);
     expect(send).toHaveBeenCalledOnce();
     expect(JSON.parse(send.mock.calls[0][1].body)).toMatchObject({

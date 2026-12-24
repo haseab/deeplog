@@ -530,14 +530,12 @@ export const MobileEntryCard = React.forwardRef<MobileEntryCardHandle, Props>(
                       try { await toggleEntrySharing(pair, entry.id); }
                       finally { setUnlinking(false); }
                     }}>Reconnect · Keep both versions</Button>
-                :<>
-                  <SharedSaveMenu snap disabled={entry.id<=0||!!entry.bulkLocked||descriptionLocked} onSave={(id,snap)=>save({preventDefault(){}},snap,id)}/>
-                  {pair?.connected && entry.id > 0 && !descriptionLocked && localStorage.getItem("e2ee_enabled") !== "true" &&
-                    <div className="col-span-full flex items-center justify-center gap-2 text-xs text-muted-foreground">
-                      <Button type="button" variant="link" className="h-11 px-2 text-xs" disabled={!!entry.bulkLocked}
-                        onClick={() => save({preventDefault(){}}, false, pair.pair)}>Share it</Button>
-                    </div>}
-                </>}
+                : <SharedSaveMenu
+                    label="Share it"
+                    snap
+                    disabled={entry.id <= 0 || !!entry.bulkLocked || descriptionLocked}
+                    onSave={(id, snap) => save({ preventDefault() {} }, snap, id)}
+                  />}
               </div>}
             </form>
           </MobileDrawerContent>
