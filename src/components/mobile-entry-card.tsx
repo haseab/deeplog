@@ -280,6 +280,9 @@ export const MobileEntryCard = React.forwardRef<MobileEntryCardHandle, Props>(
           const projectChanged = project !== (entry.project_name || "No Project");
           void saveForBoth(share, entry.id, {
             description, start: sharedStart, stop: sharedStop,
+            ...(JSON.stringify(tagNames) !== JSON.stringify(entry.tags || []) && {
+              tag_ids: tags.filter(tag => tagNames.includes(tag.name)).map(tag => tag.id),
+            }),
             ...(projectChanged && { project_id: projects.find(p => p.name === project)?.id ?? null }),
           });
         }

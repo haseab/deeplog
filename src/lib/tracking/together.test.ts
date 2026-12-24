@@ -15,7 +15,7 @@ vi.mock("@/lib/auth/policy", () => ({
 }));
 vi.mock("@/lib/toggl-fetch", () => ({ togglFetch: fixture.external }));
 const entry = { description: "Review", start: "2026-01-01T10:00:00Z", stop: "2026-01-01T11:00:00Z" };
-const row = { ...entry, id: 21, workspace_id: 17, user_id: 9, project_id: 12, tag_ids: [5] };
+const row = { ...entry, id: 21, workspace_id: 17, user_id: 9, project_id: 12, tag_ids: [] as number[] };
 const save = { action: "save", pair: "test", source: 21, create: true };
 const call = (body: object, origin = "https://example.com") =>
   POST(
@@ -235,4 +235,53 @@ it("leaves a new entry unassigned when a second project matches on the next page
   expect((await call(save)).ok).toBe(true);
   expect(fixture.external.mock.calls[1][0]).toContain("page=2&");
   expect(JSON.parse(fixture.external.mock.calls[2][1].body)).not.toHaveProperty("project_id");
+});
+
+it.each([false, true])("uses only unique recipient tag IDs and adds on linked edits (linked=%s)", async linked => {
+  fixture.entries.mockResolvedValue([{ ...row, project_id: null, tag_ids: [5, 6, 7, 8] }]);
+  fixture.rows.mockResolvedValue([
+    { name: " Focus " }, { name: "Unavailable" }, { name: "Duplicate" }, { name: "Review" },
+  ]);
+  if (linked) fixture.rpc.mockImplementation(async (_, args) => ({
+    data: args.p_action === "dispatch" ? { target: 33, workspace: 17, token: "fixture" } : active,
+  }));
+  fixture.external.mockResolvedValueOnce(Response.json([
+    { id: 71, name: "focus" }, { id: 72, name: "REVIEW" }, { id: 73, name: "duplicate" },
+    { id: 74, name: "Duplicate" }, { id: 75, name: "Unavailable", workspace_id: 45 },
+    { id: 76, name: "Other" },
+  ]));
+  expect((await call({ ...save, create: !linked, matchTags: linked, tag_ids: [76] })).ok).toBe(true);
+  const [lookup, write] = fixture.external.mock.calls;
+  expect(lookup[0]).toContain("/workspaces/17/tags?page=1");
+  expect(write[1].method).toBe(linked ? "PUT" : "POST");
+  expect(JSON.parse(write[1].body)).toEqual({
+    ...entry, tag_ids: [71, 72],
+    ...(linked ? { tag_action: "add" } : { duration: 3600, workspace_id: 17, created_with: "deeplog" }),
+  });
+});
+
+it("omits tag fields when no tags match on the linked entry", async () => {
+  fixture.entries.mockResolvedValue([{ ...row, tag_ids: [5] }]);
+  fixture.rows.mockResolvedValue([{ name: "Focus" }]);
+  fixture.rpc.mockImplementation(async (_, args) => ({
+    data: args.p_action === "dispatch" ? { target: 33, workspace: 17, token: "fixture" } : active,
+  }));
+  fixture.external.mockResolvedValueOnce(Response.json([{ id: 5, name: "Other" }]));
+  expect((await call({ ...save, create: false, matchTags: true })).ok).toBe(true);
+  expect(JSON.parse(fixture.external.mock.calls[1][1].body)).toEqual(entry);
+});
+
+it("resolves only the verified source tags before the native transaction", async () => {
+  fixture.owner = false;
+  fixture.external.mockResolvedValueOnce(Response.json({ ...row, project_id: null, tag_ids: [5] }))
+    .mockResolvedValueOnce(Response.json([{ id: 4, name: "Unrelated" }, { id: 5, name: "Focus" }]));
+  expect((await call({ ...save, tag_names: ["Forged"] })).ok).toBe(true);
+  expect(fixture.rpc.mock.calls.at(-1)?.[1].p_args).toEqual({
+    pair: "test", source: 21, entry, create: true, tag_names: ["Focus"],
+  });
+});
+
+it("waits for a pending mobile tag change before sharing", async () => {
+  expect((await call({ ...save, expected: { ...entry, tag_ids: [8] } })).status).toBe(425);
+  expect(fixture.external).not.toHaveBeenCalled();
 });

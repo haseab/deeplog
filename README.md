@@ -547,7 +547,10 @@ mobile editor. Snap adjusts the initiating timeline. The partner receives the
 selected entry's description and times. Sharing, explicit resync and project changes
 match a single active project by name in the recipient's workspace, ignoring case
 and surrounding spaces. A missing or ambiguous match preserves the recipient's
-project, or leaves a new entry unassigned. Tags and adjacent entries stay private. Encrypted descriptions are unsupported. Sharing a running
+project, or leaves a new entry unassigned. Sharing, explicit
+resync and tag edits add matching tags by name, ignoring case and surrounding
+spaces. Duplicate or missing names are skipped. No tags are created or removed.
+Adjacent entries stay private. Encrypted descriptions are unsupported. Sharing a running
 entry for the first time stops the partner's current timer at the shared start
 time. A newer timer or one in another workspace blocks the switch. Sharing a
 completed entry or editing a linked entry never switches another timer.

@@ -103,7 +103,7 @@ export default function Invitation() {
                 <p className="text-sm text-muted-foreground">
                   Either person can add entries and edit shared descriptions and times. Sharing a running
                   timer stops the other person’s current timer at the shared start time. Shared entries and project changes use a matching active project by name.
-                  Without a unique match, your project stays as it is. Tags stay separate. Disconnect anytime in Settings → Sharing. Both copies remain.
+                  Without a unique match, your project stays as it is. Matching tags are added without removing your existing tags. Disconnect anytime in Settings → Sharing. Both copies remain.
                 </p>
                 <label className="block space-y-2 text-sm">
                   <span>Toggl session key</span>

@@ -9,6 +9,7 @@ declare
   target bigint;
   ws bigint;
   matched_project bigint;
+  merged_tags jsonb;
   entry jsonb := p_args->'entry';
   result jsonb;
   deadline timestamptz;
@@ -86,6 +87,29 @@ begin
           having count(*)=1;
         if matched_project is not null then
           entry:=entry||jsonb_build_object('project_id',matched_project);
+        end if;
+      end if;
+      -- Preserve existing tags in order under the account lock. Append only
+      -- unique matches from this workspace, never inserting catalog rows.
+      if p_args ? 'tag_names' then
+        with matches as (
+          select min(t.source_id) as id from public.tracking_tags t
+          where t.owner_id=p_owner and t.workspace_source_id=ws
+            and lower(btrim(t.name)) in (
+              select lower(btrim(value)) from jsonb_array_elements_text(p_args->'tag_names')
+              where btrim(value)<>'')
+          group by lower(btrim(t.name)) having count(*)=1
+        ), existing as (
+          select tag_source_id as id, ordinal from public.time_entry_tags
+          where owner_id=p_owner and entry_legacy_id=target
+        )
+        select jsonb_agg(id order by ordinal nulls last,id) into merged_tags from (
+          select * from existing
+          union all
+          select id,null::integer from matches where id not in (select id from existing)
+        ) combined;
+        if merged_tags is not null then
+          entry:=entry||jsonb_build_object('tag_ids',merged_tags);
         end if;
       end if;
       -- A new running share switches timers atomically under the account lock.

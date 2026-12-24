@@ -32,40 +32,58 @@ function external(token: string, path: string, init: RequestInit & { authorize?:
   );
 }
 
-// Resolve only within the connected workspace. Never send a native project
-// name to Toggl as a search term, or reuse a project ID across accounts.
-type Project = { id: number; name: string; workspace_id?: number; wid?: number; active?: boolean };
-const projectKey = (name: string) => name.trim().toLowerCase();
-async function togglProject(
-  token: string, workspace: number, lookup: number | string, authorize: () => Promise<void>,
+// Match inside the verified workspace without sending private names as
+// search terms or reusing IDs between accounts.
+type NamedItem = { id: number; name: string; workspace_id?: number; wid?: number; active?: boolean };
+const nameKey = (name: string) => name.trim().toLowerCase();
+async function* workspaceItems(
+  token: string, workspace: number, kind: "projects" | "tags", authorize: () => Promise<void>,
 ) {
-  let match: Project | undefined;
+  const filters = kind === "projects" ? "&active=true&only_me=true&sort_field=client_name&pinned=false" : "";
   const seen = new Set<number>();
   for (let page = 1; ; page++) {
     await authorize();
     const response = await external(token,
-      `workspaces/${workspace}/projects?page=${page}&per_page=200&active=true&only_me=true&sort_field=client_name&pinned=false`,
-      { authorize },
-    );
-    if (!response.ok) throw Error("Could not verify workspace projects");
-    const projects: Project[] = await response.json();
-    if (!Array.isArray(projects)) throw Error("Invalid workspace projects");
+      `workspaces/${workspace}/${kind}?page=${page}&per_page=200${filters}`, { authorize });
+    if (!response.ok) throw Error("Could not verify workspace metadata");
+    const items: NamedItem[] = await response.json();
+    if (!Array.isArray(items)) throw Error("Invalid workspace metadata");
     const before = seen.size;
-    for (const project of projects) {
-      if (!validId(project?.id) || seen.has(project.id)) continue;
-      seen.add(project.id);
-      if ((project.workspace_id ?? project.wid ?? workspace) !== workspace ||
-          project.active === false || typeof project.name !== "string" || !project.name.trim()) continue;
-      if (typeof lookup === "number") {
-        if (project.id === lookup) return project;
-      } else if (projectKey(project.name) === projectKey(lookup)) {
-        if (match) return undefined;
-        match = project;
-      }
+    for (const item of items) {
+      if (!validId(item?.id) || seen.has(item.id)) continue;
+      seen.add(item.id);
+      if ((item.workspace_id ?? item.wid ?? workspace) !== workspace ||
+          item.active === false || typeof item.name !== "string" || !item.name.trim()) continue;
+      yield item;
     }
-    if (projects.length < 200) return match;
-    if (seen.size === before) return undefined;
+    if (items.length < 200) return;
+    if (seen.size === before) throw Error("Incomplete workspace metadata");
   }
+}
+
+async function togglProject(
+  token: string, workspace: number, lookup: number | string, authorize: () => Promise<void>,
+) {
+  let match: NamedItem | undefined;
+  for await (const project of workspaceItems(token, workspace, "projects", authorize)) {
+    if (typeof lookup === "number") {
+      if (project.id === lookup) return project;
+    } else if (nameKey(project.name) === nameKey(lookup)) {
+      if (match) return undefined;
+      match = project;
+    }
+  }
+  return match;
+}
+
+async function matchingTagIds(items: AsyncIterable<NamedItem>, names: string[]) {
+  const wanted = new Set(names.map(nameKey));
+  const matches = new Map<string, number | null>();
+  for await (const tag of items) {
+    const key = nameKey(tag.name);
+    if (wanted.has(key)) matches.set(key, matches.has(key) ? null : tag.id);
+  }
+  return [...matches.values()].filter(validId);
 }
 
 export const POST = trackingRoute(async (request: NextRequest) => {
@@ -156,16 +174,20 @@ export const POST = trackingRoute(async (request: NextRequest) => {
       ((row.user_id ?? row.uid) !== active.user || (row.workspace_id ?? row.wid) !== active.workspace)
     )
       return fail("This timer is outside your connected workspace.", 403);
-    const entry: { description: string; start: string; stop: string | null; project_id?: number } = {
+    const entry: { description: string; start: string; stop: string | null; project_id?: number; tag_ids?: number[]; tag_action?: "add" } = {
       description: row.description ?? "", start: row.start, stop: row.stop ?? null,
     };
     if (isEncryptedDescription(entry.description)) return fail("Encrypted descriptions cannot be shared.");
     const projectId = row.project_id ?? row.pid ?? null;
     const matchProject = (args.create || body.matchProject === true) && validId(projectId);
+    const tagIds: number[] = Array.isArray(row.tag_ids) ? row.tag_ids.filter(validId) : [];
+    const matchTags = args.create || body.matchTags === true;
     const expected = body.expected;
     if (
       expected &&
       ((Object.hasOwn(expected, "project_id") && expected.project_id !== projectId) ||
+        (expected.tag_ids !== undefined && (!Array.isArray(expected.tag_ids) ||
+          JSON.stringify([...expected.tag_ids].sort()) !== JSON.stringify([...tagIds].sort()))) ||
         expected.description !== entry.description ||
         Math.floor(Date.parse(expected.start) / 1000) !== Math.floor(Date.parse(entry.start) / 1000) ||
         (expected.stop ? Math.floor(Date.parse(expected.stop) / 1000) : null) !==
@@ -175,7 +197,17 @@ export const POST = trackingRoute(async (request: NextRequest) => {
     const busy = () => fail("Your partner already has a timer running. Their timer was left alone.");
     if (!store) {
       const project = matchProject ? await togglProject(token, active.workspace, projectId, authorize) : undefined;
-      const result = await rpc("native", { ...args, entry, ...(project && { project_name: project.name }) });
+      const names: string[] = [];
+      if (matchTags && tagIds.length) {
+        const wanted = new Set(tagIds);
+        for await (const tag of workspaceItems(token, active.workspace, "tags", authorize)) {
+          if (wanted.delete(tag.id)) names.push(tag.name);
+          if (!wanted.size) break;
+        }
+      }
+      const result = await rpc("native", {
+        ...args, entry, ...(project && { project_name: project.name }), ...(names.length && { tag_names: names }),
+      });
       if (result?.busy) return busy();
       return result ? reply(true) : ended();
     }
@@ -196,6 +228,19 @@ export const POST = trackingRoute(async (request: NextRequest) => {
         if (sourceProject?.name?.trim()) {
           const project = await togglProject(grant.token, workspace, sourceProject.name, authorize);
           if (project) entry.project_id = project.id;
+        }
+      }
+      if (matchTags && tagIds.length) {
+        const tags = await store.rows("tracking_tags", q =>
+          q.eq("workspace_source_id", row.workspace_id).in("source_id", tagIds));
+        const names = tags.map(tag => tag.name).filter(name => name?.trim());
+        if (names.length) {
+          const ids = await matchingTagIds(workspaceItems(grant.token, workspace, "tags", authorize), names);
+          if (ids.length) {
+            entry.tag_ids = ids;
+            // Add at the provider so a concurrent recipient edit cannot be lost.
+            if (target) entry.tag_action = "add";
+          }
         }
       }
       if (!entry.stop) {
