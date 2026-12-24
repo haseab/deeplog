@@ -18,7 +18,9 @@ export const POST=trackingRoute(async(request:NextRequest)=>{
     if(current!==null&&(!current||!Number.isSafeInteger(current.id)||current.id<=0||typeof current.start!=="string"||!Number.isFinite(Date.parse(current.start))||current.stop!==null))return Response.json({code:"DEEPLOG_CREATE_NOT_APPLIED",error:"Read the current timer before choosing a local version."},{status:400});
     const protection=request.headers.get("x-deeplog-protection-id")??"";
     if(!uuidPattern.test(protection))return Response.json({code:"DEEPLOG_CREATE_NOT_APPLIED",error:"Review this pending timer before applying it."},{status:400});
-    const guarded=await protectEntryWrite(request,session,id,!store);
+    // A recovered creation only stops its predecessor. Restoring an existing
+    // entry can overwrite its project, so it still needs the full guard.
+    const guarded=await protectEntryWrite(request,session,id,!store && id===null ? "start" : !store);
     const expected=expectedTiming(body);
     if(id!==null&&!expected)return Response.json({code:"DEEPLOG_CREATE_NOT_APPLIED",error:"Read the saved timer before choosing a local version."},{status:400});
     if(!store)return reconcileToggl(session,{...body,entry_id:id});

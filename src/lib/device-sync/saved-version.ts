@@ -67,3 +67,20 @@ export function followsRunningTimer(row: ProtectedVersion, current?: EntryVersio
     Date.parse(row.value.start) >= Date.parse(current.start) &&
     matchesSavedVersion(row.runningBase ?? null, current);
 }
+
+/** Old recovery overlays captured a running clock as -1 or painted a
+ * millisecond stop over Toggl's already stopped, second-precision entry.
+ * Require an authoritative read of that same entry before releasing either. */
+export function redundantTogglPreview(row: ProtectedVersion, saved: EntryVersion) {
+  const { base, value } = row;
+  if (!base || !value || row.entryId !== saved.id || base.id !== saved.id ||
+      value.id !== saved.id || row.action || row.creationUncertain || row.protectionInvalid ||
+      !saved.stop || saved.duration < 0) return false;
+  if (base.stop === null && value.stop === null && base.duration < -1 && value.duration === -1)
+    return matchesSavedVersion(base, value) &&
+      matchesSavedVersion({ ...value, stop: saved.stop, duration: saved.duration }, saved);
+  return !!base.stop && !!value.stop && matchesSavedVersion(base, saved) &&
+    Date.parse(saved.stop) % 1000 === 0 &&
+    Math.floor(Date.parse(value.stop) / 1000) === Date.parse(saved.stop) / 1000 &&
+    matchesSavedVersion({ ...value, stop: saved.stop }, saved);
+}

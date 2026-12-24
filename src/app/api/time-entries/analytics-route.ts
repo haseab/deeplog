@@ -451,7 +451,7 @@ async function handlePOST(request: NextRequest) {
     const { description, start, stop, project_name, tag_ids, previous_entry_id } = body;
     const hasStop = stop !== undefined && stop !== null;
     const nativeAction = body._deeplog_action === "start" && !!(await trackingStore());
-    const protection = await protectEntryWrite(request,session,null,!hasStop || previous_entry_id !== undefined,nativeAction);
+    const protection = await protectEntryWrite(request,session,null,(!hasStop || previous_entry_id !== undefined) ? "start" : false,nativeAction);
     if (typeof start !== "string" || !Number.isFinite(Date.parse(start)))
       return rejectCreation("A valid start time is required", 400);
     if (
@@ -502,7 +502,7 @@ async function handlePOST(request: NextRequest) {
           const expected = body._deeplog_current;
           if ((expected?.id ?? null) !== (currentEntry?.id ?? null) || (expected && Date.parse(expected.start) !== Date.parse(currentEntry?.start))) return rejectCreation("The running timer changed while this device was away. Your pending timer is retained for review.",409);
         }
-        if (currentEntry?.id) await protectEntryWrite(request,session,currentEntry.id);
+        if (currentEntry?.id) await protectEntryWrite(request,session,currentEntry.id,"stop");
 
         // Persist the captured transition boundary, even after an offline wait.
         // The dedicated /stop endpoint uses processing time instead of tap time.

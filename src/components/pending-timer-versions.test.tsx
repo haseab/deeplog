@@ -476,3 +476,43 @@ it("keeps mobile Toggl saves out of idle desktop history while allowing explicit
  expect(node.querySelector("[data-timer-sync-notice]")).toBeNull();
  expect(document.querySelector("[data-entry-conflict-group]")).toBeNull();
 });
+
+it("automatically retires clock and fractional stop overlays after reading the stopped Toggl entry",async()=>{
+ const running={...saved,stop:null,duration:-1};
+ const clock=draft(running,{...running,duration:-Math.floor(Date.parse(saved.start)/1000)});
+ const stop={...clock,id:crypto.randomUUID(),base:saved,value:{...saved,stop:"2026-01-01T11:00:00.321Z"}};
+ putProtection(namespace,stop);
+ const {sync}=await mount([clock,stop]);
+ expect(sync.resolve).toHaveBeenCalledTimes(2);
+ expect(writes()).toHaveLength(0);
+ expect(localProtections(namespace).filter(r=>r.state==="active")).toHaveLength(0);
+});
+it("retains a real change alongside a fractional stop",async()=>{
+ const {sync}=await mount([draft({...value,stop:"2026-01-01T11:00:00.321Z"})]);
+ expect(sync.resolve).not.toHaveBeenCalled();
+ expect(writes()).toHaveLength(0);
+});
+
+it("keeps duplicate interrupted starts off the timeline and settles all copies with one discard", async()=>{
+ api.mockImplementation(async()=>Response.json({entry:null}));
+ const sync=state();
+ const first=draft({...current,id:-91,description:""},null);
+ sync.device=first.device;
+ sync.versions=[first,{...first,id:crypto.randomUUID(),createRequestId:crypto.randomUUID()},
+   {...first,id:crypto.randomUUID(),createRequestId:crypto.randomUUID(),dispatched:false,creationUncertain:false}];
+ for(const copy of sync.versions)putProtection(namespace,copy);
+ const render=()=>root.render(<PendingTimerVersions sync={sync} liveIds={new Map()} onRestored={()=>{}}>
+   {(renderRow,rows)=><section>{rows.map(row=>renderRow(row))}</section>}
+ </PendingTimerVersions>);
+ await act(async()=>render());
+ expect(node.textContent).toContain("Interrupted timer start");
+ expect(node.textContent).not.toMatch(/Conflict|Save entry|Discard/);
+ expect(api).not.toHaveBeenCalled();
+ expect(localProtections(namespace).filter(r=>r.state==="active")).toHaveLength(3);
+ await act(async()=>node.querySelector<HTMLButtonElement>("[data-timer-sync-notice] button")!.click());
+ const actions=[...document.querySelectorAll("button")].filter(b=>b.textContent==="Discard");
+ expect(actions).toHaveLength(1);
+ await act(async()=>actions[0].click());
+ expect(localProtections(namespace).filter(r=>r.state==="active")).toHaveLength(0);
+ expect(writes()).toHaveLength(0);
+});

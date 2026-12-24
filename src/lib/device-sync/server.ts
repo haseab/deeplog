@@ -34,7 +34,7 @@ export async function protectionStore(session: SessionApiSetup) {
       throw new TrackingError("Invalid atomic pending timer response.");
     return data as ProtectionLedger & {pendingVersions:ProtectedVersion[]};
   };
-  const pending=async(operation:string,device:string,rows:unknown[]=[],choice:{id?:string;version?:number;newId?:string;entryId?:number}={})=>{
+  const pending=async(operation:string,device:string,rows:unknown[]=[],choice:{id?:string;version?:number;newId?:string;entryId?:number}={}): Promise<{versions:ProtectedVersion[];claimed:ProtectedVersion|null}> => {
     const batch=rows.length>0 && (operation==="claim"||operation==="discard");
     const {data,error}=await client.rpc(batch?"tracking_pending_batch":"tracking_pending_versions",{
       p_account:account,p_device:device,p_operation:operation,p_rows:rows,
@@ -80,5 +80,5 @@ export async function protectionStore(session: SessionApiSetup) {
     }
     return data;
   };
-  return { call,pending,publish };
+  return { call,pending,publish,isToggl: !native };
 }
