@@ -143,13 +143,37 @@ export const POST = trackingRoute(async (request: NextRequest) => {
       return fail("A previous share is unconfirmed. Check both timelines before continuing.");
     const { workspace, target } = grant;
     let dispatched = false;
+    let switchedFromPrevious = false;
     try {
       if (!grant.token || !validId(workspace)) return ended();
       if (!entry.stop) {
         const current = await external(grant.token, "me/time_entries/current", { authorize });
         if (!current.ok) return fail("Could not check your partner’s current timer.");
         const running = await current.json();
-        if (running && running.id !== target) return busy();
+        if (running && running.id !== target) {
+          // Only the first explicit share may switch timers. A later mirror
+          // must never interrupt a timer the partner started independently.
+          if (target || !args.create) return busy();
+          if (
+            !validId(running.id) ||
+            (running.workspace_id ?? running.wid) !== workspace ||
+            (running.user_id ?? running.uid) !== active.user ||
+            !(Date.parse(running.start) <= Date.parse(entry.start))
+          )
+            return fail("Cannot switch a newer timer or one outside the connected workspace.");
+          const stopped = await external(grant.token, "workspaces/" + workspace + "/time_entries/" + running.id, {
+            method: "PUT",
+            authorize,
+            body: JSON.stringify({ stop: entry.start }),
+          });
+          const previous = stopped.ok ? await stopped.json() : null;
+          if (
+            previous?.id !== running.id ||
+            Math.floor(Date.parse(previous.stop) / 1000) !== Math.floor(Date.parse(entry.start) / 1000)
+          )
+            return fail("Could not confirm your partner’s timer stopped. Check both timelines.");
+          switchedFromPrevious = true;
+        }
       }
       const duration = entry.stop
         ? Math.floor((Date.parse(entry.stop) - Date.parse(entry.start)) / 1000)
@@ -170,6 +194,8 @@ export const POST = trackingRoute(async (request: NextRequest) => {
       );
       if (!response.ok) {
         if (response.status >= 400 && response.status < 500) dispatched = false;
+        if (switchedFromPrevious)
+          return fail("Your partner’s previous timer stopped, but Toggl did not confirm the new timer. Check both timelines.");
         return fail(
           response.status === 401
             ? "Your partner needs to reconnect Toggl."

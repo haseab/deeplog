@@ -34,6 +34,20 @@ begin
     not exists(select 1 from public.time_entries where owner_id=who and description='changed') then raise exception 'Native mirror'; end if;
   saved:=public.tracking_pair(who,'guest','status','{}');
   if not (saved->'entries' @> '[19,12]') or saved::text like '%test-only%' then raise exception 'Status'; end if;
+  perform public.tracking_timer_action(who,51,'start','2026-01-01T11:00:00Z','{"description":"prior"}','prior');
+  args:=args||'{"source":20,"entry":{"description":"shared","start":"2026-01-01T12:00:00Z","stop":null}}';
+  perform public.tracking_pair(who,'guest','native',args);
+  perform public.tracking_pair(who,'guest','native',args);
+  if not exists(select 1 from public.time_entries where owner_id=who and description='prior'
+    and start_time='2026-01-01T11:00:00Z' and stop_time='2026-01-01T12:00:00Z')
+    or (select count(*) from public.time_entries where owner_id=who)<>3
+    or not exists(select 1 from public.time_entries where owner_id=who and description='shared'
+    and start_time='2026-01-01T12:00:00Z' and stop_time is null) then raise exception 'Shared switch'; end if;
+  perform public.tracking_timer_action(who,51,'start','2026-01-01T13:00:00Z','{"description":"later"}','later');
+  if public.tracking_pair(who,'guest','native',args||'{"create":false}')->>'busy' is distinct from 'true'
+    or public.tracking_pair(who,'guest','native',args||'{"source":21}')->>'busy' is distinct from 'true'
+    or not exists(select 1 from public.time_entries where owner_id=who and description='later' and stop_time is null)
+    then raise exception 'Newer timer interrupted'; end if;
   update tracking_private.pairs set expires=now()-interval '1 second' where owner_id=who;
   if public.tracking_pair(who,'guest','native',args) is not null then raise exception 'Expired write'; end if;
   if exists(select 1 from vault.secrets where id=cred) or exists(select 1 from tracking_private.paired_entries where pair=(invite->>'pair')::uuid)

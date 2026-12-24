@@ -545,8 +545,10 @@ server storage. This connection is independent of read-only history links.
 Choose **Save for both** from the entry menu, or **Save & snap for both** in the
 mobile editor. Snap adjusts the initiating timeline. The partner receives the
 selected entry's description and times. Projects, tags and adjacent private
-entries are independent. Encrypted descriptions are unsupported. An unrelated
-running timer blocks a shared start on the receiving account.
+entries are independent. Encrypted descriptions are unsupported. Sharing a running
+entry for the first time stops the partner's current timer at the shared start
+time. A newer timer or one in another workspace blocks the switch. Sharing a
+completed entry or editing a linked entry never switches another timer.
 
 DeepLog mirrors confirmed edits while the connection is active. Changes made
 directly in Toggl, deletes and offline reconciliation after expiry are outside

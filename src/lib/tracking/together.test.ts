@@ -92,11 +92,58 @@ it("uses only the linked target on edits", async () => {
   expect(fixture.external.mock.calls[0][0]).toMatch(/time_entries\/33$/);
   expect(fixture.external.mock.calls[0][1].method).toBe("PUT");
 });
-it("leaves unrelated running timers intact and releases an undispatched reservation", async () => {
+const previous = { ...row, id: 32, start: "2026-01-01T09:00:00Z", stop: null };
+it("stops the previous timer at the shared start before creating and linking the new one", async () => {
   fixture.entries.mockResolvedValue([{ ...row, stop: null }]);
-  expect((await call(save)).status).toBe(409);
+  fixture.external
+    .mockResolvedValueOnce(Response.json(previous))
+    .mockResolvedValueOnce(Response.json({ ...previous, stop: row.start }));
+  expect((await call(save)).ok).toBe(true);
+  const [read, stop, start] = fixture.external.mock.calls;
+  expect(read[0]).toMatch(/time_entries\/current$/);
+  expect(stop[0]).toMatch(/workspaces\/17\/time_entries\/32$/);
+  expect(stop[1].method).toBe("PUT");
+  expect(JSON.parse(stop[1].body)).toEqual({ stop: row.start });
+  expect(start[1].method).toBe("POST");
+  expect(JSON.parse(start[1].body)).toMatchObject({ start: row.start, duration: -1 });
+  expect(fixture.rpc.mock.calls.at(-1)?.[1].p_args.target).toBe(33);
+});
+it.each([{ start: row.stop }, { workspace_id: 18 }, { user_id: 10 }])(
+  "leaves newer or unrelated timers alone (%j)", async (change) => {
+    fixture.entries.mockResolvedValue([{ ...row, stop: null }]);
+    fixture.external.mockResolvedValueOnce(Response.json({ ...previous, ...change }));
+    expect((await call(save)).status).toBe(409);
+    expect(fixture.external).toHaveBeenCalledOnce();
+    expect(fixture.rpc.mock.calls.at(-1)?.[1].p_action).toBe("release");
+  },
+);
+it("never switches on a linked edit", async () => {
+  fixture.entries.mockResolvedValue([{ ...row, stop: null }]);
+  fixture.rpc.mockResolvedValueOnce({ data: active })
+    .mockResolvedValueOnce({ data: { target: 33, workspace: 17, token: "fixture" } });
+  fixture.external.mockResolvedValueOnce(Response.json(previous));
+  expect((await call({ ...save, create: false })).status).toBe(409);
   expect(fixture.external).toHaveBeenCalledOnce();
+});
+it("does not create a timer when the stop is unconfirmed", async () => {
+  fixture.entries.mockResolvedValue([{ ...row, stop: null }]);
+  fixture.external.mockResolvedValueOnce(Response.json(previous)).mockResolvedValueOnce(Response.json(previous));
+  expect((await call(save)).status).toBe(409);
+  expect(fixture.external).toHaveBeenCalledTimes(2);
   expect(fixture.rpc.mock.calls.at(-1)?.[1].p_action).toBe("release");
+});
+it("reports a partial switch without replaying a failed start", async () => {
+  fixture.entries.mockResolvedValue([{ ...row, stop: null }]);
+  fixture.external
+    .mockResolvedValueOnce(Response.json(previous))
+    .mockResolvedValueOnce(Response.json({ ...previous, stop: row.start }))
+    .mockImplementationOnce(async (_, init) => {
+      await init.authorize();
+      return new Response(null, { status: 503 });
+    });
+  expect((await (await call(save)).json()).error).toContain("previous timer stopped");
+  expect(fixture.external).toHaveBeenCalledTimes(3);
+  expect(fixture.rpc.mock.calls.some(([, args]) => args.p_action === "release")).toBe(false);
 });
 it("does not release an uncertain creation or replay it", async () => {
   fixture.external.mockImplementationOnce(async (_, init) => {
