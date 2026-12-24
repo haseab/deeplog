@@ -1,3 +1,4 @@
+import { redundantTogglPreview } from "./saved-version";
 import { ownsRestoredCopy } from "./edit-owner";
 import { rememberAction,forgetAction } from "./action-journal";
 import { auditTimer } from "../timer-audit";
@@ -271,6 +272,19 @@ export async function synchronizeProtections(resume?: (confirmed:(row:ProtectedV
   if(resume)await attempt(()=>resume(row=>context===selected && shared.some(v=>
     v.id===row.id && v.device===row.device && v.version===row.version && v.state==="active")));
   if(failure)throw failure;
+  // Reconcile old overlays even if their original browser never returns.
+  // Use only a confirmed, account-scoped stopped entry, never the rendered
+  // timeline. The batch RPC rejects a changed revision atomically.
+  if (context === selected && selected.backend === "toggl") {
+    const stale = copies.filter(row => {
+      if (row.device === syncDevice() || row.entryId <= 0) return false;
+      const saved = baseline(row.entryId, namespace);
+      return saved && redundantTogglPreview(row, saved) && shared.some(record =>
+        record.state === "active" && record.id === row.id && record.device === row.device &&
+        record.version === row.version && record.entryId === row.entryId);
+    });
+    if (stale.length) await choosePendingBatch("discard", stale.slice(0, 20));
+  }
   if(context===selected)await acknowledgeLedger();
 }
 /** Called at the network boundary, including immediate actions without an Undo delay. */

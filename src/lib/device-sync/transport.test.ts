@@ -2,7 +2,7 @@
 import {afterEach,beforeEach,expect,it,vi} from "vitest";
 import {captureProtection,localProtections,observeEntries,syncDevice,selectBaselineAccount,resolveLocal,recheckLocalProtection,putProtection} from "./local";
 import {entryVersion,sharedMetadata} from "./model";
-import {exchangeProtections,reserveProtectedWrite,setProtectionAccount,sharedProtections,acknowledgeLedger} from "./transport";
+import {synchronizeProtections,exchangeProtections,reserveProtectedWrite,setProtectionAccount,sharedProtections,acknowledgeLedger} from "./transport";
 const account="17:31",namespace="toggl:"+account;
 const value=entryVersion({id:41,description:"Example private work",start:"2026-01-01T10:00:00Z",stop:null,duration:-1});
 beforeEach(()=>{localStorage.setItem("toggl_session_token","invented-session-a");setProtectionAccount(account);selectBaselineAccount(namespace);observeEntries([value]);});
@@ -285,4 +285,31 @@ it("does not discard a newer pending version after refresh",async()=>{
   vi.stubGlobal("fetch",fetch);
   await expect(discardPendingVersion(row)).rejects.toThrow("Changed");
   expect(fetch.mock.calls.map(([,init])=>init.method)).toEqual(["POST","GET"]);
+});
+
+it("retires another browser's clock and rounded stop only against a confirmed stopped baseline",async()=>{
+ const saved={...value,stop:"2026-01-01T11:00:00Z",duration:3600};
+ const clock={id:crypto.randomUUID(),entryId:value.id,device:crypto.randomUUID(),state:"active" as const,
+   value,base:{...value,duration:-Math.floor(Date.parse(value.start)/1000)},version:4,updatedAt:1};
+ const stop={...clock,id:crypto.randomUUID(),base:saved,value:{...saved,stop:"2026-01-01T11:00:00.100Z"}};
+ const changed={...clock,id:crypto.randomUUID(),value:{...value,project_id:12}};
+ const newer={...clock,id:crypto.randomUUID()};
+ const rows=[clock,stop,changed,newer];
+ const discarded:string[]=[];
+ vi.stubGlobal("fetch",vi.fn(async(url:string,init:RequestInit)=>{
+   const body=JSON.parse(String(init.body??"{}"));
+   if(url.endsWith("/pending-versions")){
+     if(body.operation==="discard")for(const choice of body.rows)discarded.push(choice.id);
+     return Response.json({account,versions:rows.filter(row=>!discarded.includes(row.id)),claimed:null});
+   }
+   expect(url).toMatch(/protections$/);
+   return Response.json({account,ledger:crypto.randomUUID(),sequence:0,devices:[{id:syncDevice(),acknowledged:true}],
+     versions:rows.filter(row=>!discarded.includes(row.id)).map(row=>sharedMetadata(row===newer?{...row,version:5}:row))});
+ }));
+ await synchronizeProtections();
+ expect(discarded).toEqual([]);
+ observeEntries([saved]);
+ await synchronizeProtections();
+ await synchronizeProtections();
+ expect(discarded).toEqual([clock.id,stop.id]);
 });

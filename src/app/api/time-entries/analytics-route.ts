@@ -451,7 +451,10 @@ async function handlePOST(request: NextRequest) {
     const { description, start, stop, project_name, tag_ids, previous_entry_id } = body;
     const hasStop = stop !== undefined && stop !== null;
     const nativeAction = body._deeplog_action === "start" && !!(await trackingStore());
-    const protection = await protectEntryWrite(request,session,null,(!hasStop || previous_entry_id !== undefined) ? "start" : false,nativeAction);
+    const requireIdle = body._deeplog_require_idle === true;
+    if (requireIdle && (nativeAction || previous_entry_id !== undefined))
+      return rejectCreation("An independent start cannot replace another timer.", 400);
+    const protection = await protectEntryWrite(request,session,null,(!hasStop || previous_entry_id !== undefined || requireIdle) ? "start" : false,nativeAction);
     if (typeof start !== "string" || !Number.isFinite(Date.parse(start)))
       return rejectCreation("A valid start time is required", 400);
     if (
@@ -474,7 +477,7 @@ async function handlePOST(request: NextRequest) {
     return await serializeTimerStart(userId, async () => {
       let stoppedEntry: Record<string, unknown> | null = null;
 
-      if (!nativeAction && (!hasStop || previous_entry_id !== undefined)) {
+      if (!nativeAction && (!hasStop || previous_entry_id !== undefined || requireIdle)) {
         // A queued timer may already be stopped by the next optimistic start.
         // Its predecessor must still end at this timer's original start.
         // Legacy callers without an explicit predecessor use the current timer.
@@ -498,7 +501,9 @@ async function handlePOST(request: NextRequest) {
         }
 
         const currentEntry = await currentEntryResponse.json();
-        if ("_deeplog_current" in body) {
+        if (requireIdle && currentEntry !== null)
+          return rejectCreation("Toggl already has a running timer. Your new entry is kept locally.", 409);
+        if (!requireIdle && "_deeplog_current" in body) {
           const expected = body._deeplog_current;
           if ((expected?.id ?? null) !== (currentEntry?.id ?? null) || (expected && Date.parse(expected.start) !== Date.parse(currentEntry?.start))) return rejectCreation("The running timer changed while this device was away. Your pending timer is retained for review.",409);
         }

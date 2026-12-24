@@ -68,6 +68,15 @@ export function followsRunningTimer(row: ProtectedVersion, current?: EntryVersio
     matchesSavedVersion(row.runningBase ?? null, current);
 }
 
+/** Toggl encodes a running clock as the negative start timestamp. The UI
+ * also uses -1. Only the representation changed, never the user's fields. */
+export function isRunningClockPreview(row: ProtectedVersion) {
+  const { base, value } = row;
+  return !!base && !!value && base.id === row.entryId && !row.creationUncertain &&
+    !row.action && !row.protectionInvalid && base.stop === null && value.stop === null &&
+    base.duration < -1 && value.duration === -1 && matchesSavedVersion(base, value);
+}
+
 /** Old recovery overlays captured a running clock as -1 or painted a
  * millisecond stop over Toggl's already stopped, second-precision entry.
  * Require an authoritative read of that same entry before releasing either. */
@@ -76,9 +85,8 @@ export function redundantTogglPreview(row: ProtectedVersion, saved: EntryVersion
   if (!base || !value || row.entryId !== saved.id || base.id !== saved.id ||
       value.id !== saved.id || row.action || row.creationUncertain || row.protectionInvalid ||
       !saved.stop || saved.duration < 0) return false;
-  if (base.stop === null && value.stop === null && base.duration < -1 && value.duration === -1)
-    return matchesSavedVersion(base, value) &&
-      matchesSavedVersion({ ...value, stop: saved.stop, duration: saved.duration }, saved);
+  if (isRunningClockPreview(row))
+    return matchesSavedVersion({ ...value, stop: saved.stop, duration: saved.duration }, saved);
   return !!base.stop && !!value.stop && matchesSavedVersion(base, saved) &&
     Date.parse(saved.stop) % 1000 === 0 &&
     Math.floor(Date.parse(value.stop) / 1000) === Date.parse(saved.stop) / 1000 &&

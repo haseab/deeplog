@@ -128,3 +128,22 @@ it("closes the predecessor even when a second offline start has already stopped 
  expect(response.status).toBe(201);const result=await response.json();
  expect(result.stoppedEntry.stop).toBe(boundary);expect(result.createdEntry).toMatchObject({start:boundary,stop:nextBoundary});
 });
+
+it.each([null,"2026-01-01T11:00:00Z"])("creates a separate timer after an unsaved predecessor only on an idle account (stop %s)",async stop=>{
+ const start="2026-01-01T10:00:00Z";
+ upstream.mockImplementation(async(url:string,init:RequestInit)=>url.endsWith("/current")
+   ? Response.json(null) : Response.json({id:54,...JSON.parse(String(init.body))}));
+ const response=await POST(request({start,stop,_deeplog_require_idle:true,_deeplog_current:{id:44}}));
+ expect(response.status).toBe(201);
+ expect(upstream.mock.calls.map(([url,init])=>init.method??url.split("/").pop())).toEqual(["current","POST"]);
+ expect(JSON.parse(upstream.mock.calls[1][1].body)).toMatchObject({start});
+});
+it("never stops an unconfirmed predecessor or replays its creation",async()=>{
+ const current={id:44,start:"2026-01-01T10:00:00Z",stop:null};
+ upstream.mockResolvedValue(Response.json(current));
+ const result=await POST(request({start:"2026-01-01T11:00:00Z",_deeplog_require_idle:true,_deeplog_current:current}));
+ expect(result.status).toBe(409);
+ expect(await result.json()).toMatchObject({code:"DEEPLOG_CREATE_NOT_APPLIED"});
+ expect(upstream).toHaveBeenCalledTimes(1);
+ expect(upstream.mock.calls[0][0]).toMatch(/current$/);
+});
