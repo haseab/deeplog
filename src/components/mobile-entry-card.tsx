@@ -1,7 +1,7 @@
 "use client";
 
 import { SharedSaveMenu,usePair } from "./together";
-import { saveForBoth } from "@/lib/together";
+import { saveForBoth, unlinkEntry } from "@/lib/together";
 import { hasSelectedText, useTrackerEditing } from "./tracker-editing";
 
 import * as React from "react";
@@ -221,9 +221,10 @@ export const MobileEntryCard = React.forwardRef<MobileEntryCardHandle, Props>(
     React.useEffect(() => { if (field === null) dismissTiming(); }, [field, dismissTiming]);
     const viewport = useMobileDrawerViewport(field !== null, true);
     const pair=usePair();
+    const [unlinking, setUnlinking] = React.useState(false);
     const save = (event: { preventDefault: () => void }, snap = false, share?:string) => {
       event.preventDefault();
-      if (entry.bulkLocked || ((field === "description" || field === "entry") && descriptionLocked)) return;
+      if (unlinking || entry.bulkLocked || ((field === "description" || field === "entry") && descriptionLocked)) return;
       try {
         let sharedStart=entry.start;
         let sharedStop:string|null=entry.stop??null;
@@ -506,13 +507,21 @@ export const MobileEntryCard = React.forwardRef<MobileEntryCardHandle, Props>(
                 <Button
                   type="submit"
                   onPointerDown={event => event.preventDefault()}
-                  disabled={!!entry.bulkLocked || (displayedField === "description" && descriptionLocked)}
+                  disabled={unlinking || !!entry.bulkLocked || (displayedField === "description" && descriptionLocked)}
                   className="h-11 rounded-lg px-2 text-xs"
                 >
                   Save
                 </Button>
-                <Button type="submit" onPointerDown={event => event.preventDefault()} name="saveMode" value="snap" variant="outline" disabled={!!entry.bulkLocked || ((displayedField === "entry" || displayedField === "description") && descriptionLocked)} className="h-11 rounded-lg px-2 text-xs">Save &amp; snap</Button>
-                {pair?.entries.includes(entry.id)?<span className="col-span-3 text-center text-xs text-muted-foreground">Shared · Saves update both</span>:<SharedSaveMenu snap disabled={entry.id<=0||!!entry.bulkLocked||descriptionLocked} onSave={(id,snap)=>save({preventDefault(){}},snap,id)}/>}
+                <Button type="submit" onPointerDown={event => event.preventDefault()} name="saveMode" value="snap" variant="outline" disabled={unlinking || !!entry.bulkLocked || ((displayedField === "entry" || displayedField === "description") && descriptionLocked)} className="h-11 rounded-lg px-2 text-xs">Save &amp; snap</Button>
+                {pair?.entries.includes(entry.id)?<div className="col-span-3 flex items-center justify-center gap-2 text-xs text-muted-foreground">
+                  Shared · Saves update both
+                  <Button type="button" variant="link" className="h-11 px-2 text-xs"
+                    disabled={unlinking} onClick={async () => {
+                      setUnlinking(true);
+                      try { await unlinkEntry(pair.pair, entry.id); }
+                      finally { setUnlinking(false); }
+                    }}>{unlinking ? "Unlinking…" : "Unlink entry"}</Button>
+                </div>:<SharedSaveMenu snap disabled={entry.id<=0||!!entry.bulkLocked||descriptionLocked} onSave={(id,snap)=>save({preventDefault(){}},snap,id)}/>}
               </div>}
             </form>
           </MobileDrawerContent>

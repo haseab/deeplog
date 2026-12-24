@@ -25,7 +25,8 @@ import { PendingTimerVersions } from "./pending-timer-versions";
 import { isEncryptedDescription } from "@/lib/ai-summary";
 import { completeRefresh, restoreTimeline, saveTimelinePage, saveTimelineChanges, validTimeline } from "@/lib/timeline-cache";
 import { trackerCacheScope, readTrackerCache, writeTrackerCache } from "@/lib/local-tracker-cache";
-import { saveForBoth } from "@/lib/together";
+import { readPair, saveForBoth, unlinkEntry } from "@/lib/together";
+import { useSharedEntry } from "./together";
 import { MobileEntryCard, type MobileEntryCardHandle } from "./mobile-entry-card";
 import { TrackerEditing, useTrackerEditing } from "./tracker-editing";
 import { MobileTimerDock, MobileTimeTracker } from "./mobile-time-tracker";
@@ -1639,6 +1640,7 @@ const MemoizedTableRow = React.memo(
     promptDescription?: boolean;
   }) {
     const editable = useTrackerEditing();
+    const shared = useSharedEntry(editable ? entry.id : null);
     useTrackerRender("row",{entry,selection:selectedCell,hover:hoveredRowIndex,sync:syncStatus,projects,tags:availableTags,layout:isFullscreen,callbacks:onDescriptionSave,neighbors:previousEntries});
     // Child cells may retain a callback from before a prepend or combine.
     // Ignore their captured index and drop events for removed entries.
@@ -1692,6 +1694,8 @@ const MemoizedTableRow = React.memo(
         {/* Mobile View */}
         {(mobileLayout || mobileEditing) && <TableRow
           data-entry-id={entry.id}
+          data-shared-entry={shared || undefined}
+          aria-description={shared ? "Shared in DeepLog Together" : undefined}
           onClickCapture={reviewPending}
           onDoubleClickCapture={reviewPending}
           onKeyDownCapture={reviewPending}
@@ -1746,6 +1750,8 @@ const MemoizedTableRow = React.memo(
         {/* Desktop View */}
         <TableRow
           data-entry-id={entry.id}
+          data-shared-entry={shared || undefined}
+          aria-description={shared ? "Shared in DeepLog Together" : undefined}
           data-keyboard-selected={selectedCell?.rowIndex === rowIndex || undefined}
           onClickCapture={reviewPending}
           onDoubleClickCapture={reviewPending}
@@ -5011,12 +5017,18 @@ function OwnerController({
         const errors: string[] = [];
 
         try {
-          if (browserTrackingBackend() === "deeplog") {
+          if (browserTrackingBackend() === "deeplog" || (entries.length === 2 && readPair()?.connected)) {
             const entryIds=entries.map(entry=>syncQueueRef.current.getRealId(entry.id)??entry.id);
-            const response=await apiFetch("/api/time-entries/combine", {method:"POST",headers:{"Content-Type":"application/json","x-toggl-session-token":sessionToken||""},body:JSON.stringify({entryIds,reverse})});
+            const response=await apiFetch("/api/time-entries/combine", {method:"POST",headers:{"Content-Type":"application/json","x-toggl-session-token":sessionToken||""},body:JSON.stringify({
+              entryIds, reverse,
+              ...(entries.length === 2 && {
+                currentEntryId: entryIds[entries.indexOf(latestEntry)],
+                olderEntryId: entryIds[entries.indexOf(earliestEntry)],
+              }),
+            })});
             if(!response.ok)throw saveResponseError(response);
             const data=await response.json();
-            for(const id of data.deletedEntryIds??[]) { syncQueueRef.current.registerIdMapping(id,data.updatedEntry.id); entryMutations.redirect(id,data.updatedEntry.id); }
+            for(const id of data.deletedEntryIds ?? (data.deletedEntryId ? [data.deletedEntryId] : [])) { syncQueueRef.current.registerIdMapping(id,data.updatedEntry.id); entryMutations.redirect(id,data.updatedEntry.id); }
             toast.success(`Combined ${entries.length} entries successfully`);
             return;
           }
@@ -8123,6 +8135,16 @@ function OwnerController({
 
       // Normalize key to lowercase for case-insensitive comparison
       const key = e.altKey && /^Key[A-Z]$/.test(e.code) ? e.code.slice(3).toLowerCase() : e.key.toLowerCase();
+      if (key === "u") {
+        if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || selectedRows.size > 1) return;
+        const entry = selectedRows.size === 1 ? timeEntries[[...selectedRows][0]] : selectedCell && getSelectedCellEntry();
+        const pair = readPair();
+        if (!entry || entry.recoverySaving || !pair?.connected || !pair.entries.includes(entry.id)) return;
+        e.preventDefault();
+        if (bulk.store.isLocked(entry.id)) { setBulkHistoryOpen(true); return; }
+        void unlinkEntry(pair.pair, entry.id);
+        return;
+      }
       if (["enter", "d", "t", "p", "c", "ç", "s", "x"].includes(key)) {
         const ids = selectedRows.size ? [...selectedRows].map(index => timeEntries[index]?.id) : selectedCell ? [timeEntries[selectedCell.rowIndex]?.id] : [];
         if (ids.some(id => id !== undefined && bulk.store.isLocked(id))) { e.preventDefault(); setBulkHistoryOpen(true); return; }
@@ -9235,6 +9257,11 @@ function OwnerController({
       const entry = decryptedEntries[rowIndex] ?? (mobileCurrent?.id === id ? mobileCurrent : undefined);
       if (!entry || entry.recoverySaving) return;
       if (bulk.store.isLocked(id)) { setBulkHistoryOpen(true); return; }
+      if (action === "unlink-entry") {
+        const pair = readPair();
+        if (pair?.connected && pair.entries.includes(id)) void unlinkEntry(pair.pair, id);
+        return;
+      }
       // The dock remains actionable when the current timer is outside the loaded range.
       const entries = rowIndex >= 0 ? decryptedEntries : [entry, ...decryptedEntries].sort((a, b) => Date.parse(b.start) - Date.parse(a.start));
       if (rowIndex < 0) { setSelectedRows(new Set()); setTimeEntries(entries); }

@@ -1,6 +1,7 @@
 "use client";
 
 import { EntryActionContent } from "./ui/entry-action-content";
+import { SharedCombineNotice } from "./together";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -119,6 +120,7 @@ export function CombineEntryDialog({
               ? "This will fold the selected row into the newer row above, keeping the newer row’s details."
               : "This will fold the selected row into the older row below, keeping the older row’s details."}
           </DialogDescription>
+          <SharedCombineNotice keep={entryToKeep.id} remove={entryToDelete.id} />
         </DialogHeader>
 
         {onDirectionChange && <div role="group" aria-label="Combine direction" className="flex gap-2">

@@ -1,5 +1,6 @@
 "use client";
 
+import { SharedCombineNotice } from "./together";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -206,6 +207,7 @@ export function CombineConfirmationDialog({
               ? "The most recent entry will be extended to span from the earliest start to the latest stop time. All other entries will be deleted."
               : "The earliest entry will be extended to the latest stop time. All other entries will be deleted."}
           </DialogDescription>
+          {entries.length === 2 && <SharedCombineNotice keep={entryToKeep.id} remove={entries.find(entry => entry !== entryToKeep)!.id} />}
         </DialogHeader>
 
         <div className="space-y-4">

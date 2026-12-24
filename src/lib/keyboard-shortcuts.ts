@@ -11,6 +11,7 @@ export const shortcuts = [
   ["reset-range", "Reset date range", "Mod+Alt+r", "Application"],
   ["delete", "Delete selected entries", "d", "Time entries"],
   ["delete-direct", "Delete selected entries (alternate)", "Mod+Backspace", "Time entries"],
+  ["unlink-entry", "Unlink shared entry", "u", "Time entries"],
   ["split", "Split entry", "x", "Time entries"],
   ["combine", "Combine into older row", "c", "Time entries"],
   ["combine-reverse", "Combine into newer row", "Alt+c", "Time entries"],

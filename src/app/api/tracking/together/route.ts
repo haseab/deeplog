@@ -116,7 +116,7 @@ export const POST = trackingRoute(async (request: NextRequest) => {
     return data;
   }
   const { action, pair, source } = body;
-  if (host && !["invite", "status", "save", "disconnect"].includes(action))
+  if (host && !["invite", "status", "save", "unlink", "disconnect"].includes(action))
     return fail("Open the invitation on the website.", 403);
   try {
     if (action === "preview" || action === "accept" || action === "decline") {
@@ -153,7 +153,17 @@ export const POST = trackingRoute(async (request: NextRequest) => {
     if (action === "status") return reply(await rpc("status"));
     if (typeof pair !== "string") return ended();
     if (action === "disconnect") return (await rpc("disconnect", { pair })) ? reply(null) : ended();
-    if (action !== "save" || !validId(source)) return fail("Invalid entry.", 400);
+    if (!validId(source)) return fail("Invalid entry.", 400);
+    async function link(unlink: boolean, target?: number) {
+      const { data, error } = await db.rpc("tracking_pair_link", {
+        p_owner: settings.ownerId, p_actor: actor, p_pair: pair, p_source: source,
+        p_unlink: unlink, p_target: target ?? null,
+      });
+      if (error) throw Error("Could not check sharing");
+      return data === true;
+    }
+    if (action === "unlink") return (await link(true)) ? reply(true) : ended();
+    if (action !== "save") return fail("Invalid entry.", 400);
     const args = { pair, source, create: body.create === true };
     const active = await rpc("active", { pair });
     if (!active) return ended();
@@ -281,7 +291,9 @@ export const POST = trackingRoute(async (request: NextRequest) => {
         {
           method: target ? "PUT" : "POST",
           authorize: async () => {
-            await authorize();
+            // A queued edit can outlive the link while the pair stays active.
+            if (!target) await authorize();
+            else if (!(await link(false, target))) throw Error("Entry unlinked");
             dispatched = true;
           },
           body: JSON.stringify(

@@ -350,6 +350,17 @@
   }
 }
 
+/* The mobile swipe surface covers its row. Keep hover and selection colors underneath. */
+tr[data-shared-entry] {
+  --shared-entry-accent: linear-gradient(to right, rgb(20 184 166 / 65%) 3px, rgb(20 184 166 / 9%) 3px);
+}
+@media (min-width: 768px) {
+  tr[data-shared-entry] { background-image: var(--shared-entry-accent); }
+}
+tr[data-shared-entry] .mobile-entry-focus-surface {
+  background-image: var(--shared-entry-accent);
+}
+
 /* Focus belongs to the complete entry surface, including its padding and actions. */
 .mobile-entry-focus-surface:has(.mobile-entry-trigger:focus-visible),
 .mobile-timer-focus-surface:has(button[aria-label="Edit running timer"]:focus-visible) {

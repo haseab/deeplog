@@ -555,6 +555,19 @@ entry for the first time stops the partner's current timer at the shared start
 time. A newer timer or one in another workspace blocks the switch. Sharing a
 completed entry or editing a linked entry never switches another timer.
 
+Press **U** on a selected shared row or choose **Unlink entry** in the
+row menu or mobile editor before editing a
+description privately. Both accounts keep their copies and future edits are
+independent. Other entries remain linked.
+
+Splitting a linked entry also splits its partner copy. The new segments are
+linked and retain each account's own details. When combining two entries,
+the survivor determines what stays shared. A shared survivor changes time
+on both timelines. A personal survivor stays private. Absorbing a shared
+entry deletes its counterpart in either case. This applies to two-entry
+combines only. If the partner update is unconfirmed, check both timelines
+before continuing.
+
 DeepLog mirrors confirmed edits while the connection is active. Changes made
 directly in Toggl, deletes and offline reconciliation after expiry are outside
 this flow. A failed partner write leaves the initiating save intact. Check both

@@ -10,6 +10,26 @@ import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuIte
 export function usePair() {
   return useSyncExternalStore(subscribePair, readPair, () => null);
 }
+
+// Only invalidate a memoized timeline row when its own link changes.
+export function useSharedEntry(entryId: number | null) {
+  return useSyncExternalStore(subscribePair, () => {
+    const pair = readPair();
+    return entryId !== null && !!pair?.connected && pair.entries.includes(entryId);
+  }, () => false);
+}
+
+export function SharedCombineNotice({ keep, remove }: { keep: number; remove: number }) {
+  const sharedKeep = useSharedEntry(keep);
+  const sharedRemove = useSharedEntry(remove);
+  if (!sharedKeep && !sharedRemove) return null;
+  return <p className="text-sm font-medium text-teal-700 dark:text-teal-300">
+    {sharedKeep && sharedRemove ? "These entries will be combined on both timelines."
+      : sharedRemove ? "Your partner’s shared copy will also be deleted. The combined entry stays private."
+      : "The shared time range will change on both timelines. Your personal details stay private."}
+  </p>;
+}
+
 export function PairMonitor() {
   const state = usePair();
   const waiting = !!state && !state.connected;
@@ -143,8 +163,7 @@ export function PairSettings() {
             <p>Sharing ends {new Date(state.expires).toLocaleString()}</p>
             {state.connected ? (
               <p className="text-muted-foreground">
-                Choose Save for both in the ••• menu. Sharing a running timer switches both accounts. Project changes apply only when exactly one active project matches by name. Matching tags are added to the other entry. Edits to shared descriptions and times sync until
-                disconnect. Both copies stay afterwards.
+                Choose Save for both in the ••• menu. Sharing a running timer switches both accounts. Project changes apply only when exactly one active project matches by name. Matching tags are added to the other entry. Choose Unlink entry to keep both copies and edit them independently. Other shared entries stay connected.
               </p>
             ) : (
               <p className="text-muted-foreground">

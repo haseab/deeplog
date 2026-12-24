@@ -7,8 +7,8 @@ export function connectionLost(error: unknown) {
     /^(signal timed out|failed to fetch|load failed|networkerror|network request failed|the operation timed out)/i.test(error.message));
 }
 
-export function writeSignal(caller?: AbortSignal | null) {
-  const timeout = AbortSignal.timeout(12000);
+export function writeSignal(caller?: AbortSignal | null, timeoutMs = 12000) {
+  const timeout = AbortSignal.timeout(timeoutMs);
   return caller ? AbortSignal.any([caller, timeout]) : timeout;
 }
 

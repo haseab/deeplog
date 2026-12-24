@@ -3,6 +3,8 @@ import { readFileSync } from "node:fs";
 import * as React from "react";
 import { createRoot } from "react-dom/client";
 import ts from "typescript";
+import { useSharedEntry } from "./src/components/together";
+import { setPair } from "./src/lib/together";
 import { expect, it, vi } from "vitest";
 
 // Mount the production memoized cells, isolating unrelated editors and table fetching.
@@ -71,7 +73,7 @@ it("skips moved rows but resolves their events against the committed entry order
   const renders = vi.fn();
   const mocks = {
     ...context,
-    useTrackerRender: renders, useTrackerEditing: () => true,
+    useSharedEntry, useTrackerRender: renders, useTrackerEditing: () => true,
     TableRow: (props: React.ComponentProps<"tr">) => <tr {...props} />,
     MobileEntryCard: ({ onSelect, onStart }: { onSelect: () => void; onStart: (minutes: number) => void }) =>
       <><button onClick={onSelect} /><button data-start="" onClick={() => onStart(5)} /></>,
@@ -134,8 +136,24 @@ it("skips moved rows but resolves their events against the committed entry order
     await React.act(async () => root.render(<Table ids={[42, 3]} hover={0} />));
     expect(host.querySelectorAll("tr")).toHaveLength(2);
     expect(host.querySelectorAll("tr")[1]).toBe(desktop);
+
+    // Both layouts follow the confirmed entry ID, even without a table refresh.
+    const pair = { pair: "test", connected: true, entries: [42], expires: new Date(Date.now() + 60000).toISOString(), until: "" };
+    const shared = () => host.querySelectorAll("tr[data-shared-entry]");
+    expect(shared()).toHaveLength(0);
+    React.act(() => setPair(pair));
+    expect(shared()).toHaveLength(2);
+    expect(desktop.getAttribute("aria-description")).toBe("Shared in DeepLog Together");
+    React.act(() => setPair({ ...pair, entries: [3] }));
+    expect(shared()).toHaveLength(0);
+    React.act(() => setPair({ ...pair, connected: false }));
+    expect(shared()).toHaveLength(0);
+    React.act(() => setPair(pair));
+    React.act(() => setPair(null));
+    expect(shared()).toHaveLength(0);
   } finally {
     await React.act(async () => root.unmount());
+    setPair(null);
     host.remove();
     vi.unstubAllGlobals();
   }

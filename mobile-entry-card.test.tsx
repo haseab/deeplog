@@ -953,3 +953,24 @@ it("offers shared saves beside snap only during a connection and submits the sel
     await React.act(async () => setPair(null));
   }
 });
+
+it("unlinks from the mobile editor without submitting or losing a private draft", async () => {
+  const p = props();
+  const expires = new Date(Date.now()+60000).toISOString();
+  const send = vi.fn().mockResolvedValue(Response.json(true));
+  vi.stubGlobal("fetch", send);
+  try {
+    setPair({ pair: "example", connected: true, expires, until: expires, entries: [entry.id] });
+    await React.act(async () => root.render(<MobileEntryCard {...p} />));
+    await click("Edit entry");
+    await change("Activity description", "Private note");
+    await click("Unlink entry");
+    expect(send).toHaveBeenCalledOnce();
+    expect(JSON.parse(send.mock.calls[0][1].body)).toEqual({ action: "unlink", pair: "example", source: entry.id });
+    expect(p.onDescription).not.toHaveBeenCalled();
+    expect(document.querySelector<HTMLInputElement>('[aria-label="Activity description"]')?.value).toBe("Private note");
+    expect(document.querySelector("[data-mobile-entry-footer]")?.textContent).not.toContain("Unlink entry");
+  } finally {
+    await React.act(async () => setPair(null));
+  }
+});
