@@ -115,6 +115,22 @@ export async function mirrorSavedEntries(pair: Pair, url: string, response: Resp
     .clone()
     .json()
     .catch(() => null);
+  // The server has already applied the timing change using the partner's
+  // own metadata. Never follow it with an ordinary description mirror.
+  if (data?.together && /\/time-entries\/(split|combine)$/.test(url)) {
+    if (data.together === "unconfirmed")
+      toast.error("Saved on your timeline. Check your partner’s timeline before making more changes.");
+    if (data.together !== "unchanged" && current?.pair === pair.pair) {
+      if (data.together === "synced") {
+        const entries = new Set(current.entries);
+        if (data.createdEntry?.id) entries.add(data.createdEntry.id);
+        if (data.deletedEntryId) entries.delete(data.deletedEntryId);
+        setPair({ ...current, entries: [...entries] });
+      }
+      await refreshPair();
+    }
+    return;
+  }
   for (const row of [
     data,
     data?.stoppedEntry,

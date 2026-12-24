@@ -1,5 +1,5 @@
 import { protectEntryWrite } from "@/lib/device-sync/guard";
-import { applyEntryTransform } from "@/lib/device-sync/structural-action";
+import { applyEntryTransform, transformResponse } from "@/lib/device-sync/structural-action";
 import { trackingRoute, TrackingError } from "@/lib/tracking/runtime";
 import { TogglRateLimitError } from "@/lib/toggl-rate-limit";
 import { togglFetch } from "@/lib/toggl-fetch";
@@ -17,7 +17,7 @@ async function handlePOST(request: NextRequest) {
       return createErrorResponse("entryId and offsetMinutes are required", 400);
     }
     const native = await applyEntryTransform(request, session, "split", body);
-    if (native) return Response.json(native);
+    if (native) return transformResponse(request, session, body._deeplog_pair, native);
 
     // Get the time entry
     const getEntryResponse = await togglFetch(
@@ -219,19 +219,13 @@ async function handlePOST(request: NextRequest) {
     const createdEntry = await createResponse.json();
     console.log(`[Split API] Successfully created second part:`, createdEntry);
 
-    return new Response(
-      JSON.stringify({
-        updatedEntry,
-        createdEntry,
-        message: isNegativeSplit
-          ? `Created new entry extending ${Math.abs(offsetMinutes)} minutes from the end`
-          : `Split into 2 parts with ${offsetMinutes} minutes offset from ${isReverse ? "start" : "end"}`,
-      }),
-      {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      }
-    );
+    return transformResponse(request, session, body._deeplog_pair, {
+      updatedEntry,
+      createdEntry,
+      message: isNegativeSplit
+        ? `Created new entry extending ${Math.abs(offsetMinutes)} minutes from the end`
+        : `Split into 2 parts with ${offsetMinutes} minutes offset from ${isReverse ? "start" : "end"}`,
+    });
   } catch (error) {
     if (error instanceof TrackingError) throw error;
     if (error instanceof TogglRateLimitError) return error.response();

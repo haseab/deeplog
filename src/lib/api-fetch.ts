@@ -68,7 +68,10 @@ async function performApiFetch(input: string | URL | Request, init?: RequestInit
     const finishNetwork = isEntryWrite ? traceSaveStage("write.network", {...traceDetails, count: saveAttempt}) : undefined;
     if (isEntryWrite && typeof window !== "undefined") {
       const caller = protectedInit?.signal ?? (input instanceof Request ? input.signal : undefined);
-      protectedInit = { ...protectedInit, signal: writeSignal(caller) };
+      // A paired transform also verifies and writes the counterpart before replying.
+      const paired = /\/time-entries\/(split|combine)$/.test(url) &&
+        typeof protectedInit?.body === "string" && !!JSON.parse(protectedInit.body)._deeplog_pair;
+      protectedInit = { ...protectedInit, signal: writeSignal(caller, paired ? 45000 : undefined) };
     }
     try { result = await fetch(input instanceof Request ? input.clone() : input, protectedInit); finishNetwork?.("response", result.status); }
     catch(error) {
@@ -225,6 +228,12 @@ export function apiFetch(input:string|URL|Request,init?:RequestInit):Promise<Res
      init={...init,body:JSON.stringify(body)};
     } catch {/* The server validates malformed inputs. */}
    }
+  }
+  if (pair?.connected && readPair()?.pair === pair.pair && typeof init.body === "string" &&
+      /\/time-entries\/(split|combine)$/.test(url)) {
+    const body = JSON.parse(init.body);
+    if (!body.entryIds || body.entryIds.length === 2)
+      init = { ...init, body: JSON.stringify({ ...body, _deeplog_pair: pair.pair }) };
   }
   const response=await observedApiFetch(input,init);
   if(response.ok&&method!=="DELETE"&&pair?.connected&&readPair()?.pair===pair.pair){

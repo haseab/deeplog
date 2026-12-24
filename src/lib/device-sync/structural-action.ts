@@ -1,5 +1,8 @@
+import { ownerSettings } from "../auth/policy";
+import { shareHash } from "../tracking/share";
+import { togglFetch } from "../toggl-fetch";
 import type { NextRequest } from "next/server";
-import { trackingStore, TrackingError } from "../tracking/runtime";
+import { configuredTrackingClient, trackingRequest, trackingStore, TrackingError } from "../tracking/runtime";
 import { protectEntryWrite, expectedTiming } from "./guard";
 import { uuidPattern } from "./model";
 import type { SessionApiSetup } from "@/app/api/time-entries/session-utils";
@@ -34,4 +37,125 @@ export async function applyEntryTransform(request: NextRequest, session: Session
     p_sequence: sequence,
     p_body: { entryIds: ids, expected, ...(action === "split" ? { offsetMinutes: input.offsetMinutes, isReverse: input.isReverse === true } : { reverse: input.reverse === true }), at: input.at ?? null },
   });
+}
+
+type Segment = { id: number; start: string; stop?: string | null };
+type SavedTransform = {
+  updatedEntry: Segment;
+  createdEntry?: Segment;
+  deletedEntryId?: number;
+  deletedEntryIds?: number[];
+  message?: string;
+};
+const validId = (id: unknown): id is number => Number.isSafeInteger(id) && Number(id) > 0;
+
+// Only a server-confirmed operation can affect a counterpart. A partial partner
+// failure must never cause the client to replay its own split or deletion.
+export async function transformResponse(
+  request: NextRequest, session: SessionApiSetup, pair: unknown, saved: SavedTransform,
+) {
+  if (typeof pair !== "string" || !uuidPattern.test(pair) || (saved.deletedEntryIds?.length ?? 0) > 1)
+    return Response.json(saved);
+  try {
+    const together = await mirrorTransform(request, session, pair, saved);
+    return Response.json({ ...saved, together });
+  } catch {
+    return Response.json({ ...saved, together: "unconfirmed" });
+  }
+}
+
+async function mirrorTransform(request: NextRequest, session: SessionApiSetup, pair: string, saved: SavedTransform) {
+  const { updatedEntry: kept, createdEntry: child, deletedEntryId: removed } = saved;
+  if (!validId(kept.id) || !validId(child?.id ?? removed)) throw Error("Missing transform result");
+  const store = await trackingStore();
+  const settings = store ? null : ownerSettings();
+  const config = store?.config ?? settings!;
+  const key = store?.config.key ?? process.env.SUPABASE_SECRET_KEY;
+  if (!key || (settings && request.headers.get("origin") !== settings.origin))
+    throw Error("Invalid sharing context");
+  const client = store?.client ?? configuredTrackingClient({ ...config, key });
+  const actor = store ? "owner" : shareHash(session.sessionToken);
+  const args = {
+    ...(store && { operation: request.headers.get("x-deeplog-request-id") }),
+    pair, source: kept.id, start: kept.start, stop: kept.stop ?? null,
+    ...(child ? { child: child.id, childStart: child.start, childStop: child.stop ?? null } : { removed }),
+  };
+  async function rpc(action: string, fields: object) {
+    const transform = action === "transform";
+    const { data, error } = await client.rpc(transform ? "tracking_pair_transform" : "tracking_pair", {
+      p_owner: config.ownerId, p_actor: actor, p_args: fields, ...(!transform && { p_action: action }),
+    });
+    if (error || !data) throw Error("Sharing unavailable");
+    return data;
+  }
+  if (!store) {
+    const active = await rpc("active", { pair });
+    if (session.userId !== active.user || session.workspaceId !== active.workspace)
+      throw Error("Outside connected workspace");
+  }
+  const grant = await rpc("transform", args);
+  if (typeof grant.complete === "boolean") return grant.complete ? "synced" : "unconfirmed";
+  if (grant.skip) return "unchanged";
+  if (!store) return "synced";
+  const { target, discarded, user, workspace, token } = grant;
+  if (!token || !validId(user) || !validId(workspace)) throw Error("Invalid grant");
+  const base = `workspaces/${workspace}/time_entries`;
+  const external = async (path: string, method = "GET", body?: object) => {
+    const response = await trackingRequest.exit(() => togglFetch("https://track.toggl.com/api/v9/" + path, {
+      method, cache: "no-store", redirect: "error", signal: AbortSignal.timeout(15000),
+      headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+      body: body && JSON.stringify(body),
+      authorize: async () => { await rpc("active", { pair }); },
+    }));
+    if (!response.ok) throw Error("Partner action unconfirmed");
+    return response;
+  };
+  const read = async (id: number) => {
+    const row = await (await external("me/time_entries/" + id)).json();
+    if (row?.id !== id || (row.user_id ?? row.uid) !== user ||
+        (row.workspace_id ?? row.wid) !== workspace || row.server_deleted_at)
+      throw Error("Invalid partner entry");
+    return row;
+  };
+  const original = target ? await read(target) : null;
+  if (discarded) await read(discarded);
+  if (target && (!kept.stop || (child && !child.stop))) {
+    const running = await (await external("me/time_entries/current")).json();
+    if (running !== null && running.id !== target && running.id !== discarded)
+      throw Error("Unrelated timer running");
+  }
+  if (child) {
+    if (!original) throw Error("Missing split source");
+    const reservation = await rpc("dispatch", { pair, source: child.id, create: true });
+    if (reservation.pending || reservation.target) throw Error("Split already submitted");
+  }
+  if (discarded) {
+    await external(base + "/" + discarded, "DELETE");
+    await rpc("transform", { ...args, phase: "unlink", confirmed: discarded });
+  }
+  let attemptedCreate = false;
+  try {
+    if (target) {
+      const updated = await (await external(base + "/" + target, "PUT", {
+        start: kept.start, stop: kept.stop ?? null, ...(!kept.stop && { duration: -1 }),
+      })).json();
+      if (updated?.id !== target) throw Error("Unconfirmed update");
+    }
+    if (child) {
+      attemptedCreate = true;
+      const created = await (await external(base, "POST", {
+        start: child.start, ...(child.stop ? { stop: child.stop } : { duration: -1 }),
+        workspace_id: workspace, created_with: "deeplog", description: original.description ?? "",
+        project_id: original.project_id ?? original.pid ?? null, tag_ids: original.tag_ids ?? [],
+        billable: original.billable ?? false,
+      })).json();
+      if (!validId(created?.id)) throw Error("Unconfirmed split");
+      await rpc("finish", { pair, source: child.id, target: created.id });
+    }
+  } finally {
+    // Once the create may have reached Toggl, keep its reservation for review.
+    if (child && !attemptedCreate) await rpc("release", { pair, source: child.id });
+  }
+  await rpc("transform", { ...args, phase: "complete" });
+  return "synced";
 }

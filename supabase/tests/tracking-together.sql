@@ -6,6 +6,7 @@ declare
   args jsonb;
   saved jsonb;
   cred uuid;
+  change jsonb;
   grant_args jsonb:='{"hash":"fixture","token":"test-only","user":99,"workspace":52}';
 begin
   if has_function_privilege('authenticated','public.tracking_pair(uuid,text,text,jsonb)','EXECUTE')
@@ -49,6 +50,16 @@ begin
   if (select count(*) from public.tracking_tags where owner_id=who)<>4 then raise exception 'Unexpected catalog edit'; end if;
   saved:=public.tracking_pair(who,'guest','status','{}');
   if not (saved->'entries' @> '[19,12]') or saved::text like '%test-only%' then raise exception 'Status'; end if;
+  change:=invite||jsonb_build_object('source',999,'removed',103,'operation',gen_random_uuid());
+  if public.tracking_pair_transform(who,'owner',change)->>'discarded' is distinct from '12'
+    then raise exception 'Missing delete grant'; end if;
+  if public.tracking_pair_transform(who,'owner',change) is distinct from '{"complete":false}'::jsonb
+    then raise exception 'Duplicate grant'; end if;
+  perform public.tracking_pair_transform(who,'owner',change||'{"phase":"unlink","confirmed":12}');
+  perform public.tracking_pair_transform(who,'owner',change||'{"phase":"complete"}');
+  if public.tracking_pair_transform(who,'owner',change) is distinct from '{"complete":true}'::jsonb
+    or exists(select 1 from tracking_private.paired_entries where pair=(invite->>'pair')::uuid and guest_id=12)
+    then raise exception 'Lost receipt or stale link'; end if;
   perform public.tracking_timer_action(who,51,'start','2026-01-01T11:00:00Z','{"description":"prior"}','prior');
   args:=args||'{"source":20,"tag_names":["focus","unknown"],"project_name":"Design","entry":{"description":"shared","start":"2026-01-01T12:00:00Z","stop":null}}';
   perform public.tracking_pair(who,'guest','native',args);
@@ -62,6 +73,34 @@ begin
     or (select count(*) from public.time_entries where owner_id=who)<>3
     or not exists(select 1 from public.time_entries where owner_id=who and description='shared' and project_source_id=61
     and start_time='2026-01-01T12:00:00Z' and stop_time is null) then raise exception 'Shared switch'; end if;
+  if has_function_privilege('authenticated','public.tracking_pair_transform(uuid,text,jsonb)','EXECUTE') or
+     has_function_privilege('anon','public.tracking_pair_transform(uuid,text,jsonb)','EXECUTE')
+     then raise exception 'Exposed pair transform'; end if;
+  change:=invite||'{"source":20,"child":22,"start":"2026-01-01T12:00:00Z","stop":"2026-01-01T12:30:00Z","childStart":"2026-01-01T12:30:00Z","childStop":null}';
+  if public.tracking_pair_transform(who,'other',change) is not null then raise exception 'Foreign transform'; end if;
+  perform public.tracking_pair_transform(who,'guest',change);
+  perform public.tracking_pair_transform(who,'guest',change);
+  if (select count(*) from public.time_entries where owner_id=who and deleted_at is null)<>4
+    or not exists(select 1 from public.time_entries e join public.time_entry_tags t on t.owner_id=e.owner_id
+      and t.entry_legacy_id=e.legacy_id join tracking_private.paired_entries l on l.native_id=e.legacy_id
+      where e.owner_id=who and l.guest_id=22 and e.project_source_id=61 and t.tag_source_id=72
+      and e.start_time='2026-01-01T12:30:00Z' and e.stop_time is null and e.description='shared')
+    then raise exception 'Split child not linked'; end if;
+  change:=invite||'{"source":20,"removed":22,"start":"2026-01-01T12:00:00Z","stop":null}';
+  perform public.tracking_pair_transform(who,'guest',change);
+  if (select count(*) from public.time_entries where owner_id=who and deleted_at is null)<>3
+    or not exists(select 1 from public.time_entries where owner_id=who and description='shared'
+      and start_time='2026-01-01T12:00:00Z' and stop_time is null and deleted_at is null)
+    or exists(select 1 from tracking_private.paired_entries where pair=(invite->>'pair')::uuid and guest_id=22)
+    then raise exception 'Two shared timers did not combine'; end if;
+  perform public.tracking_pair_transform(who,'guest',invite||'{"source":19,"removed":23,"start":"2026-01-01T10:00:00Z","stop":"2026-01-01T11:15:00Z","description":"private"}');
+  if not exists(select 1 from public.time_entries where owner_id=who and description='sample'
+    and stop_time='2026-01-01T11:15:00Z' and project_source_id=61)
+    then raise exception 'Mixed combine changed shared details'; end if;
+  perform public.tracking_pair_transform(who,'guest',invite||'{"source":24,"removed":19}');
+  if exists(select 1 from public.time_entries where owner_id=who and description='sample' and deleted_at is null)
+    or exists(select 1 from tracking_private.paired_entries where pair=(invite->>'pair')::uuid and guest_id in (19,24))
+    then raise exception 'Shared copy survived absorption into private entry'; end if;
   perform public.tracking_timer_action(who,51,'start','2026-01-01T13:00:00Z','{"description":"later"}','later');
   if public.tracking_pair(who,'guest','native',args||'{"create":false}')->>'busy' is distinct from 'true'
     or public.tracking_pair(who,'guest','native',args||'{"source":21}')->>'busy' is distinct from 'true'

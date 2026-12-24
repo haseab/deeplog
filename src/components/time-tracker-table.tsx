@@ -25,7 +25,7 @@ import { PendingTimerVersions } from "./pending-timer-versions";
 import { isEncryptedDescription } from "@/lib/ai-summary";
 import { completeRefresh, restoreTimeline, saveTimelinePage, saveTimelineChanges, validTimeline } from "@/lib/timeline-cache";
 import { trackerCacheScope, readTrackerCache, writeTrackerCache } from "@/lib/local-tracker-cache";
-import { saveForBoth } from "@/lib/together";
+import { readPair, saveForBoth } from "@/lib/together";
 import { useSharedEntry } from "./together";
 import { MobileEntryCard, type MobileEntryCardHandle } from "./mobile-entry-card";
 import { TrackerEditing, useTrackerEditing } from "./tracker-editing";
@@ -5017,12 +5017,18 @@ function OwnerController({
         const errors: string[] = [];
 
         try {
-          if (browserTrackingBackend() === "deeplog") {
+          if (browserTrackingBackend() === "deeplog" || (entries.length === 2 && readPair()?.connected)) {
             const entryIds=entries.map(entry=>syncQueueRef.current.getRealId(entry.id)??entry.id);
-            const response=await apiFetch("/api/time-entries/combine", {method:"POST",headers:{"Content-Type":"application/json","x-toggl-session-token":sessionToken||""},body:JSON.stringify({entryIds,reverse})});
+            const response=await apiFetch("/api/time-entries/combine", {method:"POST",headers:{"Content-Type":"application/json","x-toggl-session-token":sessionToken||""},body:JSON.stringify({
+              entryIds, reverse,
+              ...(entries.length === 2 && {
+                currentEntryId: entryIds[entries.indexOf(latestEntry)],
+                olderEntryId: entryIds[entries.indexOf(earliestEntry)],
+              }),
+            })});
             if(!response.ok)throw saveResponseError(response);
             const data=await response.json();
-            for(const id of data.deletedEntryIds??[]) { syncQueueRef.current.registerIdMapping(id,data.updatedEntry.id); entryMutations.redirect(id,data.updatedEntry.id); }
+            for(const id of data.deletedEntryIds ?? (data.deletedEntryId ? [data.deletedEntryId] : [])) { syncQueueRef.current.registerIdMapping(id,data.updatedEntry.id); entryMutations.redirect(id,data.updatedEntry.id); }
             toast.success(`Combined ${entries.length} entries successfully`);
             return;
           }

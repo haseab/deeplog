@@ -1,5 +1,5 @@
 import { trackingRoute, TrackingError } from "@/lib/tracking/runtime";
-import { applyEntryTransform } from "@/lib/device-sync/structural-action";
+import { applyEntryTransform, transformResponse } from "@/lib/device-sync/structural-action";
 import { TogglRateLimitError } from "@/lib/toggl-rate-limit";
 import { togglFetch } from "@/lib/toggl-fetch";
 import { type NextRequest } from "next/server";
@@ -16,7 +16,10 @@ async function handlePOST(request: NextRequest) {
       return createErrorResponse("currentEntryId and olderEntryId are required", 400);
     }
     const native = await applyEntryTransform(request, session, "combine", body);
-    if (native) return Response.json(native);
+    if (native) return transformResponse(request, session, body._deeplog_pair, native);
+
+    if (![currentEntryId, olderEntryId].every(id => Number.isSafeInteger(id) && id > 0) ||
+        currentEntryId === olderEntryId) return createErrorResponse("Invalid combine entries", 400);
 
     // In reverse mode, keep current entry's metadata instead of older entry's
     const entryToKeepId = reverse ? currentEntryId : olderEntryId;
@@ -54,6 +57,9 @@ async function handlePOST(request: NextRequest) {
 
     const currentEntry = await currentEntryResponse.json();
     const olderEntry = await olderEntryResponse.json();
+
+    if (currentEntry?.id !== currentEntryId || olderEntry?.id !== olderEntryId)
+      return createErrorResponse("Could not verify both entries", 409);
 
     // Determine if current entry is running
     const isCurrentEntryRunning = !currentEntry.stop || currentEntry.duration === -1;
@@ -145,19 +151,13 @@ async function handlePOST(request: NextRequest) {
 
     const updatedEntry = await updateResponse.json();
 
-    return new Response(
-      JSON.stringify({
-        updatedEntry,
-        deletedEntryId: entryToDeleteId,
-        message: isCurrentEntryRunning
-          ? `Combined entries - ${reverse ? "current" : "older"} entry is now running`
-          : "Combined entries successfully",
-      }),
-      {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      }
-    );
+    return transformResponse(request, session, body._deeplog_pair, {
+      updatedEntry,
+      deletedEntryId: entryToDeleteId,
+      message: isCurrentEntryRunning
+        ? `Combined entries - ${reverse ? "current" : "older"} entry is now running`
+        : "Combined entries successfully",
+    });
   } catch (error) {
     if (error instanceof TrackingError) throw error;
     if (error instanceof TogglRateLimitError) return error.response();

@@ -19,6 +19,17 @@ export function useSharedEntry(entryId: number | null) {
   }, () => false);
 }
 
+export function SharedCombineNotice({ keep, remove }: { keep: number; remove: number }) {
+  const sharedKeep = useSharedEntry(keep);
+  const sharedRemove = useSharedEntry(remove);
+  if (!sharedKeep && !sharedRemove) return null;
+  return <p className="text-sm font-medium text-teal-700 dark:text-teal-300">
+    {sharedKeep && sharedRemove ? "These entries will be combined on both timelines."
+      : sharedRemove ? "Your partner’s shared copy will also be deleted. The combined entry stays private."
+      : "The shared time range will change on both timelines. Your personal details stay private."}
+  </p>;
+}
+
 export function PairMonitor() {
   const state = usePair();
   const waiting = !!state && !state.connected;

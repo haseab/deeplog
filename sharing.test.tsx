@@ -282,3 +282,22 @@ it("matches only the edited fields of a linked entry", async () => {
     setPair(null);
   }
 });
+
+it("refreshes links after a split or combine without copying the survivor's description", async () => {
+  const { setPair, readPair, mirrorSavedEntries } = await import("./src/lib/together");
+  const pair = { pair:"test", connected:true, entries:[10], until:"", expires:new Date(Date.now()+60000).toISOString() };
+  setPair(pair);
+  try {
+    fetcher.mockResolvedValueOnce(Response.json({...pair, entries:[10,11]}))
+      .mockResolvedValueOnce(Response.json(pair));
+    await mirrorSavedEntries(pair, "/api/time-entries/split", Response.json({
+      updatedEntry:{id:10}, createdEntry:{id:11}, together:"synced",
+    }));
+    expect(readPair()?.entries).toEqual([10,11]);
+    await mirrorSavedEntries(readPair()!, "/api/time-entries/combine", Response.json({
+      updatedEntry:{id:10}, deletedEntryId:11, together:"synced",
+    }));
+    expect(readPair()?.entries).toEqual([10]);
+    expect(fetcher.mock.calls.map(([,init]) => JSON.parse(init.body).action)).toEqual(["status","status"]);
+  } finally { setPair(null); }
+});
