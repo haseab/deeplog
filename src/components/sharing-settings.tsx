@@ -70,7 +70,7 @@ export function SharingSettings() {
 
   return <section className="space-y-5 text-sm">
     <h3 className="text-xl font-semibold">Read-only history links</h3>
-    <p>Anyone with the link can view your full tracking history, projects, descriptions,
+    <p className="text-muted-foreground">Anyone with the link can view your full tracking history, projects, descriptions,
       tags and live timers. They cannot edit entries or access settings.</p>
     <form className="space-y-4" onSubmit={event => { event.preventDefault(); void update(); }}>
       <label className="block">Private label
@@ -94,7 +94,7 @@ export function SharingSettings() {
         catch { setError("Select the link and copy it manually."); }
       }}>{copied ? "Copied" : "Copy link"}</Button>
     </div>}
-    <h4 className="font-semibold">Shared access</h4>
+    <h4 className="font-semibold">Existing links</h4>
     {shares?.length === 0 && <p>No active or pending links.</p>}
     {shares?.map(s => <div key={s.id} className="flex flex-wrap items-center gap-3 border-t pt-3">
       <div className="min-w-40 flex-1 break-words">

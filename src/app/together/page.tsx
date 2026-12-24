@@ -102,7 +102,7 @@ export default function Invitation() {
               <>
                 <p className="text-sm text-muted-foreground">
                   Either person can add entries and edit shared descriptions and times. Projects and tags stay
-                  separate. Disconnect anytime in Settings → Sharing. Both copies remain.
+                  separate. Disconnect anytime in Settings → Shared tracking. Both copies remain.
                 </p>
                 <label className="block space-y-2 text-sm">
                   <span>Toggl session key</span>

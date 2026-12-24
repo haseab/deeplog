@@ -537,7 +537,7 @@ or able to load the application code to display saved history offline.
 ## Temporary shared tracking
 
 On the website, a signed-in DeepLog owner can invite one Toggl session from
-Settings → Sharing. Choose an end time and send the single-use link privately.
+Settings → Shared tracking. Choose an end time and send the single-use link privately.
 The link expires after 15 minutes or at the chosen cutoff, whichever comes first.
 The recipient verifies the displayed Toggl account and consents to temporary
 server storage. This connection is independent of read-only history links.

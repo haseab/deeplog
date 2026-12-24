@@ -35,7 +35,7 @@ import { browserTrackingBackend } from "@/lib/tracking-backend";
 import { SharingSettings } from "@/components/sharing-settings";
 import { BbAnalyticsSettings } from "@/components/bb-analytics-settings";
 import { KeyboardShortcutSettings } from "@/components/keyboard-shortcut-settings";
-import { Settings, Keyboard, Eye, EyeOff, Key, AlertTriangle, LayoutGrid, Shield, Check, ChevronsUpDown, Search } from "lucide-react";
+import { Settings, Keyboard, Eye, EyeOff, Key, AlertTriangle, LayoutGrid, Users, Link2, Shield, Check, ChevronsUpDown, Search } from "lucide-react";
 import { toast } from "@/lib/toast";
 import { useTheme } from "next-themes";
 import { useEncryptionContext } from "@/contexts/encryption-context";
@@ -49,7 +49,7 @@ interface AppSettingsProps {
   onResetCredentials?: () => void;
 }
 
-type SettingsSection = "sharing" | "general" | "api-keys" | "danger-zone" | "shortcuts";
+type SettingsSection = "shared-tracking" | "history-links" | "general" | "api-keys" | "danger-zone" | "shortcuts";
 type TimeZoneChoice = { value: string; label: string };
 
 export function AppSettings({
@@ -362,9 +362,11 @@ export function AppSettings({
     setPinDialogOpen(true);
   };
 
+  const canManageHistoryLinks = !bbConnection.active && browserTrackingBackend() === "deeplog";
   const menuItems = [
     { id: "general" as const, label: "General", icon: LayoutGrid },
-    { id: "sharing" as const, label: "Sharing", icon: Shield },
+    { id: "shared-tracking" as const, label: "Shared tracking", icon: Users },
+    ...(canManageHistoryLinks ? [{ id: "history-links" as const, label: "History links", icon: Link2 }] : []),
     { id: "shortcuts" as const, label: "Keyboard Shortcuts", icon: Keyboard },
     { id: "api-keys" as const, label: "API Keys", icon: Key },
     { id: "danger-zone" as const, label: "Danger Zone", icon: AlertTriangle },
@@ -372,6 +374,10 @@ export function AppSettings({
 
   const settingsWindowTitle = useMemo(() => {
     switch (activeSection) {
+      case "shared-tracking":
+        return "deeplog - Settings - Shared tracking";
+      case "history-links":
+        return "deeplog - Settings - History links";
       case "shortcuts":
         return "deeplog - Settings - Keyboard Shortcuts";
       case "api-keys":
@@ -453,7 +459,7 @@ export function AppSettings({
         </div>
         <div className="flex min-h-0 flex-1 flex-col md:h-[640px] md:max-h-[85dvh] md:flex-row">
           {/* Sidebar */}
-          <div className="hidden shrink-0 border-r bg-muted/20 p-5 md:block md:w-52">
+          <div className="hidden shrink-0 overflow-y-auto border-r bg-muted/20 p-5 md:block md:w-52">
             <div className="mb-4 md:mb-6 hidden md:block">
               <h2 className="text-lg font-semibold">Settings</h2>
               <p className="text-xs text-muted-foreground mt-1">
@@ -485,7 +491,8 @@ export function AppSettings({
           {/* Content */}
           <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain">
             <div className="p-5 md:p-8">
-              {activeSection === "sharing" && <><PairSettings/>{!bbConnection.active&&browserTrackingBackend()==="deeplog"&&<SharingSettings />}</>}
+              {activeSection === "shared-tracking" && <PairSettings />}
+              {activeSection === "history-links" && canManageHistoryLinks && <SharingSettings />}
               {activeSection === "shortcuts" && <KeyboardShortcutSettings />}
               {activeSection === "general" && (
                 <div className="space-y-6">

@@ -120,11 +120,8 @@ export function PairSettings() {
     }
   }
   return (
-    <section className="mb-6 space-y-3 rounded-xl border p-4 text-sm">
-      <h3 className="flex items-center gap-2 font-semibold">
-        <Users className="size-4" />
-        Shared tracking
-      </h3>
+    <section className="space-y-5 text-sm">
+      <h3 className="text-xl font-semibold">Shared tracking</h3>
       {state ? (
         <>
           <div role="status" className="space-y-1">
@@ -183,10 +180,10 @@ export function PairSettings() {
       ) : owner ? (
         <>
           <p className="text-muted-foreground">
-            Invite one Toggl user. Either of you can share selected entries. Projects and tags stay separate.
+            Invite one Toggl user to track time together. You both choose which entries to share. Projects and tags stay separate.
           </p>
           <label className="block space-y-1">
-            <span>End sharing (local time)</span>
+            <span>Sharing ends ({Intl.DateTimeFormat().resolvedOptions().timeZone})</span>
             <Input type="datetime-local" value={expires} onChange={(e) => setExpires(e.target.value)} />
           </label>
           <Button type="button" disabled={busy} onClick={change}>
