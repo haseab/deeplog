@@ -3,7 +3,7 @@ import type { SessionApiSetup } from "@/app/api/time-entries/session-utils";
 import { TrackingError } from "@/lib/tracking/runtime";
 import { protectionStore } from "./server";
 import { conflictGroups, isInterruptedStart } from "./conflict-groups";
-import { changedFields } from "./saved-version";
+import { changedFields, isRunningClockPreview } from "./saved-version";
 import { uuidPattern } from "./model";
 import { diagnosticIdentity, recordOperationDecision } from "../tracking/operation-diagnostics";
 const unknownDevice = "00000000-0000-4000-8000-000000000000";
@@ -29,7 +29,7 @@ export async function protectEntryWrite(request: NextRequest, session: SessionAp
   // Native tap actions preserve drafts and record their own boundary atomically.
   let blockers = timerAction || guardedMetadata ? [] : versions.versions.filter(d=>d.state==="active" && d.id !== id && d.device !== device && ((entryId!==null && d.entryId===entryId) || (runningCreate && d.scope==="timer")));
   // A Toggl switch writes only the predecessor's stop. Prove that *every*
-  // competing draft is metadata-only or an interrupted blank start. Never
+  // competing draft is metadata-only, a clock preview or a blank backup. Never
   // clear another browser's draft or infer intent from the scope alone.
   if (store.isToggl && (intent === "start" || intent === "stop") &&
       blockers.length) {
@@ -49,6 +49,9 @@ export async function protectEntryWrite(request: NextRequest, session: SessionAp
           draft.entryId !== row.entryId || draft.creationUncertain ||
           !draft.base || !draft.value || draft.base.id !== row.entryId || draft.value.id !== row.entryId ||
           draft.base.stop !== null || draft.base.duration >= 0) return true;
+      // A different browser may never reopen to retire an old clock.
+      // Ignore the overlay for this boundary without releasing its record.
+      if (isRunningClockPreview(draft)) return false;
       const fields = changedFields(draft.base, draft.value);
       return fields.length === 0 || fields.includes("time");
     });

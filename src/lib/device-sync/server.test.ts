@@ -279,6 +279,18 @@ describe("Toggl timer boundaries with another browser's pending edit", () => {
     expect(mock.upstream.mock.calls.filter(([,init])=>init.method==="POST")).toHaveLength(1);
   });
 
+  it("ignores only the running clock encoding when another browser starts or stops", async () => {
+    const base={...value,duration:-Math.floor(Date.parse(value.start)/1000)};
+    publishDraft({...draft,base,value});
+    expect((await switchTimer()).status).toBe(201);
+    expect(mock.upstream.mock.calls.filter(([,init])=>init.body).map(([,init])=>init.method)).toEqual(["PUT","POST"]);
+    expect(mock.rpc.mock.calls.every(([,args])=>["inspect","list"].includes(args.p_operation))).toBe(true);
+    for(const change of [{creationUncertain:true},{version:2},{value:{...value,start:boundary}}]){
+      publishDraft({...draft,base,value,...change});
+      expect((await switchTimer()).status).toBe(409);
+    }
+  });
+
   it("allows a standalone stop but keeps mixed edits protected", async () => {
     publishDraft(draft);
     expect((await patch({stop:boundary,_deeplog_expected:{start:value.start,stop:null}})).status).toBe(200);

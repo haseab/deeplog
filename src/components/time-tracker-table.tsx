@@ -3232,7 +3232,12 @@ function OwnerController({
       kind: "edit" | "start" | "stop" | "delete" = "edit",
       reverse?: () => Promise<void>
     ) => {
-      const ids = [...new Set([entryId, ...relatedEntryIds])].filter(id=>id!==CURRENT_TIMER_RESOURCE);
+      // Wait for the previous create, but never acknowledge its unsaved
+      // draft or replace its retry callback when this separate start saves.
+      const followsLocal = kind === "start" && browserTrackingBackend() === "toggl" &&
+        relatedEntryIds.some(id => id < 0 && id !== CURRENT_TIMER_RESOURCE && id !== entryId);
+      const ids = [...new Set([entryId, ...relatedEntryIds])].filter(id =>
+        id !== CURRENT_TIMER_RESOURCE && (!followsLocal || id === entryId || id > 0));
       const undoOwned = protectRollback(ids, undoAction);
       const accountToken = localStorage.getItem("toggl_session_token");
       const backend = browserTrackingBackend();
@@ -3378,7 +3383,7 @@ function OwnerController({
       };
 
       const operation = entryMutations.reserve([entryId, ...relatedEntryIds], submitOperation, undefined, {
-        kind, ...(kind === "start" ? { creates: [entryId], requires: [] } : {}), rebaseAfterRejection: browserTrackingBackend() === "deeplog" && (kind === "start" || kind === "stop"),
+        kind, ...(kind === "start" ? { creates: [entryId], requires: [] } : {}), rebaseAfterRejection: followsLocal || (browserTrackingBackend() === "deeplog" && (kind === "start" || kind === "stop")),
         onRejected: (error, dependency) => {
           if (!dependency) return;
           if (isDefinitiveRejection(error)) { undoOwned(); setStatus(null); for (const id of ids) clearSaveFeedback(id); }
@@ -5814,6 +5819,7 @@ function OwnerController({
       let createdEntryId: number | null = null;
       let confirmedStart: TimeEntry | undefined;
       let confirmedPrevious: TimeEntry | undefined;
+      let independentStart = false;
 
       const apiCall = async () => {
         try {
@@ -5845,8 +5851,9 @@ function OwnerController({
 
             const previousId = runningEntry
               ? syncQueueRef.current.getRealId(runningEntry.id) ?? runningEntry.id : undefined;
-            if (browserTrackingBackend() !== "deeplog" && previousId !== undefined && previousId <= 0)
-              throw new Error("Sync the previous timer before starting this one.");
+            // A failed predecessor is still a local draft. This is a new
+            // create, never a retry. Require an idle provider under the server lock.
+            independentStart = browserTrackingBackend() === "toggl" && previousId !== undefined && previousId < 0;
             const saveRequestId = crypto.randomUUID();
             recordSyncDiagnostic({ event: "timeline.create-request", entryId: tempId, requestId: saveRequestId });
             const response = await apiFetch("/api/time-entries", {
@@ -5860,7 +5867,7 @@ function OwnerController({
               body: JSON.stringify({
                 description: finalDescription,
                 start: mobileStart && browserTrackingBackend() === "deeplog" ? now : latestEntry.start,
-                ...(isRunning && browserTrackingBackend() === "deeplog" ? {_deeplog_action:"start"} : previousId !== undefined ? {previous_entry_id:previousId} : {}),
+                ...(isRunning && browserTrackingBackend() === "deeplog" ? {_deeplog_action:"start"} : independentStart ? {_deeplog_require_idle:true} : previousId !== undefined ? {previous_entry_id:previousId} : {}),
                 ...(!(mobileStart && browserTrackingBackend() === "deeplog") && latestEntry.stop && { stop: latestEntry.stop }),
                 ...projectSelection(latestEntry.project_name, projectsRef.current),
                 tag_ids: latestEntry.tags
@@ -6096,7 +6103,7 @@ function OwnerController({
           if (!current || current.stop || current.description !== description ||
               current.project_id !== queuedEntry.project_id || JSON.stringify(current.tag_ids) !== JSON.stringify(queuedEntry.tag_ids))
             throw new Error("This timer changed. Refresh before undoing.");
-          const previousId = runningEntry && (syncQueueRef.current.getRealId(runningEntry.id) ?? runningEntry.id);
+          const previousId = !independentStart && runningEntry && (syncQueueRef.current.getRealId(runningEntry.id) ?? runningEntry.id);
           if (confirmedPrevious && confirmedPrevious.id !== previousId)
             throw new Error("The previous timer changed. Refresh before undoing.");
           const previous = confirmedPrevious ?? (runningEntry && previousId

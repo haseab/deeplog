@@ -223,7 +223,7 @@ export function acknowledgeDeletions(ids:number[]){
     acknowledgedAt.set(id,++acknowledgement);
   }
 }
-export function baseline(id: number) { return baselines.get(id) ?? null; }
+export function baseline(id: number, account = baselineAccount) { return account === baselineAccount ? baselines.get(id) ?? null : null; }
 
 export function runningBaseline() { return [...baselines.values()].find(e=>e.id>0&&!e.stop) ?? null; }
 export function observeCurrent(entry: EntryVersion | null, readVersion = baselineReadVersion()) {
