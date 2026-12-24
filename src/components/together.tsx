@@ -143,7 +143,7 @@ export function PairSettings() {
             <p>Sharing ends {new Date(state.expires).toLocaleString()}</p>
             {state.connected ? (
               <p className="text-muted-foreground">
-                Choose Save for both in the ••• menu. Edits to shared descriptions and times sync until
+                Choose Save for both in the ••• menu. Sharing a running timer switches both accounts. Edits to shared descriptions and times sync until
                 disconnect. Both copies stay afterwards.
               </p>
             ) : (

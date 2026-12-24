@@ -101,7 +101,8 @@ export default function Invitation() {
             ) : (
               <>
                 <p className="text-sm text-muted-foreground">
-                  Either person can add entries and edit shared descriptions and times. Projects and tags stay
+                  Either person can add entries and edit shared descriptions and times. Sharing a running
+                  timer stops the other person’s current timer at the shared start time. Projects and tags stay
                   separate. Disconnect anytime in Settings → Sharing. Both copies remain.
                 </p>
                 <label className="block space-y-2 text-sm">
