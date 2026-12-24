@@ -25,7 +25,7 @@ import { PendingTimerVersions } from "./pending-timer-versions";
 import { isEncryptedDescription } from "@/lib/ai-summary";
 import { completeRefresh, restoreTimeline, saveTimelinePage, saveTimelineChanges, validTimeline } from "@/lib/timeline-cache";
 import { trackerCacheScope, readTrackerCache, writeTrackerCache } from "@/lib/local-tracker-cache";
-import { readPair, saveForBoth, unlinkEntry } from "@/lib/together";
+import { readPair, saveForBoth, toggleEntrySharing } from "@/lib/together";
 import { useSharedEntry } from "./together";
 import { MobileEntryCard, type MobileEntryCardHandle } from "./mobile-entry-card";
 import { TrackerEditing, useTrackerEditing } from "./tracker-editing";
@@ -8139,10 +8139,10 @@ function OwnerController({
         if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || selectedRows.size > 1) return;
         const entry = selectedRows.size === 1 ? timeEntries[[...selectedRows][0]] : selectedCell && getSelectedCellEntry();
         const pair = readPair();
-        if (!entry || entry.recoverySaving || !pair?.connected || !pair.entries.includes(entry.id)) return;
+        if (!entry || entry.recoverySaving || !pair?.connected || entry.id <= 0) return;
         e.preventDefault();
         if (bulk.store.isLocked(entry.id)) { setBulkHistoryOpen(true); return; }
-        void unlinkEntry(pair.pair, entry.id);
+        void toggleEntrySharing(pair, entry.id);
         return;
       }
       if (["enter", "d", "t", "p", "c", "ç", "s", "x"].includes(key)) {
@@ -9257,9 +9257,9 @@ function OwnerController({
       const entry = decryptedEntries[rowIndex] ?? (mobileCurrent?.id === id ? mobileCurrent : undefined);
       if (!entry || entry.recoverySaving) return;
       if (bulk.store.isLocked(id)) { setBulkHistoryOpen(true); return; }
-      if (action === "unlink-entry") {
+      if (action === "toggle-sharing") {
         const pair = readPair();
-        if (pair?.connected && pair.entries.includes(id)) void unlinkEntry(pair.pair, id);
+        if (pair?.connected) void toggleEntrySharing(pair, id);
         return;
       }
       // The dock remains actionable when the current timer is outside the loaded range.

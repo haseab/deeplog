@@ -974,3 +974,22 @@ it("unlinks from the mobile editor without submitting or losing a private draft"
     await React.act(async () => setPair(null));
   }
 });
+
+it("shares the mobile draft from the same footer as Unlink entry", async () => {
+  const p = props();
+  const expires = new Date(Date.now()+60000).toISOString();
+  const send = vi.fn().mockResolvedValue(Response.json(true));
+  vi.stubGlobal("fetch", send);
+  try {
+    setPair({ pair: "example", connected: true, expires, until: expires, entries: [] });
+    await React.act(async () => root.render(<MobileEntryCard {...p} />));
+    await click("Edit entry");
+    await change("Activity description", "Shared draft");
+    await click("Share it");
+    expect(p.onDescription).toHaveBeenCalledExactlyOnceWith("Shared draft", true, entry.description);
+    expect(send).toHaveBeenCalledOnce();
+    expect(JSON.parse(send.mock.calls[0][1].body)).toMatchObject({
+      action: "save", pair: "example", source: entry.id, create: true, expected: { description: "Shared draft" },
+    });
+  } finally { await React.act(async () => setPair(null)); }
+});

@@ -69,6 +69,15 @@ function enqueueSharedWrite(pair: string, source: number, run: () => Promise<voi
   return work;
 }
 
+// Capture the action shown to the user. Never reverse it while waiting for a write.
+export function toggleEntrySharing(pair: Pair, source: number) {
+  if (!pair.connected || current?.pair !== pair.pair || !current.connected ||
+      !Number.isSafeInteger(source) || source <= 0) return;
+  const shared = pair.entries.includes(source);
+  if (shared !== current.entries.includes(source)) return;
+  return shared ? unlinkEntry(pair.pair, source) : saveForBoth(pair.pair, source);
+}
+
 export function unlinkEntry(pair: string, source: number) {
   return enqueueSharedWrite(pair, source, async () => {
     if (current?.pair !== pair || !current.entries.includes(source)) return;
@@ -87,7 +96,8 @@ export function unlinkEntry(pair: string, source: number) {
 
 export function saveForBoth(pair: string, source: number, expected?: Expected, create = true, matching: { matchProject?: boolean; matchTags?: boolean } = {}) {
   return enqueueSharedWrite(pair, source, async () => {
-    if (!create && (current?.pair !== pair || !current.entries.includes(source))) return;
+    if (current?.pair !== pair || !current.connected) return;
+    if (create === current.entries.includes(source)) return;
     try {
       if (localStorage.getItem("e2ee_enabled") === "true") {
         toast.error("Sharing is unavailable with encrypted descriptions.");

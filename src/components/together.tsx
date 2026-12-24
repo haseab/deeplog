@@ -163,7 +163,7 @@ export function PairSettings() {
             <p>Sharing ends {new Date(state.expires).toLocaleString()}</p>
             {state.connected ? (
               <p className="text-muted-foreground">
-                Choose Save for both in the ••• menu. Sharing a running timer switches both accounts. Project changes apply only when exactly one active project matches by name. Matching tags are added to the other entry. Choose Unlink entry to keep both copies and edit them independently. Other shared entries stay connected.
+                Press U or choose Share it in the ••• menu. Sharing a running timer switches both accounts. Project changes apply only when exactly one active project matches by name. Matching tags are added to the other entry. Press U again or choose Unlink entry to keep both copies and edit them independently. Other shared entries stay connected.
               </p>
             ) : (
               <p className="text-muted-foreground">

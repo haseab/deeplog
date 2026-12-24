@@ -20,7 +20,7 @@ const interactive = 'input, textarea, select, [contenteditable="true"], [role="t
 type Options = {
   root: RefObject<HTMLElement | null>;
   delegateEntryActions?: boolean;
-  onAction: (id: number, action: "start" | "delete" | "split" | "combine" | "combine-reverse" | "pin" | "unlink-entry" | "select") => void;
+  onAction: (id: number, action: "start" | "delete" | "split" | "combine" | "combine-reverse" | "pin" | "toggle-sharing" | "select") => void;
   onStop: () => void;
 };
 /** Compact controls and the separate portal dock share one explicit Tab order. */
@@ -97,7 +97,7 @@ export function installCompactTrackerKeyboard({ root, onAction, onStop, delegate
     if ((!row && !current) || event.metaKey || event.ctrlKey) return;
     // The timeline owns desktop-compatible entry actions, including bulk selection.
     if (delegateEntryActions && !current && key !== " ") return;
-    const actions: Record<string, Parameters<Options["onAction"]>[1]> = { s: "start", d: "delete", x: "split", c: "combine", p: "pin", u: "unlink-entry", " ": "select" };
+    const actions: Record<string, Parameters<Options["onAction"]>[1]> = { s: "start", d: "delete", x: "split", c: "combine", p: "pin", u: "toggle-sharing", " ": "select" };
     const action = plain ? actions[key] :
       event.altKey && !event.shiftKey && (key === "c" || event.code === "KeyC") ? "combine-reverse" : undefined;
     if (!action) return;

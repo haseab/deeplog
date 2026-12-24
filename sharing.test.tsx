@@ -318,3 +318,24 @@ it("keeps both copies independent after unlink, even with a queued mirror", asyn
     ]);
   } finally { setPair(null); }
 });
+
+it("toggles one saved entry without repeating a queued share or reversing a stale action", async () => {
+  const { setPair, readPair, toggleEntrySharing } = await import("./src/lib/together");
+  const pair = { pair: "test", connected: true, entries: [11], until: "", expires: new Date(Date.now()+60000).toISOString() };
+  setPair(pair);
+  fetcher.mockResolvedValueOnce(Response.json(true)).mockResolvedValueOnce(Response.json(true));
+  try {
+    await toggleEntrySharing(pair, -1);
+    await Promise.all([toggleEntrySharing(pair, 10), toggleEntrySharing(pair, 10)]);
+    expect(readPair()?.entries).toEqual([11, 10]);
+    const linked = readPair()!;
+    await toggleEntrySharing(pair, 10);
+    await toggleEntrySharing(linked, 10);
+    await toggleEntrySharing(linked, 10);
+    expect(readPair()?.entries).toEqual([11]);
+    expect(fetcher.mock.calls.map(([,init]) => JSON.parse(init.body))).toEqual([
+      { action: "save", pair: "test", source: 10, create: true },
+      { action: "unlink", pair: "test", source: 10 },
+    ]);
+  } finally { setPair(null); }
+});
