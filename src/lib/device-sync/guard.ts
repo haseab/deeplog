@@ -2,6 +2,7 @@ import type { NextRequest } from "next/server";
 import type { SessionApiSetup } from "@/app/api/time-entries/session-utils";
 import { TrackingError } from "@/lib/tracking/runtime";
 import { protectionStore } from "./server";
+import { conflictGroups, isInterruptedStart } from "./conflict-groups";
 import { changedFields } from "./saved-version";
 import { uuidPattern } from "./model";
 import { diagnosticIdentity, recordOperationDecision } from "../tracking/operation-diagnostics";
@@ -28,13 +29,21 @@ export async function protectEntryWrite(request: NextRequest, session: SessionAp
   // Native tap actions preserve drafts and record their own boundary atomically.
   let blockers = timerAction || guardedMetadata ? [] : versions.versions.filter(d=>d.state==="active" && d.id !== id && d.device !== device && ((entryId!==null && d.entryId===entryId) || (runningCreate && d.scope==="timer")));
   // A Toggl switch writes only the predecessor's stop. Prove that *every*
-  // competing draft is metadata-only before allowing that boundary. Never
+  // competing draft is metadata-only or an interrupted blank start. Never
   // clear another browser's draft or infer intent from the scope alone.
   if (store.isToggl && (intent === "start" || intent === "stop") &&
-      blockers.length && blockers.every(row => row.entryId !== null)) {
+      blockers.length) {
     const { versions: snapshots } = await store.pending("list", device);
     const byId = new Map(snapshots.map(snapshot => [snapshot.id, snapshot]));
+    // Only exact, active ledger revisions can establish a redundant backup.
+    const starts = blockers.flatMap(row => {
+      const draft = byId.get(row.id);
+      return row.entryId === null && row.scope === "timer" && draft && draft.entryId < 0 &&
+        draft.version === row.version && draft.device === row.device ? [draft] : [];
+    });
+    const backups = new Set(conflictGroups(starts, true).filter(isInterruptedStart).flat().map(row => row.id));
     blockers = blockers.filter(row => {
+      if (backups.has(row.id)) return false;
       const draft = byId.get(row.id);
       if (!draft || draft.version !== row.version || draft.device !== row.device ||
           draft.entryId !== row.entryId || draft.creationUncertain ||

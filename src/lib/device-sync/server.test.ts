@@ -263,6 +263,22 @@ describe("Toggl timer boundaries with another browser's pending edit", () => {
     expect(mock.rpc.mock.calls.every(([,args])=>["inspect","list"].includes(args.p_operation))).toBe(true);
   });
 
+  it("allows a new start past interrupted blank backups but blocks uncertain or stale versions", async () => {
+    publishDraft(draft);
+    const preview = { ...draft, state:"active" as const, entryId:-42, base:null,
+      value:{...value,id:-42,description:""} };
+    const rejected = { ...preview, id:crypto.randomUUID(), createRequestId:crypto.randomUUID(),
+      dispatched:false, creationUncertain:false };
+    const versions = [preview,rejected].map(sharedMetadata);
+    for (const change of [{creationUncertain:true},{version:2},{value:{...preview.value,description:"Edited"}},{}]) {
+      mock.rpc.mockImplementation(async name => ({error:null, data:name === "tracking_pending_versions"
+        ? {versions:[preview,{...rejected,...change}],claimed:null}
+        : {ledger:id,sequence:0,devices:[],versions}}));
+      expect((await switchTimer()).status).toBe(Object.keys(change).length ? 409 : 201);
+    }
+    expect(mock.upstream.mock.calls.filter(([,init])=>init.method==="POST")).toHaveLength(1);
+  });
+
   it("allows a standalone stop but keeps mixed edits protected", async () => {
     publishDraft(draft);
     expect((await patch({stop:boundary,_deeplog_expected:{start:value.start,stop:null}})).status).toBe(200);

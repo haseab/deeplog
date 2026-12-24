@@ -43,3 +43,19 @@ it("only promotes remote Toggl copies when this browser has a competing change",
  expect(timelineRecoveries([local,other,running],local.device,"toggl")).toEqual([local,other]);
  expect(timelineRecoveries([other,running],local.device,"deeplog")).toEqual([other,running]);
 });
+
+it("retains interrupted blank Toggl starts together off the timeline without masking another edit",()=>{
+ const first=row("a",-51,true);
+ first.value!.description="";
+ const rejected={...first,id:"b",createRequestId:"attempt",dispatched:false,creationUncertain:false};
+ const preview={...first,id:"c",createRequestId:"preview"};
+ const copies=[first,rejected,preview];
+ expect(conflictGroups(copies,true)).toEqual([copies]);
+ expect(timelineRecoveries(copies,first.device,"toggl")).toEqual([]);
+ expect(timelineRecoveries(copies,first.device,"deeplog")).toEqual(copies);
+ for(const extra of [{...preview,creationUncertain:true},{...preview,dispatched:true},
+   {...preview,value:{...first.value!,description:"Edited"}},{...preview,device:"other"}]){
+   expect(conflictGroups([first,rejected,extra],true)).toHaveLength(2);
+ }
+ expect(timelineRecoveries([first,preview],first.device,"toggl")).toEqual([first,preview]);
+});

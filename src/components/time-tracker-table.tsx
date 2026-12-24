@@ -3187,7 +3187,7 @@ function OwnerController({
     return {dispose:()=>{if(!disposed){disposed=true;recoveryChoicesInFlight.current--; }},acknowledgeDescription:(before:EntryVersion|null,confirmed:EntryVersion)=>before&&recoveryAccount.current===account?descriptionDrafts?.acknowledgeEntryDescription?.(confirmed.id,before.description,confirmed.description):undefined,start:()=>{if(recoveryAccount.current===account)finish("syncing");},rollback:()=>{
       if(recoveryAccount.current===account){
         if(descriptionBasesRef.current.get(row.entryId)===value.description){if(previousDescriptionBase===undefined)descriptionBasesRef.current.delete(row.entryId);else descriptionBasesRef.current.set(row.entryId,previousDescriptionBase);}
-        setTimeEntries(entries=>settleRecovery(entries,originals,proposals,null));finish("error");}
+        setTimeEntries(entries=>settleRecovery(entries,originals,proposals,null));finish(null);}
       release();
     },commit:async(confirmed:EntryVersion|null,stopped:EntryVersion|null)=>{
       if(recoveryAccount.current!==account){release();return;}

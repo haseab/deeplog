@@ -309,3 +309,15 @@ it("keeps a persisted timer through a ledger timeout and checks again on reconne
   await act(async () => { window.dispatchEvent(new Event("online")); });
   expect(output.unavailable).toBe(false);
 });
+
+it("does not journal the temporary start or predecessor stop during recovery", async () => {
+  await act(async()=>root.render(<Host entries={[value]} statuses={new Map()}/>));
+  observeEntries([value]);
+  const start={...value,id:-51,start:"2026-01-01T11:00:00Z"};
+  const original=captureProtection(namespace,start.id,entryVersion(start),null);
+  const preview=[{...start,recoverySaving:true},{...value,stop:start.start,duration:3600,recoverySaving:true}];
+  for(const status of ["pending","syncing"] as const)
+    await act(async()=>root.render(<Host entries={preview} statuses={new Map([[41,status],[-51,status]])}/>));
+  await act(async()=>root.render(<Host entries={[value]} statuses={new Map()}/>));
+  expect(localProtections(namespace).filter(row=>row.state==="active").map(row=>row.id)).toEqual([original.id]);
+});

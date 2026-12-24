@@ -60,6 +60,12 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
         if(!["pending","syncing","error"].includes(status))continue;
         active.add(id);
         const entry=entries.find(e=>e.id===id);
+        // Recovery owns a frozen journal already. Its temporary start and
+        // predecessor stop must never become independent user edits.
+        if (entry?.recoverySaving) {
+          seen.current.delete(id);
+          continue;
+        }
         const signature=JSON.stringify(entry??null);
         if(seen.current.get(id)?.signature===signature)continue;
         const previous=localProtections(namespace).find(d=>d.state==="active"&&d.device===syncDevice()&&d.writer===syncWriter()&&d.entryId===id&&!d.queuedWrite);
