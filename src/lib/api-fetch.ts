@@ -228,7 +228,7 @@ export function apiFetch(input:string|URL|Request,init?:RequestInit):Promise<Res
   }
   const response=await observedApiFetch(input,init);
   if(response.ok&&method!=="DELETE"&&pair?.connected&&readPair()?.pair===pair.pair){
-    try{await mirrorSavedEntries(pair,url,response);}catch{toast.error("Check your partner’s copy. Shared save unconfirmed.");}
+    try{await mirrorSavedEntries(pair,url,response,init?.body);}catch{toast.error("Check your partner’s copy. Shared save unconfirmed.");}
   }
   return response;
  },init?.signal??(input instanceof Request?input.signal:undefined));

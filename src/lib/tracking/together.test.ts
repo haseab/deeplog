@@ -3,10 +3,10 @@ import { NextRequest } from "next/server";
 import { POST } from "@/app/api/tracking/together/route";
 import { shareHash } from "./share";
 
-const fixture = vi.hoisted(() => ({ owner: true, rpc: vi.fn(), entries: vi.fn(), external: vi.fn() }));
+const fixture = vi.hoisted(() => ({ owner: true, rpc: vi.fn(), entries: vi.fn(), rows: vi.fn(), external: vi.fn() }));
 vi.mock("./runtime", () => ({
   trackingRoute: (handler: unknown) => handler,
-  trackingStore: () => (fixture.owner ? { entries: fixture.entries, client: { rpc: fixture.rpc } } : null),
+  trackingStore: () => (fixture.owner ? { entries: fixture.entries, rows: fixture.rows, client: { rpc: fixture.rpc } } : null),
   trackingRequest: { exit: (run: () => unknown) => run() },
   configuredTrackingClient: () => ({ rpc: fixture.rpc }),
 }));
@@ -30,6 +30,7 @@ beforeEach(() => {
   vi.stubEnv("SUPABASE_SECRET_KEY", "fixture");
   fixture.owner = true;
   fixture.entries.mockResolvedValue([row]);
+  fixture.rows.mockResolvedValue([]);
   fixture.rpc.mockImplementation(async (_, args) => ({
     data:
       args.p_action === "active"
@@ -170,11 +171,68 @@ it("verifies workspace and user before a Toggl to native save", async () => {
   fixture.owner = false;
   fixture.external
     .mockResolvedValueOnce(Response.json({ ...row, user_id: 7 }))
-    .mockResolvedValueOnce(Response.json(row));
+    .mockResolvedValueOnce(Response.json({ ...row, project_id: null }));
   expect((await call(save)).status).toBe(403);
   expect((await call(save)).ok).toBe(true);
   expect(fixture.rpc.mock.calls.at(-1)?.[1]).toMatchObject({
     p_action: "native",
     p_args: { pair: "test", source: 21, entry, create: true },
   });
+});
+
+it("uses the partner's unique active project ID on a running share", async () => {
+  fixture.entries.mockResolvedValue([{ ...row, stop: null }]);
+  fixture.rows.mockResolvedValue([{ name: " Design " }]);
+  fixture.external
+    .mockResolvedValueOnce(Response.json([
+      { id: 60, name: "Design", active: false },
+      { id: 61, name: "DESIGN", workspace_id: 17, active: true },
+      { id: 62, name: "Design", workspace_id: 18 },
+    ]))
+    .mockResolvedValueOnce(Response.json(null));
+  expect((await call({ ...save, project_id: 91, project_name: "Forged" })).ok).toBe(true);
+  const calls = fixture.external.mock.calls;
+  expect(calls[0][0]).toContain("workspaces/17/projects?");
+  expect(JSON.parse(calls[2][1].body)).toEqual({
+    ...entry, stop: null, project_id: 61, duration: -1, workspace_id: 17, created_with: "deeplog",
+  });
+});
+
+it.each(["missing", "ambiguous", "matched"])("handles a %s project on linked edits", async kind => {
+  fixture.rows.mockResolvedValue([{ name: "Design" }]);
+  fixture.rpc.mockImplementation(async (_, args) => ({
+    data: args.p_action === "dispatch" ? { target: 33, workspace: 17, token: "fixture" } : active,
+  }));
+  const projects = [{ id: 61, name: "Design" }, { id: 62, name: "design" }];
+  fixture.external.mockResolvedValueOnce(Response.json(projects.slice(0,
+    kind === "missing" ? 0 : kind === "matched" ? 1 : 2)));
+  expect((await call({ ...save, create: false, matchProject: true })).ok).toBe(true);
+  const [, init] = fixture.external.mock.calls[1];
+  expect(init.method).toBe("PUT");
+  expect(JSON.parse(init.body)).toEqual(kind === "matched" ? { ...entry, project_id: 61 } : entry);
+});
+
+it("matches from the verified Toggl project name without forwarding the sender ID", async () => {
+  fixture.owner = false;
+  fixture.external.mockResolvedValueOnce(Response.json(row))
+    .mockResolvedValueOnce(Response.json([{ id: 12, name: "Design" }]));
+  expect((await call({ ...save, project_name: "Forged" })).ok).toBe(true);
+  expect(fixture.rpc.mock.calls.at(-1)?.[1].p_args).toEqual({
+    pair: "test", source: 21, entry, create: true, project_name: "Design",
+  });
+});
+
+it("waits for the mobile project edit before sharing", async () => {
+  expect((await call({ ...save, expected: { ...entry, project_id: 42 } })).status).toBe(425);
+  expect(fixture.external).not.toHaveBeenCalled();
+});
+
+it("leaves a new entry unassigned when a second project matches on the next page", async () => {
+  fixture.rows.mockResolvedValue([{ name: "Design" }]);
+  const page = Array.from({ length: 200 }, (_, i) => ({ id: i + 1, name: i ? "Other" : "Design" }));
+  fixture.external.mockResolvedValueOnce(Response.json(page))
+    .mockResolvedValueOnce(Response.json([{ id: 201, name: "design" }]));
+  expect((await call(save)).ok).toBe(true);
+  expect(fixture.external.mock.calls[1][0]).toContain("page=2&");
+  expect(JSON.parse(fixture.external.mock.calls[2][1].body)).not.toHaveProperty("project_id");
 });

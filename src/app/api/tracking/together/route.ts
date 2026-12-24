@@ -32,6 +32,42 @@ function external(token: string, path: string, init: RequestInit & { authorize?:
   );
 }
 
+// Resolve only within the connected workspace. Never send a native project
+// name to Toggl as a search term, or reuse a project ID across accounts.
+type Project = { id: number; name: string; workspace_id?: number; wid?: number; active?: boolean };
+const projectKey = (name: string) => name.trim().toLowerCase();
+async function togglProject(
+  token: string, workspace: number, lookup: number | string, authorize: () => Promise<void>,
+) {
+  let match: Project | undefined;
+  const seen = new Set<number>();
+  for (let page = 1; ; page++) {
+    await authorize();
+    const response = await external(token,
+      `workspaces/${workspace}/projects?page=${page}&per_page=200&active=true&only_me=true&sort_field=client_name&pinned=false`,
+      { authorize },
+    );
+    if (!response.ok) throw Error("Could not verify workspace projects");
+    const projects: Project[] = await response.json();
+    if (!Array.isArray(projects)) throw Error("Invalid workspace projects");
+    const before = seen.size;
+    for (const project of projects) {
+      if (!validId(project?.id) || seen.has(project.id)) continue;
+      seen.add(project.id);
+      if ((project.workspace_id ?? project.wid ?? workspace) !== workspace ||
+          project.active === false || typeof project.name !== "string" || !project.name.trim()) continue;
+      if (typeof lookup === "number") {
+        if (project.id === lookup) return project;
+      } else if (projectKey(project.name) === projectKey(lookup)) {
+        if (match) return undefined;
+        match = project;
+      }
+    }
+    if (projects.length < 200) return match;
+    if (seen.size === before) return undefined;
+  }
+}
+
 export const POST = trackingRoute(async (request: NextRequest) => {
   const store = await trackingStore();
   // Trusted embeds authenticate the caller at their RPC boundary. Never
@@ -120,12 +156,17 @@ export const POST = trackingRoute(async (request: NextRequest) => {
       ((row.user_id ?? row.uid) !== active.user || (row.workspace_id ?? row.wid) !== active.workspace)
     )
       return fail("This timer is outside your connected workspace.", 403);
-    const entry = { description: row.description ?? "", start: row.start, stop: row.stop ?? null };
+    const entry: { description: string; start: string; stop: string | null; project_id?: number } = {
+      description: row.description ?? "", start: row.start, stop: row.stop ?? null,
+    };
     if (isEncryptedDescription(entry.description)) return fail("Encrypted descriptions cannot be shared.");
+    const projectId = row.project_id ?? row.pid ?? null;
+    const matchProject = (args.create || body.matchProject === true) && validId(projectId);
     const expected = body.expected;
     if (
       expected &&
-      (expected.description !== entry.description ||
+      ((Object.hasOwn(expected, "project_id") && expected.project_id !== projectId) ||
+        expected.description !== entry.description ||
         Math.floor(Date.parse(expected.start) / 1000) !== Math.floor(Date.parse(entry.start) / 1000) ||
         (expected.stop ? Math.floor(Date.parse(expected.stop) / 1000) : null) !==
           (entry.stop ? Math.floor(Date.parse(entry.stop) / 1000) : null))
@@ -133,7 +174,8 @@ export const POST = trackingRoute(async (request: NextRequest) => {
       return fail("Waiting for your changes to save.", 425);
     const busy = () => fail("Your partner already has a timer running. Their timer was left alone.");
     if (!store) {
-      const result = await rpc("native", { ...args, entry });
+      const project = matchProject ? await togglProject(token, active.workspace, projectId, authorize) : undefined;
+      const result = await rpc("native", { ...args, entry, ...(project && { project_name: project.name }) });
       if (result?.busy) return busy();
       return result ? reply(true) : ended();
     }
@@ -146,6 +188,16 @@ export const POST = trackingRoute(async (request: NextRequest) => {
     let switchedFromPrevious = false;
     try {
       if (!grant.token || !validId(workspace)) return ended();
+      // Finish lookup before stopping a predecessor. Omission preserves an
+      // existing assignment on PUT and creates an unassigned entry on POST.
+      if (matchProject) {
+        const [sourceProject] = await store.rows("tracking_projects", q =>
+          q.eq("workspace_source_id", row.workspace_id).eq("source_id", projectId).limit(1));
+        if (sourceProject?.name?.trim()) {
+          const project = await togglProject(grant.token, workspace, sourceProject.name, authorize);
+          if (project) entry.project_id = project.id;
+        }
+      }
       if (!entry.stop) {
         const current = await external(grant.token, "me/time_entries/current", { authorize });
         if (!current.ok) return fail("Could not check your partner’s current timer.");

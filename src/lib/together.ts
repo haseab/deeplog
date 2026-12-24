@@ -9,7 +9,7 @@ export type Pair = {
   connected: boolean;
   entries: number[];
 };
-type Expected = { description: string; start: string; stop: string | null };
+type Expected = { project_id?: number | null; description: string; start: string; stop: string | null };
 export class PairError extends Error {
   constructor(
     message: string,
@@ -59,7 +59,7 @@ export async function refreshPair() {
 }
 
 const writes = new Map<string, Promise<void>>();
-export function saveForBoth(pair: string, source: number, expected?: Expected, create = true) {
+export function saveForBoth(pair: string, source: number, expected?: Expected, create = true, matchProject = false) {
   const key = pair + ":" + source;
   const work = (writes.get(key) ?? Promise.resolve()).then(async () => {
     try {
@@ -73,7 +73,7 @@ export function saveForBoth(pair: string, source: number, expected?: Expected, c
         if (current?.pair !== pair || Date.parse(current.expires) <= Date.now())
           throw Error("Connection ended.");
         try {
-          await pairRequest("save", { pair, source, create, expected });
+          await pairRequest("save", { pair, source, create, expected, ...(matchProject && { matchProject }) });
           break;
         } catch (e) {
           if (!(e instanceof PairError) || e.status !== 425 || i >= 6) throw e;
@@ -97,10 +97,19 @@ export function saveForBoth(pair: string, source: number, expected?: Expected, c
   return work;
 }
 
-export async function mirrorSavedEntries(pair: Pair, url: string, response: Response) {
+export async function mirrorSavedEntries(pair: Pair, url: string, response: Response, requestBody?: BodyInit | null) {
   const ids = new Set<number>();
   const id = Number(url.match(/\/time-entries\/(\d+)/)?.[1]);
-  if (id) ids.add(id);
+  let projectEdit = false;
+  if (id) {
+    ids.add(id);
+    if (typeof requestBody === "string" && /\/time-entries\/\d+(?:\?|$)/.test(url)) {
+      try {
+        const fields = JSON.parse(requestBody);
+        projectEdit = "project_id" in fields || "project_name" in fields;
+      } catch { /* Only confirmed project edits request a match. */ }
+    }
+  }
   const data = await response
     .clone()
     .json()
@@ -117,5 +126,5 @@ export async function mirrorSavedEntries(pair: Pair, url: string, response: Resp
   if (current?.pair !== pair.pair) return;
   const linked = current.entries;
   for (const source of ids)
-    if (linked.includes(source)) await saveForBoth(pair.pair, source, undefined, false);
+    if (linked.includes(source)) await saveForBoth(pair.pair, source, undefined, false, projectEdit && source === id);
 }
