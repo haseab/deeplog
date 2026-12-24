@@ -413,3 +413,22 @@ it("requires a deliberate confirmation bound to the current link to delete both 
     expect(confirm).toHaveBeenCalledWith("test:revision");
   } finally { act(()=>setPair(null)); }
 });
+
+it("requests private continuity only for a confirmed private switch",async()=>{
+  const {setPair,mirrorSavedEntries}=await import("./src/lib/together");
+  const pair={pair:"switch",connected:true,entries:[11],expires:new Date(Date.now()+60000).toISOString(),until:""};
+  const stop="2026-01-01T11:00:00Z";
+  const stoppedEntry={id:11,stop};
+  const createdEntry={id:12,start:stop,description:"Private",project_id:3,tag_ids:[5]};
+  setPair(pair);
+  try {
+    fetcher.mockImplementation(async()=>Response.json(true));
+    for (const shared of [undefined,pair.pair])
+      await mirrorSavedEntries(pair,"/api/time-entries",Response.json({stoppedEntry,createdEntry}),null,null,shared);
+    await mirrorSavedEntries(pair,"/api/time-entries",Response.json({stoppedEntry}));
+    const requests=fetcher.mock.calls.map(([,init])=>JSON.parse(init.body));
+    expect(requests.map(r=>r.continueAt)).toEqual([stop,undefined,undefined]);
+    expect(requests[0]).toMatchObject({source:11,fields:["stop"]});
+    expect(JSON.stringify(requests)).not.toContain("Private");
+  } finally { setPair(null); fetcher.mockReset(); }
+});

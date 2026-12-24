@@ -137,7 +137,7 @@ export function unlinkEntry(pair: string, source: number) {
   });
 }
 
-export function saveForBoth(pair: string, source: number, expected?: Expected, create = true, matching: { matchProject?: boolean; matchTags?: boolean; fields?: string[]; versions?: Versions } = {}) {
+export function saveForBoth(pair: string, source: number, expected?: Expected, create = true, matching: { continueAt?: string; matchProject?: boolean; matchTags?: boolean; fields?: string[]; versions?: Versions } = {}) {
   return enqueueSharedWrite(pair, source, async () => {
     if (current?.pair !== pair || !current.connected) return;
     if (create === current.entries.includes(source)) return;
@@ -154,7 +154,7 @@ export function saveForBoth(pair: string, source: number, expected?: Expected, c
         return;
       }
       const fields = create ? [] : matching.fields ?? ["description","start","stop","project","tags"];
-      const finish = trackSharedWrite(current,source,create ? "share" : "edit",fields,operation);
+      const finish = trackSharedWrite(current,source,create ? "share" : matching.continueAt ? "continuation" : "edit",fields,operation);
       // A mobile save may commit time and description separately, after Undo.
       // Only a pre-dispatch mismatch (425) can be checked again.
       for (let i = 0; ; i++) {
@@ -193,7 +193,7 @@ export function saveForBoth(pair: string, source: number, expected?: Expected, c
 }
 
 export async function mirrorSavedEntries(pair: Pair, url: string, response: Response, requestBody?: BodyInit | null,
-  before?: import("./device-sync/model").EntryVersion | null) {
+  before?: import("./device-sync/model").EntryVersion | null, sharingNextWith?: string) {
   const ids = new Set<number>();
   const id = Number(url.match(/\/time-entries\/(\d+)/)?.[1]);
   if (id) ids.add(id);
@@ -256,7 +256,14 @@ export async function mirrorSavedEntries(pair: Pair, url: string, response: Resp
     if (!linked.includes(source)) continue;
     const fields = source === id ? [...touched] : data?.stoppedEntry?.id === source ? ["stop"] : ["start","stop"];
     if (!fields.length) continue;
+    // Save for both already creates the next linked timer. A stop or
+    // historical edit alone is not a switch.
+    const boundary = data?.stoppedEntry?.stop;
+    const continuing = source === data?.stoppedEntry?.id && sharingNextWith !== pair.pair &&
+      data?.createdEntry?.id > 0 && data.createdEntry.id !== source &&
+      Date.parse(boundary) === Date.parse(data.createdEntry.start);
     await saveForBoth(pair.pair, source, undefined, false, {
+      ...(continuing && {continueAt:boundary}),
       fields, versions: pair.versions?.[source] ?? {},
       ...(fields.includes("project") && { matchProject:true }),
       ...(fields.includes("tags") && { matchTags:true }),

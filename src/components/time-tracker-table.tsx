@@ -5906,7 +5906,7 @@ function OwnerController({
                   })
                   .filter((id): id is number => id !== null),
               }),
-            });
+            }, sharePair);
 
             if (!response.ok) {
               console.error("Entry save rejected", {status:response.status});

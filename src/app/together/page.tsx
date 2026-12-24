@@ -102,7 +102,7 @@ export default function Invitation() {
               <>
                 <p className="text-sm text-muted-foreground">
                   Either person can add entries and edit shared descriptions and times. Sharing a running
-                  timer stops the other person’s current timer at the shared start time. Splitting applies to both copies. Confirming a shared deletion or combining away a shared entry deletes the other copy, too. Unlink to edit separately. Shared entries and project changes use a matching active project by name.
+                  timer stops the other person’s current timer at the shared start time. Switching to a private timer starts a blank private timer for the other person. Splitting applies to both copies. Confirming a shared deletion or combining away a shared entry deletes the other copy, too. Unlink to edit separately. Shared entries and project changes use a matching active project by name.
                   Without a unique match, your project stays as it is. Matching tags are added without removing your existing tags. Disconnect anytime in Settings → Sharing. Both copies remain.
                 </p>
                 <label className="block space-y-2 text-sm">

@@ -149,6 +149,28 @@ begin
     if public.tracking_pair(who,'owner','relink',invite||jsonb_build_object('source',original,'confirmed',20)) is distinct from 'true'::jsonb
       or tracking_private.entry_json(who,original) is distinct from snapshot then raise exception 'Owner relink'; end if;
   end;
+  -- A private switch keeps the shared history and starts one unlinked blank.
+  declare
+    state jsonb:=public.tracking_pair(who,'guest','status','{}');
+    request jsonb:=invite||jsonb_build_object('operation',gen_random_uuid(),'source',20,
+      'kind','continuation','fields',jsonb_build_array('stop'),'versions',state#>'{versions,20}',
+      'patch',jsonb_build_object('stop','2026-01-01T12:30:00Z'));
+    successor bigint;
+  begin
+    if public.tracking_pair(who,'guest','record',request)->>'recorded' is distinct from 'true'
+      or public.tracking_pair_continue(who,'other',request) then raise exception 'Bad continuation grant'; end if;
+    if not public.tracking_pair_continue(who,'guest',request) then raise exception 'Missing continuation'; end if;
+    select legacy_id into strict successor from public.time_entries where owner_id=who and deleted_at is null
+      and stop_time is null and start_time='2026-01-01T12:30:00Z' and coalesce(description,'')='' and project_source_id is null;
+    if exists(select 1 from tracking_private.paired_entries where native_id=successor)
+      or exists(select 1 from public.time_entry_tags where owner_id=who and entry_legacy_id=successor)
+      or not exists(select 1 from public.time_entries where owner_id=who and description='New description'
+        and stop_time='2026-01-01T12:30:00Z') then raise exception 'Wrong private successor'; end if;
+    perform public.tracking_pair_continue(who,'guest',request);
+    if not exists(select 1 from public.time_entries where owner_id=who and legacy_id=successor and stop_time is null)
+      then raise exception 'Replaced private timer'; end if;
+    perform public.tracking_pair(who,'guest','done',request);
+  end;
   perform public.tracking_timer_action(who,51,'start','2026-01-01T13:00:00Z','{"description":"later"}','later');
   if public.tracking_pair(who,'guest','native',args||'{"create":false}')->>'busy' is distinct from 'true'
     or public.tracking_pair(who,'guest','native',args||'{"source":21}')->>'busy' is distinct from 'true'
