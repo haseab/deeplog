@@ -301,3 +301,20 @@ it("refreshes links after a split or combine without copying the survivor's desc
     expect(fetcher.mock.calls.map(([,init]) => JSON.parse(init.body).action)).toEqual(["status","status"]);
   } finally { setPair(null); }
 });
+
+it("keeps both copies independent after unlink, even with a queued mirror", async () => {
+  const { setPair, readPair, unlinkEntry, mirrorSavedEntries } = await import("./src/lib/together");
+  const pair = { pair: "test", connected: true, entries: [10, 11], until: "", expires: new Date(Date.now()+60000).toISOString() };
+  setPair(pair);
+  try {
+    fetcher.mockResolvedValueOnce(Response.json(true));
+    await Promise.all([
+      unlinkEntry(pair.pair, 10),
+      mirrorSavedEntries(pair, "/api/time-entries/10", Response.json({ id: 10, description: "Private" })),
+    ]);
+    expect(readPair()?.entries).toEqual([11]);
+    expect(fetcher.mock.calls.map(([,init]) => JSON.parse(init.body))).toEqual([
+      { action: "unlink", pair: "test", source: 10 },
+    ]);
+  } finally { setPair(null); }
+});

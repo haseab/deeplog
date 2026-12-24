@@ -59,9 +59,35 @@ export async function refreshPair() {
 }
 
 const writes = new Map<string, Promise<void>>();
-export function saveForBoth(pair: string, source: number, expected?: Expected, create = true, matching: { matchProject?: boolean; matchTags?: boolean } = {}) {
+function enqueueSharedWrite(pair: string, source: number, run: () => Promise<void>) {
   const key = pair + ":" + source;
-  const work = (writes.get(key) ?? Promise.resolve()).then(async () => {
+  const work = (writes.get(key) ?? Promise.resolve()).then(run);
+  writes.set(key, work);
+  void work.finally(() => {
+    if (writes.get(key) === work) writes.delete(key);
+  });
+  return work;
+}
+
+export function unlinkEntry(pair: string, source: number) {
+  return enqueueSharedWrite(pair, source, async () => {
+    if (current?.pair !== pair || !current.entries.includes(source)) return;
+    try {
+      await pairRequest("unlink", { pair, source });
+      if (current?.pair === pair) {
+        setPair({ ...current, entries: current.entries.filter(id => id !== source) });
+        toast.success("Entry unlinked. Both copies kept.");
+      }
+    } catch {
+      toast.error("Unlink not confirmed. Check sharing before editing.");
+      await refreshPair().catch(() => {});
+    }
+  });
+}
+
+export function saveForBoth(pair: string, source: number, expected?: Expected, create = true, matching: { matchProject?: boolean; matchTags?: boolean } = {}) {
+  return enqueueSharedWrite(pair, source, async () => {
+    if (!create && (current?.pair !== pair || !current.entries.includes(source))) return;
     try {
       if (localStorage.getItem("e2ee_enabled") === "true") {
         toast.error("Sharing is unavailable with encrypted descriptions.");
@@ -84,17 +110,16 @@ export function saveForBoth(pair: string, source: number, expected?: Expected, c
         setPair({ ...current, entries: [...current.entries, source] });
       if (create) toast.success("Saved for both");
     } catch (error) {
+      if (!create && current?.pair === pair) {
+        await refreshPair().catch(() => {});
+        if (current?.pair === pair && !current.entries.includes(source)) return;
+      }
       toast.error(
         "Shared save not confirmed. " +
           (error instanceof PairError ? error.message : "Check both timelines."),
       );
     }
   });
-  writes.set(key, work);
-  void work.finally(() => {
-    if (writes.get(key) === work) writes.delete(key);
-  });
-  return work;
 }
 
 export async function mirrorSavedEntries(pair: Pair, url: string, response: Response, requestBody?: BodyInit | null) {

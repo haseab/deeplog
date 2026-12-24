@@ -201,7 +201,7 @@ it("uses the partner's unique active project ID on a running share", async () =>
 it.each(["missing", "ambiguous", "matched"])("handles a %s project on linked edits", async kind => {
   fixture.rows.mockResolvedValue([{ name: "Design" }]);
   fixture.rpc.mockImplementation(async (_, args) => ({
-    data: args.p_action === "dispatch" ? { target: 33, workspace: 17, token: "fixture" } : active,
+    data: args.p_unlink === false ? true : args.p_action === "dispatch" ? { target: 33, workspace: 17, token: "fixture" } : active,
   }));
   const projects = [{ id: 61, name: "Design" }, { id: 62, name: "design" }];
   fixture.external.mockResolvedValueOnce(Response.json(projects.slice(0,
@@ -243,7 +243,7 @@ it.each([false, true])("uses only unique recipient tag IDs and adds on linked ed
     { name: " Focus " }, { name: "Unavailable" }, { name: "Duplicate" }, { name: "Review" },
   ]);
   if (linked) fixture.rpc.mockImplementation(async (_, args) => ({
-    data: args.p_action === "dispatch" ? { target: 33, workspace: 17, token: "fixture" } : active,
+    data: args.p_unlink === false ? true : args.p_action === "dispatch" ? { target: 33, workspace: 17, token: "fixture" } : active,
   }));
   fixture.external.mockResolvedValueOnce(Response.json([
     { id: 71, name: "focus" }, { id: 72, name: "REVIEW" }, { id: 73, name: "duplicate" },
@@ -264,7 +264,7 @@ it("omits tag fields when no tags match on the linked entry", async () => {
   fixture.entries.mockResolvedValue([{ ...row, tag_ids: [5] }]);
   fixture.rows.mockResolvedValue([{ name: "Focus" }]);
   fixture.rpc.mockImplementation(async (_, args) => ({
-    data: args.p_action === "dispatch" ? { target: 33, workspace: 17, token: "fixture" } : active,
+    data: args.p_unlink === false ? true : args.p_action === "dispatch" ? { target: 33, workspace: 17, token: "fixture" } : active,
   }));
   fixture.external.mockResolvedValueOnce(Response.json([{ id: 5, name: "Other" }]));
   expect((await call({ ...save, create: false, matchTags: true })).ok).toBe(true);
@@ -284,4 +284,23 @@ it("resolves only the verified source tags before the native transaction", async
 it("waits for a pending mobile tag change before sharing", async () => {
   expect((await call({ ...save, expected: { ...entry, tag_ids: [8] } })).status).toBe(425);
   expect(fixture.external).not.toHaveBeenCalled();
+});
+
+it.each([true, false])("unlinks only the authenticated side's source without touching Toggl (owner=%s)", async owner => {
+  fixture.owner = owner;
+  expect((await call({ action: "unlink", pair: "test", source: 21, target: 88 })).ok).toBe(true);
+  expect(fixture.rpc).toHaveBeenCalledWith("tracking_pair_link", {
+    p_owner: "test", p_actor: owner ? "owner" : shareHash("test-session"),
+    p_pair: "test", p_source: 21, p_unlink: true, p_target: null,
+  });
+  expect(fixture.external).not.toHaveBeenCalled();
+});
+
+it("rejects a queued description update when its link has been removed", async () => {
+  fixture.rpc.mockResolvedValueOnce({ data: active })
+    .mockResolvedValueOnce({ data: { target: 33, workspace: 17, token: "fixture" } })
+    .mockResolvedValueOnce({ data: false });
+  expect((await call({ ...save, create: false })).ok).toBe(false);
+  expect(fixture.rpc).toHaveBeenLastCalledWith("tracking_pair_link",
+    expect.objectContaining({ p_source: 21, p_target: 33, p_unlink: false }));
 });

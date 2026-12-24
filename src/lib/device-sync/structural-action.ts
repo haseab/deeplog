@@ -105,7 +105,19 @@ async function mirrorTransform(request: NextRequest, session: SessionApiSetup, p
       method, cache: "no-store", redirect: "error", signal: AbortSignal.timeout(15000),
       headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
       body: body && JSON.stringify(body),
-      authorize: async () => { await rpc("active", { pair }); },
+      authorize: async () => {
+        if (method === "GET") {
+          await rpc("active", { pair });
+          return;
+        }
+        // Recheck the specific link after waiting in the credential queue.
+        const deleting = method === "DELETE";
+        const { data, error } = await client.rpc("tracking_pair_link", {
+          p_owner: config.ownerId, p_actor: actor, p_pair: pair, p_unlink: false,
+          p_source: deleting ? removed : kept.id, p_target: deleting ? discarded : target,
+        });
+        if (error || data !== true) throw Error("Entry unlinked");
+      },
     }));
     if (!response.ok) throw Error("Partner action unconfirmed");
     return response;

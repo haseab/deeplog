@@ -101,6 +101,32 @@ begin
   if exists(select 1 from public.time_entries where owner_id=who and description='sample' and deleted_at is null)
     or exists(select 1 from tracking_private.paired_entries where pair=(invite->>'pair')::uuid and guest_id in (19,24))
     then raise exception 'Shared copy survived absorption into private entry'; end if;
+  -- Unlink in either direction. Only the association disappears.
+  declare
+    pid text:=invite->>'pair';
+    original bigint;
+    snapshot jsonb;
+  begin
+    select native_id into strict original from tracking_private.paired_entries where pair=pid::uuid and guest_id=20;
+    snapshot:=tracking_private.entry_json(who,original);
+    if public.tracking_pair_link(who,'other',pid,20,true)
+      or public.tracking_pair_link(who,'owner','wrong',original,true)
+      or not public.tracking_pair_link(who,'owner',pid,original,false,20)
+      then raise exception 'Wrong authorization'; end if;
+    perform public.tracking_pair_link(who,'guest',pid,20,true);
+    if public.tracking_pair_link(who,'owner',pid,original,false,20)
+      or public.tracking_pair(who,'guest','native',args||'{"create":false}') is not null
+      or public.tracking_pair(who,'owner','dispatch',jsonb_build_object('pair',pid,'source',original,'create',false)) is not null
+      or tracking_private.entry_json(who,original) is distinct from snapshot
+      then raise exception 'Unlinked entry changed or still linked'; end if;
+    insert into tracking_private.paired_entries(pair,native_id,guest_id) values(pid::uuid,original,20),(pid::uuid,333,444);
+    perform public.tracking_pair_link(who,'owner',pid,original,true);
+    if public.tracking_pair_link(who,'guest',pid,20,false,original)
+      or not public.tracking_pair_link(who,'guest',pid,444,false,333)
+      or tracking_private.entry_json(who,original) is distinct from snapshot
+      then raise exception 'Owner unlink changed unrelated data'; end if;
+    insert into tracking_private.paired_entries(pair,native_id,guest_id) values(pid::uuid,original,20);
+  end;
   perform public.tracking_timer_action(who,51,'start','2026-01-01T13:00:00Z','{"description":"later"}','later');
   if public.tracking_pair(who,'guest','native',args||'{"create":false}')->>'busy' is distinct from 'true'
     or public.tracking_pair(who,'guest','native',args||'{"source":21}')->>'busy' is distinct from 'true'
