@@ -555,10 +555,12 @@ entry for the first time stops the partner's current timer at the shared start
 time. A newer timer or one in another workspace blocks the switch. Sharing a
 completed entry or editing a linked entry never switches another timer.
 
-Press **U** on a selected shared row or choose **Unlink entry** in the
-row menu or mobile editor before editing a
-description privately. Both accounts keep their copies and future edits are
-independent. Other entries remain linked.
+Press **U** on one selected entry to share it or unlink it. The row menu
+and mobile editor show **Share it** or **Unlink entry**. Unlink before
+editing a description privately. Both accounts keep their copies and future edits are
+independent. Reconnect with **U** during the same connection. Both copies keep
+their current details and only fields edited afterward are mirrored. A stale
+edit to the same field needs review. Other entries remain linked.
 
 Splitting a linked entry also splits its partner copy. The new segments are
 linked and retain each account's own details. When combining two entries,
@@ -569,8 +571,13 @@ combines only. If the partner update is unconfirmed, check both timelines
 before continuing.
 
 DeepLog mirrors confirmed edits while the connection is active. Changes made
-directly in Toggl, deletes and offline reconciliation after expiry are outside
-this flow. A failed partner write leaves the initiating save intact. Check both
+directly in Toggl and offline reconciliation after expiry are outside
+this flow. Deleting a linked entry requires confirmation and removes both copies.
+Bulk editing linked entries is unavailable. The status badge opens a review
+of unconfirmed writes. Review both timelines before resolving an item.
+Use **Reauthenticate** to renew an expired guest key for the same account
+and workspace. The guest browser stores a random handle alongside a sealed
+HttpOnly cookie. A failed partner write leaves the initiating save intact. Check both
 timelines after an uncertain creation. DeepLog keeps an unconfirmed reservation
 to prevent duplicate creates. Disconnecting ends synchronization and leaves
 both accounts' entries in place, including any running timers.

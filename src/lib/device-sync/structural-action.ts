@@ -119,6 +119,7 @@ async function mirrorTransform(request: NextRequest, session: SessionApiSetup, p
         if (error || data !== true) throw Error("Entry unlinked");
       },
     }));
+    if (response.status === 401) await rpc("expired", {pair});
     if (!response.ok) throw Error("Partner action unconfirmed");
     return response;
   };
@@ -130,20 +131,24 @@ async function mirrorTransform(request: NextRequest, session: SessionApiSetup, p
     return row;
   };
   const original = target ? await read(target) : null;
-  if (discarded) await read(discarded);
+  const absorbed = discarded ? await read(discarded) : null;
   if (target && (!kept.stop || (child && !child.stop))) {
     const running = await (await external("me/time_entries/current")).json();
     if (running !== null && running.id !== target && running.id !== discarded)
       throw Error("Unrelated timer running");
   }
+  const identity = { pair, source: target ? kept.id : removed, operation: args.operation };
+  const prior = original ?? absorbed;
+  const claim = await rpc("record", { ...identity, kind: child ? "split" : "combine", fields: [],
+    snapshot: { start: prior.start, stop: prior.stop ?? null, ...(absorbed && {
+      absorbed: { start: absorbed.start, stop: absorbed.stop ?? null },
+    }) },
+  });
+  if (!claim.recorded) throw Error("Transform needs review");
   if (child) {
     if (!original) throw Error("Missing split source");
     const reservation = await rpc("dispatch", { pair, source: child.id, create: true });
     if (reservation.pending || reservation.target) throw Error("Split already submitted");
-  }
-  if (discarded) {
-    await external(base + "/" + discarded, "DELETE");
-    await rpc("transform", { ...args, phase: "unlink", confirmed: discarded });
   }
   let attemptedCreate = false;
   try {
@@ -151,7 +156,13 @@ async function mirrorTransform(request: NextRequest, session: SessionApiSetup, p
       const updated = await (await external(base + "/" + target, "PUT", {
         start: kept.start, stop: kept.stop ?? null, ...(!kept.stop && { duration: -1 }),
       })).json();
-      if (updated?.id !== target) throw Error("Unconfirmed update");
+      if (updated?.id !== target ||
+          Date.parse(updated.start) !== Date.parse(kept.start) ||
+          (kept.stop ? Date.parse(updated.stop) !== Date.parse(kept.stop) : updated.stop != null)) throw Error("Unconfirmed update");
+    }
+    if (discarded) {
+      await external(base + "/" + discarded, "DELETE");
+      await rpc("transform", { ...args, phase: "unlink", confirmed: discarded });
     }
     if (child) {
       attemptedCreate = true;
@@ -169,5 +180,58 @@ async function mirrorTransform(request: NextRequest, session: SessionApiSetup, p
     if (child && !attemptedCreate) await rpc("release", { pair, source: child.id });
   }
   await rpc("transform", { ...args, phase: "complete" });
+  await rpc("done", identity);
   return "synced";
+}
+
+// Check the authoritative link at commit time, including after the undo window.
+export async function pairedMutation(session: SessionApiSetup, ids: number[]) {
+  const store = await trackingStore();
+  if (!store && (!process.env.SUPABASE_SECRET_KEY || !process.env.APP_OWNER_ID)) return null;
+  const config = store?.config ?? ownerSettings();
+  const client = store?.client ?? configuredTrackingClient({ ...config, key: process.env.SUPABASE_SECRET_KEY! });
+  const actor = store ? "owner" : shareHash(session.sessionToken);
+  const identity = { p_owner: config.ownerId, p_actor: actor };
+  async function rpc(action: string, args: object) {
+    const {data,error} = await client.rpc("tracking_pair", {...identity,p_action: action,p_args: args});
+    if (error) throw new TrackingError("Could not check shared entries. Refresh and try again.",503);
+    return data;
+  }
+  const state = await rpc("status", {});
+  if (!state?.connected || !ids.some(id => state.entries.includes(id))) return null;
+  const pair: string = state.pair;
+  if (!store) {
+    const active = await rpc("active", {pair});
+    if (active?.user !== session.userId || active.workspace !== session.workspaceId)
+      throw new TrackingError("Connected workspace changed.",409);
+  }
+  return {pair, versions:state.versions, rpc, native: !!store};
+}
+
+export async function deleteSharedCopy(context: NonNullable<Awaited<ReturnType<typeof pairedMutation>>>, source: number) {
+  const {rpc, pair, native} = context;
+  const generation = context.versions?.[source]?.link;
+  const grant = await rpc("delete", {pair,source,generation});
+  if (!grant) throw Error("Link changed");
+  if (!native) return;
+  const { target, token, user, workspace } = grant;
+  if (!validId(target) || !token || !validId(user) || !validId(workspace)) throw Error("Invalid grant");
+  async function send(path: string, method: string) {
+    const response = await trackingRequest.exit(() => togglFetch("https://track.toggl.com/api/v9/"+path, {
+      method, cache:"no-store", redirect:"error", signal:AbortSignal.timeout(15000),
+      headers:{Authorization:"Bearer "+token},
+      authorize:async () => {
+        const latest = await rpc("delete", {pair,source,generation});
+        if (latest?.target !== target || latest.token !== token) throw Error("Link changed");
+      },
+    }));
+    if (response.status === 401) await rpc("expired",{pair});
+    if (!response.ok) throw Error("Unconfirmed partner deletion");
+    return response;
+  }
+  const row = await (await send("me/time_entries/"+target,"GET")).json();
+  if (row?.id !== target || (row.user_id ?? row.uid) !== user || (row.workspace_id ?? row.wid) !== workspace)
+    throw Error("Wrong partner entry");
+  await send("workspaces/"+workspace+"/time_entries/"+target,"DELETE");
+  if (!await rpc("delete",{pair,source,generation,confirmed:target})) throw Error("Unconfirmed unlink");
 }

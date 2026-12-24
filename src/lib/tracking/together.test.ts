@@ -37,7 +37,7 @@ beforeEach(() => {
         ? active
         : args.p_action === "dispatch"
           ? { token: "private-fixture", workspace: 17 }
-          : true,
+          : args.p_action === "record" ? {recorded:true} : true,
   }));
   fixture.external.mockImplementation(async (_, init) => {
     await init.authorize?.();
@@ -142,7 +142,12 @@ it("reports a partial switch without replaying a failed start", async () => {
       await init.authorize();
       return new Response(null, { status: 503 });
     });
-  expect((await (await call(save)).json()).error).toContain("previous timer stopped");
+  const operation = crypto.randomUUID();
+  expect((await (await call({...save,operation})).json()).error).toContain("previous timer stopped");
+  expect(fixture.rpc.mock.calls.map(([,args])=>args.p_args)).toContainEqual({
+    operation,pair:"test",source:21,kind:"switch",fields:[],snapshot:{start:row.start},
+  });
+  expect(fixture.rpc.mock.calls.some(([,args])=>args.p_action==="done")).toBe(false);
   expect(fixture.external).toHaveBeenCalledTimes(3);
   expect(fixture.rpc.mock.calls.some(([, args]) => args.p_action === "release")).toBe(false);
 });
@@ -303,4 +308,57 @@ it("rejects a queued description update when its link has been removed", async (
   expect((await call({ ...save, create: false })).ok).toBe(false);
   expect(fixture.rpc).toHaveBeenLastCalledWith("tracking_pair_link",
     expect.objectContaining({ p_source: 21, p_target: 33, p_unlink: false }));
+});
+
+it("only sends the changed field and records the acknowledgement", async () => {
+  const operation = crypto.randomUUID();
+  fixture.rpc.mockResolvedValueOnce({data: active})
+    .mockResolvedValueOnce({data: {recorded:true}})
+    .mockResolvedValueOnce({data: {target:33,workspace:17,token:"fixture"}});
+  expect((await call({...save,create:false,operation,fields:["description"]})).ok).toBe(true);
+  expect(JSON.parse(fixture.external.mock.calls[0][1].body)).toEqual({description:entry.description});
+  expect(fixture.rpc.mock.lastCall?.[1]).toMatchObject({p_action:"done",p_args:{operation}});
+});
+
+it("stops a stale field write before dispatch", async () => {
+  fixture.rpc.mockResolvedValueOnce({data:active}).mockResolvedValueOnce({data:{conflict:true}});
+  expect((await call({...save,create:false,operation:crypto.randomUUID(),fields:["stop"]})).status).toBe(409);
+  expect(fixture.external).not.toHaveBeenCalled();
+});
+
+it("reconnects by verified ID without updating the other entry",async()=>{
+  fixture.rpc.mockResolvedValueOnce({data:{guest:33,workspace:17,user:9,token:"fixture"}});
+  fixture.external.mockResolvedValueOnce(Response.json({...row,id:33}));
+  expect((await call({action:"relink",source:21,pair:"test"})).ok).toBe(true);
+  expect(fixture.external).toHaveBeenCalledOnce();
+  expect(fixture.external.mock.calls[0][1].method).toBeUndefined();
+  expect(fixture.rpc.mock.lastCall?.[1]).toMatchObject({p_action:"relink",p_args:{confirmed:33}});
+});
+
+it("requires the same guest and workspace and returns only a sealed session",async()=>{
+  fixture.owner=false;
+  const rotate={action:"rotate",pair:"test",replacement:"replacement-secret"};
+  fixture.external.mockResolvedValueOnce(Response.json({id:8}));
+  expect((await call(rotate)).status).toBe(403);
+  fixture.external.mockResolvedValueOnce(Response.json({id:9})).mockResolvedValueOnce(Response.json([{id:18}]));
+  expect((await call(rotate)).status).toBe(403);
+  fixture.external.mockResolvedValueOnce(Response.json({id:9})).mockResolvedValueOnce(Response.json([{id:17}]));
+  const response=await call(rotate);
+  expect(response.ok).toBe(true);
+  expect(response.headers.get("set-cookie")).toContain("Secure; HttpOnly; SameSite=Strict");
+  expect(response.headers.get("set-cookie")).not.toContain(rotate.replacement);
+  const handle=response.headers.get("x-deeplog-guest")!;
+  const request=new NextRequest("https://example.com/api/time-entries",{headers:{cookie:response.headers.get("set-cookie")!.split(";")[0]}});
+  const {resolveGuestSession}=await import("./share");
+  expect(resolveGuestSession(request,handle)).toBe(rotate.replacement);
+  expect(resolveGuestSession(request,handle+"x")).toBe("");
+  expect(await response.json()).toBe(true);
+});
+
+it("alerts both sides of a rejected session without returning the guest key",async()=>{
+  fixture.rpc.mockResolvedValueOnce({data:{connected:true,pair:"test"}})
+    .mockResolvedValueOnce({data:{token:"fixture"}});
+  fixture.external.mockResolvedValueOnce(new Response(null,{status:401}));
+  expect(await (await call({action:"status"})).json()).toEqual({connected:true,pair:"test",reauthenticate:true});
+  expect(fixture.rpc.mock.lastCall?.[1].p_action).toBe("expired");
 });

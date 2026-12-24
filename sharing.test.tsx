@@ -259,7 +259,7 @@ it("mirrors confirmed edits to a newly linked entry but never shares an unrelate
     fetcher.mockResolvedValueOnce(Response.json({...state,entries:[10]})).mockResolvedValueOnce(Response.json(true));
     await mirrorSavedEntries(state,"/api/time-entries/align",Response.json({timeEntries:[{id:10},{id:15}]}));
     expect(fetcher.mock.calls.map(([,init])=>JSON.parse(init.body))).toEqual([
-      {action:"status"},{action:"save",pair:"test",source:10,create:false}
+      {action:"status"},{action:"save",pair:"test",source:10,create:false,fields:["start","stop"],operation:expect.any(String),versions:{}}
     ]);
   }finally{setPair(null);}
 });
@@ -274,9 +274,9 @@ it("matches only the edited fields of a linked entry", async () => {
       await mirrorSavedEntries(state, "/api/time-entries/10", Response.json({id:10}), JSON.stringify(change));
     }
     expect(fetcher.mock.calls.map(([, init]) => JSON.parse(init.body))).toEqual([
-      {action:"save", pair:"test", source:10, create:false, matchProject:true},
-      {action:"save", pair:"test", source:10, create:false, matchTags:true},
-      {action:"save", pair:"test", source:10, create:false},
+      {action:"save", pair:"test", source:10, fields:["project"], versions:{}, operation:expect.any(String), create:false, matchProject:true},
+      {action:"save", pair:"test", source:10, fields:["tags"], versions:{}, operation:expect.any(String), create:false, matchTags:true},
+      {action:"save", pair:"test", source:10, fields:["description"], versions:{}, operation:expect.any(String), create:false},
     ]);
   } finally {
     setPair(null);
@@ -317,4 +317,99 @@ it("keeps both copies independent after unlink, even with a queued mirror", asyn
       { action: "unlink", pair: "test", source: 10 },
     ]);
   } finally { setPair(null); }
+});
+
+it("toggles one saved entry without repeating a queued share or reversing a stale action", async () => {
+  const { setPair, readPair, toggleEntrySharing } = await import("./src/lib/together");
+  const pair = { pair: "test", connected: true, entries: [11], until: "", expires: new Date(Date.now()+60000).toISOString() };
+  setPair(pair);
+  fetcher.mockResolvedValueOnce(Response.json(true)).mockResolvedValueOnce(Response.json(true));
+  try {
+    await toggleEntrySharing(pair, -1);
+    await Promise.all([toggleEntrySharing(pair, 10), toggleEntrySharing(pair, 10)]);
+    expect(readPair()?.entries).toEqual([11, 10]);
+    const linked = readPair()!;
+    await toggleEntrySharing(pair, 10);
+    await toggleEntrySharing(linked, 10);
+    await toggleEntrySharing(linked, 10);
+    expect(readPair()?.entries).toEqual([11]);
+    expect(fetcher.mock.calls.map(([,init]) => JSON.parse(init.body))).toEqual([
+      { action: "save", pair: "test", source: 10, create: true, newLink: true, operation:expect.any(String) },
+      { action: "unlink", pair: "test", source: 10 },
+    ]);
+  } finally { setPair(null); }
+});
+
+it("reconnects without publishing either private draft", async () => {
+  const {setPair,readPair,toggleEntrySharing}=await import("./src/lib/together");
+  const pair={pair:"test",connected:true,entries:[],detached:[11],expires:new Date(Date.now()+60000).toISOString(),until:""};
+  setPair(pair);
+  try {
+    fetcher.mockResolvedValueOnce(Response.json(true)).mockResolvedValueOnce(Response.json({...pair,entries:[11],detached:[]}));
+    await toggleEntrySharing(pair,11);
+    expect(fetcher.mock.calls.map(([,init])=>JSON.parse(init.body))).toEqual([{action:"relink",source:11,pair:"test"},{action:"status"}]);
+    expect(readPair()?.entries).toEqual([11]);
+  } finally { setPair(null); }
+});
+
+it("retains unconfirmed changes for review without storing text or replaying a write",async()=>{
+  const {setPair,sharedReviews,acknowledgeReview,mirrorSavedEntries}=await import("./src/lib/together");
+  const pair={pair:"test-review",connected:true,entries:[11],expires:new Date(Date.now()+60000).toISOString(),until:""};
+  setPair(pair);
+  try {
+    fetcher.mockRejectedValueOnce(Error("lost response")).mockResolvedValueOnce(Response.json(pair));
+    await mirrorSavedEntries(pair,"/api/time-entries/11",Response.json({id:11}),JSON.stringify({description:"Sensitive draft"}));
+    setPair(null); setPair(pair);
+    const reviews=sharedReviews(pair);
+    expect(reviews).toHaveLength(1);
+    expect(reviews[0].fields).toEqual(["description"]);
+    expect(JSON.stringify(localStorage)).not.toContain("Sensitive draft");
+    await acknowledgeReview(pair,reviews[0]);
+    expect(sharedReviews(pair)).toEqual([]);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  } finally { setPair(null); }
+});
+
+it("marks only non-contiguous boundaries across date changes", async()=>{
+  const {TimeBoundary}=await import("./src/components/time-boundary");
+  const end="2026-01-02T00:00:00Z";
+  await act(async()=>root.render(<>
+    <TimeBoundary earlier={end} later="2026-01-01T23:59:00Z">A</TimeBoundary>
+    <TimeBoundary earlier={end} later="2026-01-02T00:02:00Z">B</TimeBoundary>
+    <TimeBoundary earlier={end} later={end}>C</TimeBoundary>
+    <TimeBoundary earlier={null} later={end}>D</TimeBoundary>
+  </>));
+  expect(container.querySelectorAll("[data-boundary]")).toHaveLength(2);
+  expect(container.querySelector('[data-boundary="gap"]')?.textContent).toBe("B");
+  expect(container.querySelector('[data-boundary="overlap"]')?.textContent).toBe("A");
+});
+
+it("leaves a different partner start intact when only the end moved",async()=>{
+  const {setPair,mirrorSavedEntries}=await import("./src/lib/together");
+  const pair={pair:"test",connected:true,entries:[11],expires:new Date(Date.now()+60000).toISOString(),until:""};
+  const original={id:11,start:"2026-01-01T10:00:00Z",stop:"2026-01-01T11:00:00Z",duration:3600,description:"",tag_ids:[],project_id:null};
+  const saved={...original,start:"2026-01-01T10:00:00.000Z",stop:"2026-01-01T11:01:00Z"};
+  setPair(pair);
+  try {
+    fetcher.mockResolvedValueOnce(Response.json(true));
+    await mirrorSavedEntries(pair,"/api/time-entries/11",Response.json(saved),JSON.stringify(saved),original);
+    expect(JSON.parse(fetcher.mock.calls[0][1].body).fields).toEqual(["stop"]);
+  } finally { setPair(null); }
+});
+
+it("requires a deliberate confirmation bound to the current link to delete both copies",async()=>{
+  const {setPair}=await import("./src/lib/together");
+  const {DeleteConfirmationDialog}=await import("./src/components/delete-confirmation-dialog");
+  const confirm=vi.fn();
+  setPair({pair:"test",connected:true,entries:[11],versions:{11:{link:"revision"}},expires:new Date(Date.now()+60000).toISOString(),until:""});
+  try {
+    await act(async()=>root.render(<DeleteConfirmationDialog open onOpenChange={()=>{}} onConfirm={confirm}
+      entry={{id:11,start:"2026-01-01T10:00:00Z"} as import("./src/types").TimeEntry}/>));
+    expect(document.body.textContent).toContain("your partner’s timeline");
+    const button=(label:string)=>Array.from(document.querySelectorAll("button")).find(b=>b.textContent===label)!;
+    await act(async()=>button("Cancel").click());
+    expect(confirm).not.toHaveBeenCalled();
+    await act(async()=>button("Delete both copies").click());
+    expect(confirm).toHaveBeenCalledWith("test:revision");
+  } finally { act(()=>setPair(null)); }
 });

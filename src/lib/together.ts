@@ -1,7 +1,16 @@
 import { browserTrackingBackend } from "./tracking-backend";
 import { toast } from "./toast";
 
+export type SharedReview = {
+  operation: string; source: number; kind: string; fields: string[]; started: string;
+  snapshot?: { start?: string; stop?: string | null; absorbed?: { start?:string; stop?:string|null } }; local?: boolean;
+};
+type Versions = Record<string, string>;
 export type Pair = {
+  reauthenticate?: boolean;
+  detached?: number[];
+  versions?: Record<number, Versions>;
+  reviews?: SharedReview[];
   partner?: string;
   pair: string;
   expires: string;
@@ -33,6 +42,12 @@ export async function pairRequest<T>(action: string, args: object = {}, guest?: 
     body: JSON.stringify({ action, ...args }),
   });
   const result = await response.json();
+  const handle = response.headers.get("x-deeplog-guest");
+  if (response.ok && handle && backend === "toggl") {
+    if (localStorage.getItem("deeplog.saved-toggl-session") === token)
+      localStorage.removeItem("deeplog.saved-toggl-session");
+    localStorage.setItem("toggl_session_token", handle);
+  }
   if (!response.ok) throw new PairError(result?.error || "Shared tracking is unavailable.", response.status);
   return result;
 }
@@ -58,8 +73,36 @@ export async function refreshPair() {
   if (revision === generation && JSON.stringify(current) !== JSON.stringify(state)) setPair(state);
 }
 
-const writes = new Map<string, Promise<void>>();
-function enqueueSharedWrite(pair: string, source: number, run: () => Promise<void>) {
+// A browser may close between the personal acknowledgement and the shared
+// request. Persist only the intent, never the description or a credential.
+const reviewPrefix = (pair: string) => "deeplog.review." + browserTrackingBackend() + "." + pair + ".";
+export function sharedReviews(pair: Pair) {
+  const reviews = new Map((pair.reviews ?? []).map(item => [item.operation, item]));
+  const prefix = reviewPrefix(pair.pair);
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i);
+    if (!key?.startsWith(prefix)) continue;
+    try {
+      const item: SharedReview = JSON.parse(localStorage.getItem(key)!);
+      if (!reviews.has(item.operation)) reviews.set(item.operation, item);
+    } catch { /* Ignore invalid browser data. */ }
+  }
+  return [...reviews.values()];
+}
+export function trackSharedWrite(pair: Pair, source: number, kind: string, fields: string[], operation = crypto.randomUUID() as string,
+  snapshot?: SharedReview["snapshot"]) {
+  const key = reviewPrefix(pair.pair) + operation;
+  localStorage.setItem(key, JSON.stringify({ operation, source, kind, fields, started: new Date().toISOString(), local:true, snapshot }));
+  return () => localStorage.removeItem(key);
+}
+export async function acknowledgeReview(pair: Pair, item: SharedReview) {
+  if (!item.local) await pairRequest("reviewed", { pair: pair.pair, source:item.source, operation:item.operation });
+  localStorage.removeItem(reviewPrefix(pair.pair) + item.operation);
+  if (current?.pair === pair.pair) setPair({...current, reviews:current.reviews?.filter(r => r.operation !== item.operation)});
+}
+
+const writes = new Map<string, Promise<unknown>>();
+function enqueueSharedWrite<T>(pair: string, source: number, run: () => Promise<T>) {
   const key = pair + ":" + source;
   const work = (writes.get(key) ?? Promise.resolve()).then(run);
   writes.set(key, work);
@@ -69,13 +112,22 @@ function enqueueSharedWrite(pair: string, source: number, run: () => Promise<voi
   return work;
 }
 
+// Capture the action shown to the user. Never reverse it while waiting for a write.
+export function toggleEntrySharing(pair: Pair, source: number) {
+  if (!pair.connected || current?.pair !== pair.pair || !current.connected ||
+      !Number.isSafeInteger(source) || source <= 0) return;
+  const shared = pair.entries.includes(source);
+  if (shared !== current.entries.includes(source)) return;
+  return shared ? unlinkEntry(pair.pair, source) : saveForBoth(pair.pair, source);
+}
+
 export function unlinkEntry(pair: string, source: number) {
   return enqueueSharedWrite(pair, source, async () => {
     if (current?.pair !== pair || !current.entries.includes(source)) return;
     try {
       await pairRequest("unlink", { pair, source });
       if (current?.pair === pair) {
-        setPair({ ...current, entries: current.entries.filter(id => id !== source) });
+        setPair({ ...current, detached:[...current.detached ?? [], source], entries: current.entries.filter(id => id !== source) });
         toast.success("Entry unlinked. Both copies kept.");
       }
     } catch {
@@ -85,21 +137,37 @@ export function unlinkEntry(pair: string, source: number) {
   });
 }
 
-export function saveForBoth(pair: string, source: number, expected?: Expected, create = true, matching: { matchProject?: boolean; matchTags?: boolean } = {}) {
+export function saveForBoth(pair: string, source: number, expected?: Expected, create = true, matching: { matchProject?: boolean; matchTags?: boolean; fields?: string[]; versions?: Versions } = {}) {
   return enqueueSharedWrite(pair, source, async () => {
-    if (!create && (current?.pair !== pair || !current.entries.includes(source))) return;
+    if (current?.pair !== pair || !current.connected) return;
+    if (create === current.entries.includes(source)) return;
+    const operation = crypto.randomUUID();
     try {
+      if (create && current.detached?.includes(source)) {
+        await pairRequest("relink", { pair, source });
+        await refreshPair();
+        toast.success("Reconnected. Both copies kept their details.");
+        return;
+      }
       if (localStorage.getItem("e2ee_enabled") === "true") {
         toast.error("Sharing is unavailable with encrypted descriptions.");
         return;
       }
+      const fields = create ? [] : matching.fields ?? ["description","start","stop","project","tags"];
+      const finish = trackSharedWrite(current,source,create ? "share" : "edit",fields,operation);
       // A mobile save may commit time and description separately, after Undo.
       // Only a pre-dispatch mismatch (425) can be checked again.
       for (let i = 0; ; i++) {
         if (current?.pair !== pair || Date.parse(current.expires) <= Date.now())
           throw Error("Connection ended.");
         try {
-          await pairRequest("save", { pair, source, create, expected, ...matching });
+          await pairRequest("save", { pair, source, create, expected, ...matching, ...(create && { newLink:true, operation }),
+            ...(!create && { fields, operation, versions: matching.versions ?? current.versions?.[source] ?? {} }) });
+          finish();
+          if (!create && current?.pair === pair) {
+            const versions = { ...current.versions?.[source], ...Object.fromEntries(fields.map(field => [field,operation])) };
+            setPair({...current,versions:{...current.versions,[source]:versions}});
+          }
           break;
         } catch (e) {
           if (!(e instanceof PairError) || e.status !== 425 || i >= 6) throw e;
@@ -109,10 +177,12 @@ export function saveForBoth(pair: string, source: number, expected?: Expected, c
       if (current?.pair === pair && !current.entries.includes(source))
         setPair({ ...current, entries: [...current.entries, source] });
       if (create) toast.success("Saved for both");
+      return true;
     } catch (error) {
-      if (!create && current?.pair === pair) {
+      if (current?.pair === pair) {
+        setPair({...current});
         await refreshPair().catch(() => {});
-        if (current?.pair === pair && !current.entries.includes(source)) return;
+        if (!create && current?.pair === pair && !current.entries.includes(source)) return;
       }
       toast.error(
         "Shared save not confirmed. " +
@@ -122,24 +192,39 @@ export function saveForBoth(pair: string, source: number, expected?: Expected, c
   });
 }
 
-export async function mirrorSavedEntries(pair: Pair, url: string, response: Response, requestBody?: BodyInit | null) {
+export async function mirrorSavedEntries(pair: Pair, url: string, response: Response, requestBody?: BodyInit | null,
+  before?: import("./device-sync/model").EntryVersion | null) {
   const ids = new Set<number>();
   const id = Number(url.match(/\/time-entries\/(\d+)/)?.[1]);
-  const matching: { matchProject?: boolean; matchTags?: boolean } = {};
-  if (id) {
-    ids.add(id);
-    if (typeof requestBody === "string" && /\/time-entries\/\d+(?:\?|$)/.test(url)) {
-      try {
-        const fields = JSON.parse(requestBody);
-        if ("project_id" in fields || "project_name" in fields) matching.matchProject = true;
-        if ("tag_ids" in fields) matching.matchTags = true;
-      } catch { /* Only confirmed edits request a match. */ }
-    }
+  if (id) ids.add(id);
+  const touched = new Set<string>();
+  if (url.includes("/description")) touched.add("description");
+  if (id && typeof requestBody === "string" && !touched.size) {
+    try {
+      const body = JSON.parse(requestBody);
+      if ("description" in body) touched.add("description");
+      if ("start" in body) touched.add("start");
+      if ("stop" in body || "duration" in body) touched.add("stop");
+      if ("project_id" in body || "project_name" in body) touched.add("project");
+      if ("tag_ids" in body) touched.add("tags");
+    } catch { /* Never promote an unknown patch to a full sync. */ }
   }
   const data = await response
     .clone()
     .json()
     .catch(() => null);
+  // Time editors submit both ends. After reconnecting, the untouched end
+  // may intentionally differ on the other timeline.
+  const saved = data?.updatedEntry ?? data;
+  if (before && before.id === id && saved?.id === id) {
+    for (const key of ["start","stop"] as const) {
+      if (key in saved && (before[key] === saved[key] ||
+          (before[key] && Date.parse(before[key]) === Date.parse(saved[key])))) touched.delete(key);
+    }
+    if (saved.description === before.description) touched.delete("description");
+    if (saved.project_id === before.project_id) touched.delete("project");
+    if (Array.isArray(saved.tag_ids) && JSON.stringify(saved.tag_ids) === JSON.stringify(before.tag_ids)) touched.delete("tags");
+  }
   // The server has already applied the timing change using the partner's
   // own metadata. Never follow it with an ordinary description mirror.
   if (data?.together && /\/time-entries\/(split|combine)$/.test(url)) {
@@ -167,6 +252,14 @@ export async function mirrorSavedEntries(pair: Pair, url: string, response: Resp
   if ([...ids].some((id) => !pair.entries.includes(id))) await refreshPair();
   if (current?.pair !== pair.pair) return;
   const linked = current.entries;
-  for (const source of ids)
-    if (linked.includes(source)) await saveForBoth(pair.pair, source, undefined, false, source === id ? matching : {});
+  for (const source of ids) {
+    if (!linked.includes(source)) continue;
+    const fields = source === id ? [...touched] : data?.stoppedEntry?.id === source ? ["stop"] : ["start","stop"];
+    if (!fields.length) continue;
+    await saveForBoth(pair.pair, source, undefined, false, {
+      fields, versions: pair.versions?.[source] ?? {},
+      ...(fields.includes("project") && { matchProject:true }),
+      ...(fields.includes("tags") && { matchTags:true }),
+    });
+  }
 }

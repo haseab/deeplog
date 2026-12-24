@@ -8,6 +8,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { authContext } from "@/lib/auth/server";
 import { AUTH_COOKIE } from "@/lib/auth/policy";
 import { NATIVE_TRACKING_TOKEN, TRACKING_BACKEND_HEADER } from "@/lib/tracking-backend";
+import { resolveGuestSession } from "./share";
 import { ownerSession } from "@/lib/auth/session";
 
 export type TrackingConfiguration = { url: string; key: string; ownerId: string; trusted?: boolean; invitationOrigin?: string };
@@ -117,6 +118,14 @@ export function trackingRoute<A extends unknown[]>(handler:(...args:A)=>Promise<
   return (async(...args:A)=>{
     const request=args[0] as NextRequest;
     if(trackingRequest.getStore())return handler(...args);
+    request.headers.delete("x-deeplog-guest-handle");
+    const handle = request.headers.get("x-toggl-session-token");
+    if (handle?.startsWith("dl-session-")) {
+      const token = resolveGuestSession(request, handle);
+      if (!token) return Response.json({error:"Session expired. Reauthenticate.",isSessionExpired:true},{status:401});
+      request.headers.set("x-deeplog-guest-handle", handle);
+      request.headers.set("x-toggl-session-token", token);
+    }
     const key=request.headers.get("x-deeplog-request-id")??request.headers.get("x-deeplog-sync-request-id");
     const scope:RequestScope={request,key:key&&/^[0-9a-f-]{36}$/i.test(key)?key:randomUUID(),mutation:0};
     return trackingRequest.run(scope,()=>traceTrackingOperation(request,scope.key,async()=>{

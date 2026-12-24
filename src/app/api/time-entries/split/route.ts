@@ -49,7 +49,7 @@ async function handlePOST(request: NextRequest) {
     await protectEntryWrite(request, session, entryId);
     const startTime = new Date(entry.start);
     const endTime = isRunning ? new Date() : new Date(entry.stop);
-    const duration = endTime.getTime() - startTime.getTime();
+
     const offsetMs = offsetMinutes * 60 * 1000;
 
     // Check if this is a negative split (extending beyond the end)
@@ -62,15 +62,6 @@ async function handlePOST(request: NextRequest) {
       // For negative splits: don't modify original entry, create new entry extending forward
       // Split point is at the end time (where new entry starts)
       splitPoint = endTime.getTime();
-      console.log(`[Split API] Negative split - extending beyond end:`, {
-        id: entry.id,
-        start: entry.start,
-        stop: entry.stop,
-        duration: entry.duration,
-        offsetMinutes,
-        newEntryStart: new Date(splitPoint).toISOString(),
-        newEntryEnd: new Date(splitPoint - offsetMs).toISOString(), // offsetMs is negative, so subtract to add
-      });
     } else {
       // Normal split: split point is offsetMinutes from the end (or from now if running)
       // OR offsetMinutes from the start if isReverse is true
@@ -78,49 +69,11 @@ async function handlePOST(request: NextRequest) {
         ? startTime.getTime() + offsetMs
         : endTime.getTime() - offsetMs;
 
-      console.log(`[Split API] Original entry:`, {
-        id: entry.id,
-        start: entry.start,
-        stop: entry.stop,
-        duration: entry.duration,
-        durationMs: duration,
-        offsetMinutes,
-        splitPoint: new Date(splitPoint).toISOString(),
-      });
 
       // Update the original entry to end at the split point
       const newEndTime = new Date(splitPoint);
 
-      // Build update body with only the fields Toggl expects
-      // Don't include duration - let Toggl calculate it from start/stop times
-      const updateBody: Record<string, string | number | boolean | number[] | undefined> = {
-        description: entry.description,
-        start: entry.start,
-        stop: newEndTime.toISOString(),
-        billable: entry.billable,
-        wid: workspaceId,
-        created_with: entry.created_with || "deeplog",
-      };
-
-      // Only include project_id if it exists and is valid
-      if (entry.project_id) {
-        updateBody.project_id = entry.project_id;
-      }
-
-      // Only include tag_ids if they exist
-      if (entry.tag_ids && entry.tag_ids.length > 0) {
-        updateBody.tag_ids = entry.tag_ids;
-      }
-
-      console.log(`[Split API] Updating original entry:`, {
-        id: entry.id,
-        start: updateBody.start,
-        stop: updateBody.stop,
-        project_id: updateBody.project_id,
-        tag_ids: updateBody.tag_ids,
-        calculatedDurationSeconds: Math.round((newEndTime.getTime() - startTime.getTime()) / 1000),
-      });
-
+      const updateBody = { stop: newEndTime.toISOString() };
       const updateResponse = await togglFetch(
         `https://track.toggl.com/api/v9/workspaces/${workspaceId}/time_entries/${entryId}`,
         {
@@ -135,21 +88,14 @@ async function handlePOST(request: NextRequest) {
       );
 
       if (!updateResponse.ok) {
-        const errorText = await updateResponse.text();
-        console.error(`[Split API] Failed to update original entry:`, {
-          status: updateResponse.status,
-          statusText: updateResponse.statusText,
-          error: errorText,
-        });
 
         if (updateResponse.status === 401) {
           return createErrorResponse("Session expired - please reauthenticate", 401);
         }
-        throw new Error(`Failed to update original entry: ${errorText}`);
+        throw new Error(`Failed to update original entry.`);
       }
 
       updatedEntry = await updateResponse.json();
-      console.log(`[Split API] Successfully updated original entry:`, updatedEntry);
     }
 
     // Create the second part
@@ -183,10 +129,6 @@ async function handlePOST(request: NextRequest) {
       requestBody.tag_ids = entry.tag_ids;
     }
 
-    console.log(`[Split API] Creating second part:`, {
-      ...requestBody,
-      calculatedDurationSeconds: Math.round(Math.abs(offsetMs) / 1000),
-    });
 
     const createResponse = await togglFetch(
       `https://track.toggl.com/api/v9/workspaces/${workspaceId}/time_entries`,
@@ -202,22 +144,14 @@ async function handlePOST(request: NextRequest) {
     );
 
     if (!createResponse.ok) {
-      const errorText = await createResponse.text();
-      console.error(`[Split API] Failed to create second part:`, {
-        status: createResponse.status,
-        statusText: createResponse.statusText,
-        error: errorText,
-        requestBody,
-      });
 
       if (createResponse.status === 401) {
         return createErrorResponse("Session expired - please reauthenticate", 401);
       }
-      throw new Error(`Failed to create second part: ${errorText}`);
+      throw new Error(`Failed to create second part.`);
     }
 
     const createdEntry = await createResponse.json();
-    console.log(`[Split API] Successfully created second part:`, createdEntry);
 
     return transformResponse(request, session, body._deeplog_pair, {
       updatedEntry,
@@ -229,7 +163,6 @@ async function handlePOST(request: NextRequest) {
   } catch (error) {
     if (error instanceof TrackingError) throw error;
     if (error instanceof TogglRateLimitError) return error.response();
-    console.error("Error splitting time entry:", error);
 
     if (error instanceof Error) {
       if (error.message === "Toggl session token is required") {

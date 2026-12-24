@@ -352,7 +352,7 @@
 
 /* The mobile swipe surface covers its row. Keep hover and selection colors underneath. */
 tr[data-shared-entry] {
-  --shared-entry-accent: linear-gradient(to right, rgb(20 184 166 / 65%) 3px, rgb(20 184 166 / 9%) 3px);
+  --shared-entry-accent: linear-gradient(to right, rgb(20 184 166 / 22%) 2px, rgb(20 184 166 / 3%) 2px);
 }
 @media (min-width: 768px) {
   tr[data-shared-entry] { background-image: var(--shared-entry-accent); }
@@ -388,3 +388,6 @@ tr[data-shared-entry] .mobile-entry-focus-surface {
   .conflict-choice-action { display: inline; }
   .conflict-choice-rest { display: none; }
 }
+
+[data-boundary="gap"] { color: color-mix(in srgb, currentColor 48%, #4296ef); }
+[data-boundary="overlap"] { color: color-mix(in srgb, currentColor 48%, #f18a34); }

@@ -119,7 +119,7 @@ it("routes shortcuts to the focused running timer in the separate dock", () => {
   for (const [name, init, action] of [
     ["s", {}, "start"], ["d", {}, "delete"], ["x", {}, "split"], ["c", {}, "combine"],
     ["ç", { altKey: true, code: "KeyC" }, "combine-reverse"], ["p", {}, "pin"],
-    ["u", {}, "unlink-entry"], ["Backspace", { metaKey: true }, "delete"],
+    ["u", {}, "toggle-sharing"], ["Backspace", { metaKey: true }, "delete"],
   ] as [string, KeyboardEventInit, string][]) {
     expect(key(name, init).defaultPrevented).toBe(true);
     expect(onAction).toHaveBeenLastCalledWith(21, action);

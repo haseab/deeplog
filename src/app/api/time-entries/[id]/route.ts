@@ -1,3 +1,4 @@
+import { pairedMutation, deleteSharedCopy } from "@/lib/device-sync/structural-action";
 import { applyTimerAction } from "@/lib/device-sync/timer-action";
 import { protectEntryWrite, expectedTiming } from "@/lib/device-sync/guard";
 import { trackingStore, TrackingError } from "@/lib/tracking/runtime";
@@ -128,9 +129,7 @@ async function handlePATCH(
       if (updateResponse.status === 401) {
         return createErrorResponse("Session expired - please reauthenticate", 401);
       }
-      const errorText = await updateResponse.text();
-      console.error("Update API error:", updateResponse.status, errorText);
-      throw new Error(errorText);
+      return createErrorResponse("Could not update the time entry.", updateResponse.status);
     }
 
     const updatedEntry = await updateResponse.json();
@@ -141,7 +140,7 @@ async function handlePATCH(
   } catch (error) {
     if (error instanceof TrackingError) return createErrorResponse(error.message,error.status,error.code,error.source);
     if (error instanceof TogglRateLimitError) return error.response();
-    console.error("Toggl API Error:", error);
+
 
     // Handle specific error cases
     if (error instanceof Error) {
@@ -177,6 +176,17 @@ async function handleDELETE(
     await protectEntryWrite(request,session,Number(id));
 
     const fields=request.body && await trackingStore()?fieldGuard((await request.json())._deeplog_fields):undefined;
+    const shared = await pairedMutation(session,[Number(id)]);
+    const confirmation = request.headers.get("x-deeplog-delete-both");
+    const version = shared?.versions?.[id]?.link ?? "initial";
+    if ((shared ? shared.pair + ":" + version : null) !== confirmation)
+      return createErrorResponse("Sharing changed. Review the deletion again.",409);
+    const operation = request.headers.get("x-deeplog-request-id") ?? crypto.randomUUID();
+    const identity = {pair:shared?.pair,source:Number(id),operation};
+    if (shared) {
+      const claim = await shared.rpc("record",{...identity,kind:"delete",fields:[],generation:shared.versions?.[id]?.link});
+      if (!claim?.recorded) return createErrorResponse("This deletion needs review. Check both timelines.",409);
+    }
     const deleteResponse = await togglFetch(
       `https://track.toggl.com/api/v9/workspaces/${workspaceId}/time_entries/${id}`,
       {
@@ -192,16 +202,23 @@ async function handleDELETE(
       if (deleteResponse.status === 401) {
         return createErrorResponse("Session expired - please reauthenticate", 401);
       }
-      const errorText = await deleteResponse.text();
-      console.error("Delete API error:", deleteResponse.status, errorText);
       throw new Error("Failed to delete time entry from Toggl");
     }
 
+    if (shared) {
+      try {
+        await deleteSharedCopy(shared, Number(id));
+        await shared.rpc("done",identity);
+      } catch {
+        // Never restore the local row or retry DELETE after it was acknowledged.
+        return Response.json({together:"unconfirmed"});
+      }
+    }
     return new Response(null, { status: 204 });
   } catch (error) {
     if (error instanceof TrackingError) return createErrorResponse(error.message,error.status,error.code,error.source);
     if (error instanceof TogglRateLimitError) return error.response();
-    console.error("Toggl API Error:", error);
+
 
     // Handle specific error cases
     if (error instanceof Error) {

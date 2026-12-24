@@ -101,6 +101,25 @@ begin
   if exists(select 1 from public.time_entries where owner_id=who and description='sample' and deleted_at is null)
     or exists(select 1 from tracking_private.paired_entries where pair=(invite->>'pair')::uuid and guest_id in (19,24))
     then raise exception 'Shared copy survived absorption into private entry'; end if;
+  -- Only requested fields change. A duplicate or stale claim must not dispatch again.
+  declare
+    op uuid:=gen_random_uuid();
+    request jsonb:=invite||jsonb_build_object('operation',op,'source',20,'kind','edit','fields',jsonb_build_array('description'));
+    linkid bigint;
+    state jsonb;
+  begin
+    select native_id into strict linkid from tracking_private.paired_entries where pair=(invite->>'pair')::uuid and guest_id=20;
+    if public.tracking_pair(who,'guest','record',request)->>'recorded' is distinct from 'true' then raise exception 'No claim'; end if;
+    if public.tracking_pair(who,'guest','record',request)->>'completed' is distinct from 'false' then raise exception 'Replay'; end if;
+    if public.tracking_pair(who,'owner','record',request||jsonb_build_object('source',linkid,'operation',gen_random_uuid()))->>'conflict' is distinct from 'true' then raise exception 'Stale field accepted'; end if;
+    if public.tracking_pair(who,'guest','native',request||'{"create":false,"patch":{"description":"New description"},"entry":{"start":"2026-01-01T08:00:00Z","stop":"2026-01-01T09:00:00Z"}}') is distinct from 'true'::jsonb then raise exception 'Patch not applied'; end if;
+    state:=tracking_private.entry_json(who,linkid);
+    if state->>'description' is distinct from 'New description' or (state->>'start')::timestamptz<>'2026-01-01T12:00:00Z' or state->>'stop' is not null then raise exception 'Patch changed unrelated times'; end if;
+    if jsonb_array_length(public.tracking_pair(who,'guest','status','{}')->'reviews')<>1 then raise exception 'Missing review'; end if;
+    perform public.tracking_pair(who,'guest','done',request);
+    if public.tracking_pair(who,'guest','record',request)->>'completed' is distinct from 'true' then raise exception 'Lost acknowledgement'; end if;
+    if public.tracking_pair(who,'owner','record',request||jsonb_build_object('source',linkid,'operation',gen_random_uuid(),'fields',jsonb_build_array('stop')))->>'recorded' is distinct from 'true' then raise exception 'Unrelated field blocked'; end if;
+  end;
   -- Unlink in either direction. Only the association disappears.
   declare
     pid text:=invite->>'pair';
@@ -119,21 +138,41 @@ begin
       or public.tracking_pair(who,'owner','dispatch',jsonb_build_object('pair',pid,'source',original,'create',false)) is not null
       or tracking_private.entry_json(who,original) is distinct from snapshot
       then raise exception 'Unlinked entry changed or still linked'; end if;
-    insert into tracking_private.paired_entries(pair,native_id,guest_id) values(pid::uuid,original,20),(pid::uuid,333,444);
+    if public.tracking_pair(who,'guest','relink',invite||'{"source":20,"confirmed":20}') is distinct from 'true'::jsonb
+      or tracking_private.entry_json(who,original) is distinct from snapshot then raise exception 'Guest relink'; end if;
+    insert into tracking_private.paired_entries(pair,native_id,guest_id) values(pid::uuid,333,444);
     perform public.tracking_pair_link(who,'owner',pid,original,true);
     if public.tracking_pair_link(who,'guest',pid,20,false,original)
       or not public.tracking_pair_link(who,'guest',pid,444,false,333)
       or tracking_private.entry_json(who,original) is distinct from snapshot
       then raise exception 'Owner unlink changed unrelated data'; end if;
-    insert into tracking_private.paired_entries(pair,native_id,guest_id) values(pid::uuid,original,20);
+    if public.tracking_pair(who,'owner','relink',invite||jsonb_build_object('source',original,'confirmed',20)) is distinct from 'true'::jsonb
+      or tracking_private.entry_json(who,original) is distinct from snapshot then raise exception 'Owner relink'; end if;
   end;
   perform public.tracking_timer_action(who,51,'start','2026-01-01T13:00:00Z','{"description":"later"}','later');
   if public.tracking_pair(who,'guest','native',args||'{"create":false}')->>'busy' is distinct from 'true'
     or public.tracking_pair(who,'guest','native',args||'{"source":21}')->>'busy' is distinct from 'true'
     or not exists(select 1 from public.time_entries where owner_id=who and description='later' and stop_time is null)
     then raise exception 'Newer timer interrupted'; end if;
+  if public.tracking_pair(who,'guest','rotate',invite||grant_args||'{"user":101}') is not null then raise exception 'Account change'; end if;
+  perform public.tracking_pair(who,'owner','expired',invite);
+  if public.tracking_pair(who,'guest','status','{}')->>'reauthenticate' is distinct from 'true' then raise exception 'Missing expired status'; end if;
+  perform public.tracking_pair(who,'guest','rotate',invite||grant_args||'{"hash":"new-guest","token":"replacement"}');
+  if public.tracking_pair(who,'guest','status','{}') is not null
+    or public.tracking_pair(who,'new-guest','status','{}')->>'reauthenticate' is distinct from 'false'
+    or exists(select 1 from vault.secrets where id=cred) then raise exception 'Rotation failed'; end if;
+  select vault_id into strict cred from tracking_private.pairs where owner_id=who;
+  saved:=public.tracking_pair(who,'new-guest','status','{}');
+  if public.tracking_pair(who,'new-guest','record',invite||jsonb_build_object('source',20,'operation',gen_random_uuid(),'kind','delete','fields','[]'::jsonb)) is not null
+    then raise exception 'Stale confirmation accepted'; end if;
+  if public.tracking_pair(who,'new-guest','delete',invite||'{"source":20}') is not null then raise exception 'Stale deletion'; end if;
+  saved:=public.tracking_pair(who,'new-guest','delete',invite||jsonb_build_object('source',20,'generation',saved#>>'{versions,20,link}'));
+  if saved is distinct from 'true'::jsonb
+    or exists(select 1 from tracking_private.paired_entries where pair=(invite->>'pair')::uuid and guest_id=20)
+    or not exists(select 1 from public.time_entries where owner_id=who and description='New description' and deleted_at is not null)
+    then raise exception 'Missing shared deletion'; end if;
   update tracking_private.pairs set expires=now()-interval '1 second' where owner_id=who;
-  if public.tracking_pair(who,'guest','native',args) is not null then raise exception 'Expired write'; end if;
+  if public.tracking_pair(who,'new-guest','native',args) is not null then raise exception 'Expired write'; end if;
   if exists(select 1 from vault.secrets where id=cred) or exists(select 1 from tracking_private.paired_entries where pair=(invite->>'pair')::uuid)
     or not exists(select 1 from public.time_entries where owner_id=who) then raise exception 'Expiry cleanup'; end if;
   invite:=public.tracking_pair(who,'owner','invite',jsonb_build_object('hash','fixture','expires',now()+interval '1 day'));

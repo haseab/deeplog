@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import { usePair } from "./together";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -18,7 +19,7 @@ interface DeleteConfirmationDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   entry: TimeEntry | null;
-  onConfirm: () => void;
+  onConfirm: (confirmation?: string) => void;
 }
 
 export function DeleteConfirmationDialog({
@@ -27,16 +28,20 @@ export function DeleteConfirmationDialog({
   entry,
   onConfirm,
 }: DeleteConfirmationDialogProps) {
+  const pair = usePair();
+  const shared = entry && pair?.connected && pair.entries.includes(entry.id) ? pair : null;
+  const deletingBoth = !!shared;
   const deleteButtonRef = React.useRef<HTMLButtonElement>(null);
   const cancelButtonRef = React.useRef<HTMLButtonElement>(null);
 
   React.useEffect(() => {
     if (open) {
-      setTimeout(() => {
-        deleteButtonRef.current?.focus();
+      const timer = setTimeout(() => {
+        (deletingBoth ? cancelButtonRef : deleteButtonRef).current?.focus();
       }, 100);
+      return () => clearTimeout(timer);
     }
-  }, [open]);
+  }, [open, deletingBoth]);
 
   if (!entry) return null;
 
@@ -49,7 +54,7 @@ export function DeleteConfirmationDialog({
   };
 
   const handleConfirm = () => {
-    onConfirm();
+    onConfirm(shared ? shared.pair + ":" + (shared.versions?.[entry.id]?.link ?? "initial") : undefined);
     onOpenChange(false);
   };
 
@@ -80,10 +85,10 @@ export function DeleteConfirmationDialog({
             <div className="flex h-10 w-10 items-center justify-center rounded-full bg-red-100 dark:bg-red-900/20">
               <AlertTriangle className="h-5 w-5 text-red-600 dark:text-red-400" />
             </div>
-            <DialogTitle className="text-left">Delete Time Entry</DialogTitle>
+            <DialogTitle className="text-left">{shared ? "Delete both copies?" : "Delete Time Entry"}</DialogTitle>
           </div>
           <DialogDescription className="text-left pt-2">
-            Remove this entry? You can undo during the brief pending period.
+            {shared ? "This removes the entry from your timeline and your partner’s timeline. To keep their copy, cancel and unlink first." : "Remove this entry? You can undo during the brief pending period."}{" "}
             After it is deleted from the server, it cannot be restored here.
           </DialogDescription>
         </DialogHeader>
@@ -124,7 +129,7 @@ export function DeleteConfirmationDialog({
             variant="destructive"
             onClick={handleConfirm}
           >
-            Delete Entry
+            {shared ? "Delete both copies" : "Delete Entry"}
           </Button>
         </DialogFooter>
       </DialogContent>

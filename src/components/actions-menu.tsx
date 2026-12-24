@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils";
 import { MoreVertical, Pin } from "lucide-react";
 import * as React from "react";
 import { usePair } from "./together";
-import { saveForBoth, unlinkEntry } from "@/lib/together";
+import { saveForBoth, toggleEntrySharing } from "@/lib/together";
 import { EntryViewContext } from "./entry-view-context";
 interface ActionsMenuProps {
   entryId?: number;
@@ -57,10 +57,12 @@ export function ActionsMenu({
   const pair=usePair();
   // Menu options array for easier navigation
   const menuOptions = [
-    ...(pair?.connected && entryId && entryId > 0 ? pair.entries.includes(entryId) ? [
-      { label: "Sync shared entry", action: () => void saveForBoth(pair.pair, entryId, undefined, false, { matchProject: true, matchTags: true }), shortcut: "" },
-      { label: "Unlink entry", action: () => void unlinkEntry(pair.pair, entryId), shortcut: "U" },
-    ] : [{ label: "Save for both", action: () => void saveForBoth(pair.pair, entryId), shortcut: "" }] : []),
+    ...(pair?.connected && entryId && entryId > 0 ? [
+      { label: pair.entries.includes(entryId) ? "Unlink entry" : pair.detached?.includes(entryId) ? "Reconnect" : "Share it", action: () => void toggleEntrySharing(pair, entryId), shortcut: "U" },
+      ...(pair.entries.includes(entryId) ? [
+        { label: "Sync shared entry", action: () => void saveForBoth(pair.pair, entryId, undefined, false, { matchProject: true, matchTags: true }), shortcut: "" },
+      ] : []),
+    ] : []),
     ...(search && entryId && entryId > 0 ? [{ label: "↗ Open in timeline", action: () => window.open(`/?context=${entryId}`, "_blank", "noopener,noreferrer"), shortcut: "" }] : []),
     { label: "🗑️ Delete", action: onDelete || (() => {}), isDestructive: true, shortcut: "D" },
     { label: "✂️ Split", action: onSplit || (() => {}), shortcut: "X" },
@@ -157,10 +159,10 @@ export function ActionsMenu({
     if (!isOpen) return;
 
     if (e.key.toLowerCase() === "u" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey &&
-        !e.repeat && !e.nativeEvent.isComposing && pair?.connected && entryId && pair.entries.includes(entryId)) {
+        !e.repeat && !e.nativeEvent.isComposing && pair?.connected && entryId && entryId > 0) {
       e.preventDefault();
       e.stopPropagation();
-      handleAction(() => void unlinkEntry(pair.pair, entryId));
+      handleAction(() => void toggleEntrySharing(pair, entryId));
       return;
     }
     switch (e.key) {
