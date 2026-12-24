@@ -279,6 +279,60 @@ describe("Toggl timer boundaries with another browser's pending edit", () => {
     expect(mock.upstream.mock.calls.filter(([,init])=>init.method==="POST")).toHaveLength(1);
   });
 
+  function publishUnconfirmedStart() {
+    publishDraft(draft);
+    const pending = {
+      ...draft, state: "active" as const, entryId: -43, base: null, runningBase: value,
+      value: { ...value, id: -43, start: "2026-01-01T10:15:00Z" },
+      createRequestId: crypto.randomUUID(), dispatched: true, creationUncertain: true,
+    };
+    mock.rpc.mockImplementation(async name => ({ error: null, data: name === "tracking_pending_versions"
+      ? { versions: [pending], claimed: null }
+      : { ledger: id, sequence: 0, devices: [], versions: [sharedMetadata(pending)] } }));
+    return pending;
+  }
+
+  it("creates only the later timer on an idle account and preserves the uncertain draft", async () => {
+    publishUnconfirmedStart();
+    mock.upstream.mockResolvedValueOnce(Response.json(null));
+    const result = await startTimer(request("time-entries", laptop, undefined, {
+      start: boundary, _deeplog_require_idle: true,
+    }));
+    expect(result.status).toBe(201);
+    expect(mock.upstream.mock.calls[0][0]).toMatch(/\/current$/);
+    const writes = mock.upstream.mock.calls.filter(([, init]) => init.body);
+    expect(writes.map(([, init]) => init.method)).toEqual(["POST"]);
+    expect(JSON.parse(writes[0][1].body).start).toBe(boundary);
+    expect(mock.rpc.mock.calls.every(([, args]) => ["inspect", "list"].includes(args.p_operation))).toBe(true);
+  });
+
+  it("switches only a verified live predecessor despite an older unconfirmed start", async () => {
+    publishUnconfirmedStart();
+    mock.upstream.mockResolvedValueOnce(Response.json({ ...value, id: 99 }));
+    expect((await switchTimer()).status).toBe(409);
+    expect(mock.upstream.mock.calls[0][0]).toMatch(/\/current$/);
+    expect(mock.upstream.mock.calls.some(([, init]) => init.body)).toBe(false);
+    expect((await switchTimer()).status).toBe(201);
+    expect(mock.upstream.mock.calls.filter(([, init]) => init.body).map(([, init]) => init.method))
+      .toEqual(["PUT", "POST"]);
+  });
+
+  it("does not retry an uncertain start or silently stop an unexpected timer", async () => {
+    const pending = publishUnconfirmedStart();
+    const retry = request("time-entries", laptop, undefined, { start: boundary, _deeplog_require_idle: true },
+      { "x-deeplog-request-id": pending.createRequestId });
+    expect((await startTimer(retry)).status).toBe(409);
+    expect(mock.upstream).not.toHaveBeenCalled();
+    for (const body of [
+      { start: pending.value.start, _deeplog_require_idle: true },
+      { start: boundary, _deeplog_require_idle: true },
+      { start: boundary },
+    ]) {
+      expect((await startTimer(request("time-entries", laptop, undefined, body))).status).toBe(409);
+    }
+    expect(mock.upstream.mock.calls.filter(([, init]) => init.body)).toEqual([]);
+  });
+
   it("ignores only the running clock encoding when another browser starts or stops", async () => {
     const base={...value,duration:-Math.floor(Date.parse(value.start)/1000)};
     publishDraft({...draft,base,value});
