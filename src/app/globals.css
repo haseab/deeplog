@@ -352,7 +352,7 @@
 
 /* The mobile swipe surface covers its row. Keep hover and selection colors underneath. */
 tr[data-shared-entry] {
-  --shared-entry-accent: linear-gradient(to right, rgb(20 184 166 / 65%) 3px, rgb(20 184 166 / 9%) 3px);
+  --shared-entry-accent: linear-gradient(to right, rgb(20 184 166 / 22%) 2px, rgb(20 184 166 / 3%) 2px);
 }
 @media (min-width: 768px) {
   tr[data-shared-entry] { background-image: var(--shared-entry-accent); }
