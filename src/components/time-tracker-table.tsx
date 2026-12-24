@@ -1717,7 +1717,7 @@ const MemoizedTableRow = React.memo(
           <TableCell colSpan={8} className="px-0 py-0 max-w-0">
             <MobileEntryCard
               ref={mobileProjectSelectorRef}
-              entry={entry} previousEntries={previousEntries} projects={projects} tags={availableTags} timeZone={timeZone}
+              entry={entry} previousEntries={previousEntries} nextEntryStart={nextEntryStart} projects={projects} tags={availableTags} timeZone={timeZone}
               selected={isInSelectedRange} selectionMode={selectedRows.size > 0}
               promptDescription={promptDescription}
               descriptionLocked={mobileStartsLocked}
@@ -4717,7 +4717,7 @@ function OwnerController({
   );
 
   const handleDelete = React.useCallback(
-    (entryToDelete: TimeEntry) => {
+    (entryToDelete: TimeEntry, confirmation?: string) => {
       if (bulkStoreRef.current?.isLocked(entryToDelete.id)) { toast.info("Review or undo the pending bulk edit first."); return; }
       // Find the index of the entry being deleted
       const deletedIndex = timeEntries.findIndex(
@@ -4755,7 +4755,7 @@ function OwnerController({
         remove, restore,
         request: () => apiFetch(`/api/time-entries/${entryToDelete.id}`, {
           method: "DELETE",
-          headers: { "x-toggl-session-token": localStorage.getItem("toggl_session_token") || "" },
+          headers: { ...(confirmation && { "x-deeplog-delete-both":confirmation }), "x-toggl-session-token": localStorage.getItem("toggl_session_token") || "" },
         }),
         confirmed: () => {
           beginClientMutation();
@@ -4797,6 +4797,15 @@ function OwnerController({
 
     const entriesToDelete = getSelectedEntries();
 
+    if (entriesToDelete.length === 1) {
+      setEntryToDelete(entriesToDelete[0]);
+      deleteDialogOpenRef.current = true;
+      setDeleteDialogOpen(true);
+      return;
+    }
+    if (entriesToDelete.some(entry => readPair()?.entries.includes(entry.id))) {
+      toast.error("Delete shared entries individually."); return;
+    }
     if (entriesToDelete.length > 0) {
       setEntriesToDelete(entriesToDelete);
       setDeleteMultipleDialogOpen(true);
@@ -4871,6 +4880,9 @@ function OwnerController({
     }
 
     const selectedEntries = getSelectedEntries();
+    if (selectedEntries.length > 2 && selectedEntries.some(row => readPair()?.entries.includes(row.id))) {
+      toast.error("Combine shared entries two at a time."); return;
+    }
 
     setEntriesToCombineMultiple(selectedEntries);
     setIsReverseCombine(reverse);
@@ -4880,6 +4892,9 @@ function OwnerController({
   const handleCombineMultiple = React.useCallback(
     (entries: TimeEntry[], reverse = false) => {
       const current = getCurrentEntries();
+      if (entries.length > 2 && entries.some(row => readPair()?.entries.includes(row.id))) {
+        toast.error("Combine shared entries two at a time."); return;
+      }
       if (entries.some(entry => bulkStoreRef.current?.isLocked(entry.id))) { toast.info("Finish or undo pending bulk edits before combining."); return; }
       entries = entries.map(entry => current.find(candidate => candidate.id === entry.id || candidate.tempId === entry.id)).filter((entry): entry is TimeEntry => !!entry);
       if (entries.length < 2) {
@@ -7398,15 +7413,25 @@ function OwnerController({
     setDeleteDialogOpen(true);
   }, []);
 
-  const handleConfirmDelete = React.useCallback(() => {
+  const handleConfirmDelete = React.useCallback((confirmation?: string) => {
     if (entryToDelete) {
-      handleDelete(entryToDelete);
+      handleDelete(entryToDelete,confirmation);
       // Don't clear selectedCell - handleDelete now maintains it
       setEntryToDelete(null);
     }
   }, [entryToDelete, handleDelete]);
 
+  React.useEffect(() => {
+    const refresh = () => { setSyncStatus("syncing"); void fetchData(false); };
+    window.addEventListener("deeplog-shared-refreshed", refresh);
+    return () => window.removeEventListener("deeplog-shared-refreshed", refresh);
+  }, [fetchData]);
+
   const handleReauthenticate = React.useCallback(() => {
+    if (readPair()?.connected && browserTrackingBackend() === "toggl") {
+      window.dispatchEvent(new Event("deeplog-shared-session"));
+      return;
+    }
     // Clear the session token and redirect to login
     localStorage.removeItem("toggl_session_token");
     window.location.reload(); // This will trigger the welcome form
@@ -9078,6 +9103,8 @@ function OwnerController({
 
   const applySearchEdits = (changes: SearchEntryEdit[]) => {
     try {
+      if (changes.some(change => readPair()?.entries.includes(change.id)))
+        throw new Error("Shared entries cannot be bulk edited. Remove them from the selection first.");
       if (!bulkAccount) throw new Error("Preparing bulk editing. Please try again in a moment.");
       const raw = timeEntriesRef.current;
       const plan = changes.map(change => {

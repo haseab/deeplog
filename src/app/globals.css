@@ -388,3 +388,6 @@ tr[data-shared-entry] .mobile-entry-focus-surface {
   .conflict-choice-action { display: inline; }
   .conflict-choice-rest { display: none; }
 }
+
+[data-boundary="gap"] { color: color-mix(in srgb, currentColor 48%, #4296ef); }
+[data-boundary="overlap"] { color: color-mix(in srgb, currentColor 48%, #f18a34); }

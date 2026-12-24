@@ -40,7 +40,7 @@ export async function setupSessionApi(
     if (meResponse.status === 401) {
       throw new Error("Session expired - please reauthenticate");
     }
-    console.error("Failed to fetch user info:", await meResponse.text());
+    console.error("Failed to fetch user info:", meResponse.status);
     throw new Error("Failed to authenticate with Toggl");
   }
 
@@ -68,7 +68,7 @@ export async function setupSessionApi(
     }
     console.error(
       "Failed to fetch workspaces:",
-      await workspacesResponse.text()
+      workspacesResponse.status
     );
     throw new Error("Failed to fetch workspaces from Toggl");
   }

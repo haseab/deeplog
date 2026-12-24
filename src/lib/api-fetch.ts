@@ -1,4 +1,4 @@
-import { readPair,mirrorSavedEntries } from "./together";
+import { readPair,mirrorSavedEntries,trackSharedWrite,setPair,refreshPair } from "./together";
 import { TRACKING_PUSH_ENABLED } from "./cross-device-sync";
 import { traceSaveStage } from "./save-trace";
 import {publishSaveFeedback,responseFailure,rememberResponseFailure,setSaveFeedbackScope} from "./save-feedback";
@@ -235,10 +235,28 @@ export function apiFetch(input:string|URL|Request,init?:RequestInit):Promise<Res
     if (!body.entryIds || body.entryIds.length === 2)
       init = { ...init, body: JSON.stringify({ ...body, _deeplog_pair: pair.pair }) };
   }
+  const action = url.match(/\/time-entries\/(split|combine)$/)?.[1];
+  const body = typeof init.body === "string" && pair?.connected ? JSON.parse(init.body) : {};
+  const candidates = [Number(url.match(/\/time-entries\/(\d+)/)?.[1]), body.entryId, body.currentEntryId, body.olderEntryId,
+    ...(Array.isArray(body.entryIds) ? body.entryIds : []), ...(Array.isArray(body.rows) ? body.rows.map((row:{id:number}) => row.id) : [])];
+  const source = pair?.connected && candidates.find(id => pair.entries.includes(id));
+  const original = source ? baseline(source) : null;
+  const operation = headers.get("x-deeplog-request-id") ?? headers.get("x-deeplog-sync-request-id") ?? crypto.randomUUID();
+  if (source) headers.set("x-deeplog-request-id",operation);
+  const finish = source && pair ? trackSharedWrite(pair, source, action ?? (method === "DELETE" ? "delete" : "save"), [],
+    operation, original ? { start:original.start,stop:original.stop } : undefined) : undefined;
   const response=await observedApiFetch(input,init);
-  if(response.ok&&method!=="DELETE"&&pair?.connected&&readPair()?.pair===pair.pair){
-    try{await mirrorSavedEntries(pair,url,response,init?.body);}catch{toast.error("Check your partner’s copy. Shared save unconfirmed.");}
-  }
+  if(response.ok && pair?.connected && readPair()?.pair===pair.pair){
+    try {
+      if (method !== "DELETE") await mirrorSavedEntries(pair,url,response,init?.body,original);
+      const uncertain = (action || method === "DELETE") && response.status !== 204 &&
+        (await response.clone().json().catch(() => null))?.together === "unconfirmed";
+      if (!uncertain) finish?.();
+      else if (method === "DELETE") toast.error("Deleted here. Check your partner’s copy before continuing.");
+      if (method === "DELETE" && source) await refreshPair();
+    } catch { toast.error("Check your partner’s copy. Shared save unconfirmed."); }
+  } else if (!action && response.status < 500) finish?.();
+  if (finish && readPair()?.pair===pair?.pair) setPair({...readPair()!});
   return response;
  },init?.signal??(input instanceof Request?input.signal:undefined));
 }

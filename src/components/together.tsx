@@ -2,7 +2,8 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Check, Copy, Ellipsis, Users } from "lucide-react";
 import { browserTrackingBackend } from "@/lib/tracking-backend";
-import { Pair, pairRequest, readPair, refreshPair, setPair, subscribePair } from "@/lib/together";
+import { Pair, sharedReviews, acknowledgeReview, saveForBoth, pairRequest, readPair, refreshPair, setPair, subscribePair } from "@/lib/together";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "./ui/dialog";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from "./ui/dropdown-menu";
@@ -57,7 +58,67 @@ export function PairMonitor() {
     return () => clearTimeout(timer);
   }, [state]);
   useEffect(() => () => setPair(null), []);
-  return null;
+  return state?.connected ? <SharedReviewDialog key={state.pair} state={state} /> : null;
+}
+
+function SharedReviewDialog({state}: {state:Pair}) {
+  const [open,setOpen] = useState(false);
+  const [key,setKey] = useState("");
+  const [error,setError] = useState("");
+  const [busy,setBusy] = useState(false);
+  const guest = browserTrackingBackend() === "toggl";
+  const reviews = sharedReviews(state);
+  useEffect(() => {
+    const show = () => setOpen(true);
+    window.addEventListener("deeplog-shared-session",show);
+    return () => window.removeEventListener("deeplog-shared-session",show);
+  },[]);
+  const run = async (work:()=>Promise<void>) => {
+    setBusy(true); setError("");
+    try { await work(); }
+    catch (e) { setError(e instanceof Error ? e.message : "Could not confirm this action."); }
+    finally { setBusy(false); }
+  };
+  return <Dialog open={open} onOpenChange={value => { setOpen(value); setKey(""); setError(""); }}>
+    <DialogContent className="max-h-[85dvh] overflow-y-auto">
+      <DialogHeader>
+        <DialogTitle>{state.reauthenticate ? "Reauthenticate shared tracking" : "Review shared entries"}</DialogTitle>
+        <DialogDescription>{state.reauthenticate
+          ? guest ? "Your Toggl session expired. Use a new session key for the same account. Existing links will stay intact."
+            : "Your partner’s Toggl session expired. They need to reauthenticate on their device. Your own session is unchanged."
+          : "Check both timelines before taking action. Unconfirmed changes are never resent automatically."}</DialogDescription>
+      </DialogHeader>
+      {guest && state.reauthenticate && <form className="space-y-3" onSubmit={event=>{
+        event.preventDefault();
+        void run(async()=>{
+          await pairRequest("rotate",{pair:state.pair,replacement:key.trim()});
+          setKey(""); await refreshPair(); setOpen(false);
+          window.dispatchEvent(new Event("deeplog-shared-refreshed"));
+        });
+      }}>
+        <Input type="password" aria-label="New Toggl session key" autoComplete="off" placeholder="New Toggl session key"
+          value={key} onChange={event=>setKey(event.target.value)} />
+        <Button disabled={busy || !key.trim()}>Reauthenticate</Button>
+      </form>}
+      {reviews.map(item=><div className="space-y-2 rounded-md border p-3 text-sm" key={item.operation}>
+        <p className="font-medium">Entry {item.source} · {item.kind} {item.fields.join(", ")}</p>
+        <p>{new Date(item.started).toLocaleString()}</p>
+        {item.kind === "switch" && item.snapshot?.start && <p>Check whether the previous timer stopped and the new one started at {new Date(item.snapshot.start).toLocaleString()}.</p>}
+        {item.snapshot?.absorbed?.start && <p>Second entry · {new Date(item.snapshot.absorbed.start).toLocaleString()} to {item.snapshot.absorbed.stop ? new Date(item.snapshot.absorbed.stop).toLocaleString() : "running"}</p>}
+        {item.kind !== "switch" && item.snapshot?.start && <p>Before the change · {new Date(item.snapshot.start).toLocaleString()} to {item.snapshot.stop ? new Date(item.snapshot.stop).toLocaleString() : "running"}</p>}
+        <div className="flex flex-wrap gap-2">
+          {item.kind==="edit" && state.entries.includes(item.source) && <Button size="sm" disabled={busy || state.reauthenticate} onClick={()=>void run(async()=>{
+            const success = await saveForBoth(state.pair,item.source,undefined,false,{
+              fields:item.fields, matchProject:item.fields.includes("project"),matchTags:item.fields.includes("tags"),
+            });
+            if(success) await acknowledgeReview(state,item);
+          })}>Send my current fields</Button>}
+          <Button size="sm" variant="outline" disabled={busy} onClick={()=>void run(()=>acknowledgeReview(state,item))}>Mark reviewed</Button>
+        </div>
+      </div>)}
+      {error && <p role="alert" className="text-destructive">{error}</p>}
+    </DialogContent>
+  </Dialog>;
 }
 
 export function SharedSaveMenu({

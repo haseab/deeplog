@@ -1,3 +1,4 @@
+import { pairedMutation } from "@/lib/device-sync/structural-action";
 import { TrackingError, trackingRoute } from "@/lib/tracking/runtime";
 import type { NextRequest } from "next/server";
 import { setupSessionApi, createErrorResponse } from "../session-utils";
@@ -45,7 +46,8 @@ async function handlePOST(request: NextRequest) {
       || (operation === "delete" && !["description", "project_id", "tag_ids", "start", "stop"].every(key => key in expected))
       || (reviewOnly !== undefined && typeof reviewOnly !== "boolean")) return createErrorResponse("Invalid bulk entry change", 400);
     if (patch?.description?.length > 3000) return createErrorResponse("Description exceeds Toggl's 3000-character limit.", 400);
-    const { sessionToken, userId, workspaceId } = await setupSessionApi(request);
+    const session = await setupSessionApi(request);
+    const { sessionToken, userId, workspaceId } = session;
     if (account !== `${userId}:${workspaceId}`) return createErrorResponse("Account changed. Reopen the entries before committing.", 403);
     return await serialize(`${userId}:${workspaceId}:${id}`, async () => {
       if (request.signal.aborted) return createErrorResponse("Bulk commit was cancelled before its write", 499);
@@ -61,6 +63,7 @@ async function handlePOST(request: NextRequest) {
       const unchanged = same(expected, current);
       const fields = Object.fromEntries(Object.keys(operation === "update" ? patch : expected).filter(key => !["start", "stop"].includes(key)).map(key => [key, current[key as keyof Wire]]));
       if (reviewOnly) return Response.json({ state: applied ? "applied" : unchanged ? "unchanged" : "conflict", current: fields });
+      if (await pairedMutation(session,[id])) return createErrorResponse("Shared entries cannot be bulk edited.",409);
       // Lost acknowledgements are verified by a read, never by replaying a write.
       if (applied) return Response.json({ state: "applied" });
       if (!unchanged) return Response.json({ error: "Entry changed in Toggl. Undo the preview to show its latest values.", state: "conflict", current: fields }, { status: 409 });

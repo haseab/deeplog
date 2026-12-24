@@ -1,5 +1,6 @@
 "use client";
 
+import { TimeBoundary } from "./time-boundary";
 import { useTrackerEditing } from "./tracker-editing";
 import { openPendant } from "@/lib/frontend-runtime";
 
@@ -733,7 +734,9 @@ export function TimeEditor({
             />
           </div>
           <span className="truncate transition-all duration-200 group-hover:translate-x-0.5">
-            {displayText}
+            <TimeBoundary earlier={prevEntryEnd} later={startTime}>{displayText.split(" - ")[0]}</TimeBoundary>
+            {" - "}
+            <TimeBoundary earlier={endTime} later={nextEntryStart}>{displayText.split(" - ")[1]}</TimeBoundary>
           </span>
         </Button>
       </PopoverTrigger>

@@ -1,3 +1,4 @@
+import { resolveGuestSession } from "@/lib/tracking/share";
 import { trackingRoute } from "@/lib/tracking/runtime";
 import { TogglRateLimitError } from "@/lib/toggl-rate-limit";
 import { togglFetch } from "@/lib/toggl-fetch";
@@ -5,7 +6,8 @@ import { NextRequest, NextResponse } from "next/server";
 
 async function handlePOST(request: NextRequest) {
   try {
-    const { sessionToken } = await request.json();
+    const body = await request.json();
+    const sessionToken = typeof body.sessionToken === "string" ? resolveGuestSession(request, body.sessionToken) : "";
 
     if (!sessionToken) {
       return NextResponse.json(

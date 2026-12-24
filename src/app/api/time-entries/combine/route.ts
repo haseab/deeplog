@@ -1,5 +1,5 @@
 import { trackingRoute, TrackingError } from "@/lib/tracking/runtime";
-import { applyEntryTransform, transformResponse } from "@/lib/device-sync/structural-action";
+import { pairedMutation, applyEntryTransform, transformResponse } from "@/lib/device-sync/structural-action";
 import { TogglRateLimitError } from "@/lib/toggl-rate-limit";
 import { togglFetch } from "@/lib/toggl-fetch";
 import { type NextRequest } from "next/server";
@@ -15,6 +15,8 @@ async function handlePOST(request: NextRequest) {
     if ((!currentEntryId || !olderEntryId) && !Array.isArray(body.entryIds)) {
       return createErrorResponse("currentEntryId and olderEntryId are required", 400);
     }
+    if (Array.isArray(body.entryIds) && body.entryIds.length > 2 && await pairedMutation(session,body.entryIds))
+      return createErrorResponse("Combine shared entries two at a time.",409);
     const native = await applyEntryTransform(request, session, "combine", body);
     if (native) return transformResponse(request, session, body._deeplog_pair, native);
 
@@ -64,63 +66,10 @@ async function handlePOST(request: NextRequest) {
     // Determine if current entry is running
     const isCurrentEntryRunning = !currentEntry.stop || currentEntry.duration === -1;
 
-    // Delete the entry we're not keeping
-    const deleteResponse = await togglFetch(
-      `https://track.toggl.com/api/v9/workspaces/${workspaceId}/time_entries/${entryToDeleteId}`,
-      {
-        method: "DELETE",
-        headers: {
-          Accept: "application/json",
-          Authorization: `Bearer ${sessionToken}`,
-        },
-      }
-    );
-
-    if (!deleteResponse.ok) {
-      const errorText = await deleteResponse.text();
-      console.error(`[Combine API] Failed to delete entry:`, {
-        status: deleteResponse.status,
-        statusText: deleteResponse.statusText,
-        error: errorText,
-      });
-
-      if (deleteResponse.status === 401) {
-        return createErrorResponse("Session expired - please reauthenticate", 401);
-      }
-      throw new Error(`Failed to delete entry: ${errorText}`);
-    }
-
-    // Get the entry to keep based on reverse mode
-    const entryToKeep = reverse ? currentEntry : olderEntry;
-    const earliestStart = olderEntry.start; // Always use the earliest start
-
-    // Update the entry we're keeping
-    const updateBody: Record<string, string | number | boolean | number[] | undefined> = {
-      description: entryToKeep.description,
-      start: earliestStart,
-      billable: entryToKeep.billable,
-      wid: workspaceId,
-      created_with: entryToKeep.created_with || "deeplog",
-    };
-
-    if (isCurrentEntryRunning) {
-      // Make kept entry a running timer
-      updateBody.duration = -1;
-      // Don't include stop field for running timers
-    } else {
-      // Extend kept entry to current entry's stop time
-      updateBody.stop = currentEntry.stop;
-    }
-
-    // Only include project_id if it exists and is valid
-    if (entryToKeep.project_id) {
-      updateBody.project_id = entryToKeep.project_id;
-    }
-
-    // Only include tag_ids if they exist
-    if (entryToKeep.tag_ids && entryToKeep.tag_ids.length > 0) {
-      updateBody.tag_ids = entryToKeep.tag_ids;
-    }
+    // Preserve any concurrent metadata changes on the survivor.
+    const earliestStart = olderEntry.start;
+    const updateBody = { start: earliestStart,
+      ...(isCurrentEntryRunning ? {duration:-1} : {stop:currentEntry.stop}) };
 
     const updateResponse = await togglFetch(
       `https://track.toggl.com/api/v9/workspaces/${workspaceId}/time_entries/${entryToKeepId}`,
@@ -136,20 +85,37 @@ async function handlePOST(request: NextRequest) {
     );
 
     if (!updateResponse.ok) {
-      const errorText = await updateResponse.text();
-      console.error(`[Combine API] Failed to update kept entry:`, {
-        status: updateResponse.status,
-        statusText: updateResponse.statusText,
-        error: errorText,
-      });
 
       if (updateResponse.status === 401) {
         return createErrorResponse("Session expired - please reauthenticate", 401);
       }
-      throw new Error(`Failed to update kept entry: ${errorText}`);
+      throw new Error(`Could not extend the entry.`);
     }
 
     const updatedEntry = await updateResponse.json();
+
+    if (updatedEntry?.id !== entryToKeepId || Date.parse(updatedEntry.start) !== Date.parse(earliestStart) ||
+        (isCurrentEntryRunning ? updatedEntry.stop != null : Date.parse(updatedEntry.stop) !== Date.parse(currentEntry.stop))) return createErrorResponse("Could not confirm the extension. Both entries were kept.",409);
+
+    // Delete the entry we're not keeping
+    const deleteResponse = await togglFetch(
+      `https://track.toggl.com/api/v9/workspaces/${workspaceId}/time_entries/${entryToDeleteId}`,
+      {
+        method: "DELETE",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${sessionToken}`,
+        },
+      }
+    );
+
+    if (!deleteResponse.ok) {
+
+      if (deleteResponse.status === 401) {
+        return createErrorResponse("Session expired - please reauthenticate", 401);
+      }
+      throw new Error(`Time extended. Check the second entry before trying again.`);
+    }
 
     return transformResponse(request, session, body._deeplog_pair, {
       updatedEntry,
@@ -161,7 +127,6 @@ async function handlePOST(request: NextRequest) {
   } catch (error) {
     if (error instanceof TrackingError) throw error;
     if (error instanceof TogglRateLimitError) return error.response();
-    console.error("Error combining time entries:", error);
 
     if (error instanceof Error) {
       if (error.message === "Toggl session token is required") {

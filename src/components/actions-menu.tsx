@@ -58,7 +58,7 @@ export function ActionsMenu({
   // Menu options array for easier navigation
   const menuOptions = [
     ...(pair?.connected && entryId && entryId > 0 ? [
-      { label: pair.entries.includes(entryId) ? "Unlink entry" : "Share it", action: () => void toggleEntrySharing(pair, entryId), shortcut: "U" },
+      { label: pair.entries.includes(entryId) ? "Unlink entry" : pair.detached?.includes(entryId) ? "Reconnect" : "Share it", action: () => void toggleEntrySharing(pair, entryId), shortcut: "U" },
       ...(pair.entries.includes(entryId) ? [
         { label: "Sync shared entry", action: () => void saveForBoth(pair.pair, entryId, undefined, false, { matchProject: true, matchTags: true }), shortcut: "" },
       ] : []),

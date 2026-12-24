@@ -9,7 +9,7 @@ import {
   trackingRoute,
   trackingStore,
 } from "@/lib/tracking/runtime";
-import { shareHash, shareSecret, validSecret } from "@/lib/tracking/share";
+import { guestSession, shareHash, shareSecret, validSecret } from "@/lib/tracking/share";
 
 function reply(data: unknown, status = 200) {
   return Response.json(data, { status, headers: { "Cache-Control": "private, no-store" } });
@@ -116,7 +116,7 @@ export const POST = trackingRoute(async (request: NextRequest) => {
     return data;
   }
   const { action, pair, source } = body;
-  if (host && !["invite", "status", "save", "unlink", "disconnect"].includes(action))
+  if (host && !["invite", "status", "save", "unlink", "relink", "reviewed", "disconnect"].includes(action))
     return fail("Open the invitation on the website.", 403);
   try {
     if (action === "preview" || action === "accept" || action === "decline") {
@@ -126,7 +126,7 @@ export const POST = trackingRoute(async (request: NextRequest) => {
       const preview = await rpc("preview", { hash });
       if (!preview) return ended();
       if (action === "preview") return reply(preview);
-      if (store || !token || body.consent !== true)
+      if (store || !token || token.length > 2500 || body.consent !== true)
         return fail("Connect a Toggl account and confirm sharing.", 400);
       const me = await external(token, "me");
       if (!me.ok) return fail("Check your Toggl session key.", 401);
@@ -135,7 +135,7 @@ export const POST = trackingRoute(async (request: NextRequest) => {
       const workspace = workspaces.ok ? (await workspaces.json())[0]?.id : null;
       if (!validId(user) || !validId(workspace)) return fail("No Toggl workspace available.");
       const connected = await rpc("accept", { hash, token, user, workspace, name });
-      return connected ? reply(connected) : fail("Invite used, expired or for the same account.");
+      return connected ? guestSession(reply(connected), token, request.headers.get("x-deeplog-guest-handle") ?? undefined) : fail("Invite used, expired or for the same account.");
     }
     if (!actor) return fail("Sign in first.", 401);
     if (action === "invite" && store) {
@@ -150,10 +150,40 @@ export const POST = trackingRoute(async (request: NextRequest) => {
         ? reply({ ...state, link: settings.origin + "/together#" + secret })
         : fail("End your current connection first.");
     }
-    if (action === "status") return reply(await rpc("status"));
+    if (action === "status") {
+      const state = await rpc("status");
+      if (state?.connected && !state.reauthenticate) {
+        // Profile reads are coalesced and cached by the credential transport.
+        const credential = store ? (await rpc("health",{pair:state.pair}))?.token : token;
+        const me = credential ? await external(credential, "me").catch(() => null) : null;
+        if (me?.status === 401) {
+          await rpc("expired", { pair: state.pair });
+          state.reauthenticate = true;
+        }
+      }
+      if (!store && state?.connected && !request.headers.get("x-deeplog-guest-handle"))
+        return guestSession(reply(state),token);
+      return reply(state);
+    }
     if (typeof pair !== "string") return ended();
     if (action === "disconnect") return (await rpc("disconnect", { pair })) ? reply(null) : ended();
+    if (action === "rotate" && !store) {
+      const active = await rpc("active", { pair });
+      if (!active) return ended();
+      const replacement = typeof body.replacement === "string" ? body.replacement.trim() : "";
+      if (!replacement || replacement.length > 2500 || replacement.startsWith("dl-session-")) return fail("Enter a new session key.", 400);
+      const profile = await external(replacement, "me");
+      if (!profile.ok || (await profile.json()).id !== active.user) return fail("Use the same Toggl account.", 403);
+      const spaces = await external(replacement, "workspaces");
+      if (!spaces.ok || !(await spaces.json()).some((w: {id:number}) => w.id === active.workspace))
+        return fail("The connected workspace is unavailable.", 403);
+      const rotated = await rpc("rotate", { pair, user: active.user, workspace: active.workspace,
+        hash: shareHash(replacement), token: replacement });
+      return rotated ? guestSession(reply(true), replacement, request.headers.get("x-deeplog-guest-handle") ?? undefined) : ended();
+    }
     if (!validId(source)) return fail("Invalid entry.", 400);
+    const operation = typeof body.operation === "string" && /^[a-f0-9-]{36}$/i.test(body.operation) ? body.operation : undefined;
+    if (action === "reviewed" && operation) return (await rpc("reviewed", { pair, source, operation })) ? reply(true) : ended();
     async function link(unlink: boolean, target?: number) {
       const { data, error } = await db.rpc("tracking_pair_link", {
         p_owner: settings.ownerId, p_actor: actor, p_pair: pair, p_source: source,
@@ -163,8 +193,22 @@ export const POST = trackingRoute(async (request: NextRequest) => {
       return data === true;
     }
     if (action === "unlink") return (await link(true)) ? reply(true) : ended();
+    if (action === "relink") {
+      const grant = await rpc("relink", {pair, source});
+      if (!validId(grant?.guest) || !grant.token) return fail("The original entry is unavailable.");
+      const check = await external(grant.token, "me/time_entries/" + grant.guest, {
+        authorize: async () => { if (!await rpc("active", {pair})) throw Error("Expired"); },
+      });
+      if (check.status === 401) await rpc("expired", {pair});
+      const row = check.ok ? await check.json() : null;
+      if (row?.id !== grant.guest || row.server_deleted_at || (row.user_id ?? row.uid) !== grant.user ||
+          (row.workspace_id ?? row.wid) !== grant.workspace) return fail("Could not verify the original copy. Nothing was changed.");
+      return await rpc("relink", { pair, source, confirmed: grant.guest }) ? reply(true) : ended();
+    }
     if (action !== "save") return fail("Invalid entry.", 400);
-    const args = { pair, source, create: body.create === true };
+    const fields: string[] = Array.isArray(body.fields) ? ["description","start","stop","project","tags"].filter(key => body.fields.includes(key)) : [];
+    const partial = body.create !== true && fields.length > 0;
+    const args = { pair, source, create: body.create === true, ...(body.create === true && body.newLink === true && { newLink:true }), ...(partial && operation && { operation }) };
     const active = await rpc("active", { pair });
     if (!active) return ended();
     const authorize = async () => {
@@ -204,6 +248,18 @@ export const POST = trackingRoute(async (request: NextRequest) => {
           (entry.stop ? Math.floor(Date.parse(entry.stop) / 1000) : null))
     )
       return fail("Waiting for your changes to save.", 425);
+    const patch = partial ? Object.fromEntries(Object.entries(entry).filter(([name]) => fields.includes(name))) : entry;
+    const identity = {pair, source, operation};
+    if (partial && operation) {
+      const claim = await rpc("record", { ...identity, kind: "edit", fields, versions: body.versions ?? {} });
+      if (claim?.completed) return reply(true);
+      if (!claim?.recorded) return fail("A shared field changed or is awaiting review. Check both timelines.");
+    }
+    let switchRecorded = false;
+    const complete = async () => {
+      if ((partial || switchRecorded) && operation && !(await rpc("done", identity))) return fail("Review this shared edit.");
+      return reply(true);
+    };
     const busy = () => fail("Your partner already has a timer running. Their timer was left alone.");
     if (!store) {
       const project = matchProject ? await togglProject(token, active.workspace, projectId, authorize) : undefined;
@@ -216,13 +272,15 @@ export const POST = trackingRoute(async (request: NextRequest) => {
         }
       }
       const result = await rpc("native", {
-        ...args, entry, ...(project && { project_name: project.name }), ...(names.length && { tag_names: names }),
+        ...args, entry, ...(partial && {patch}), ...(project && { project_name: project.name }), ...(names.length && { tag_names: names }),
       });
+      if (result?.detached || result?.conflict) return fail("The link changed. Refresh before sharing again.");
       if (result?.busy) return busy();
-      return result ? reply(true) : ended();
+      return result ? complete() : ended();
     }
     const grant = await rpc("dispatch", args);
     if (!grant) return ended();
+    if (grant.detached || grant.conflict || (grant.target && args.newLink)) return fail("The link changed. Refresh before sharing again.");
     if (grant.pending)
       return fail("A previous share is unconfirmed. Check both timelines before continuing.");
     const { workspace, target } = grant;
@@ -253,8 +311,9 @@ export const POST = trackingRoute(async (request: NextRequest) => {
           }
         }
       }
-      if (!entry.stop) {
+      if (!entry.stop && (!partial || fields.includes("stop"))) {
         const current = await external(grant.token, "me/time_entries/current", { authorize });
+        if (current.status === 401) await rpc("expired", { pair });
         if (!current.ok) return fail("Could not check your partner’s current timer.");
         const running = await current.json();
         if (running && running.id !== target) {
@@ -268,11 +327,20 @@ export const POST = trackingRoute(async (request: NextRequest) => {
             !(Date.parse(running.start) <= Date.parse(entry.start))
           )
             return fail("Cannot switch a newer timer or one outside the connected workspace.");
+          // Keep the partner's unrelated timer private. The shared start is
+          // the only timestamp needed to locate the switch for review.
+          if (operation) {
+            const claim = await rpc("record", { ...identity, kind:"switch", fields:[],
+              snapshot:{start:entry.start} });
+            if (!claim?.recorded) return fail("Check the previous timer switch before sharing again.");
+            switchRecorded = true;
+          }
           const stopped = await external(grant.token, "workspaces/" + workspace + "/time_entries/" + running.id, {
             method: "PUT",
             authorize,
             body: JSON.stringify({ stop: entry.start }),
           });
+          if (stopped.status === 401) await rpc("expired",{pair});
           const previous = stopped.ok ? await stopped.json() : null;
           if (
             previous?.id !== running.id ||
@@ -285,6 +353,11 @@ export const POST = trackingRoute(async (request: NextRequest) => {
       const duration = entry.stop
         ? Math.floor((Date.parse(entry.stop) - Date.parse(entry.start)) / 1000)
         : -1;
+      const update = partial ? { ...patch,
+        ...(entry.project_id && { project_id: entry.project_id }),
+        ...(entry.tag_ids && { tag_ids: entry.tag_ids, tag_action: entry.tag_action }),
+      } : entry;
+      if (target && !Object.keys(update).length) return complete();
       const response = await external(
         grant.token,
         "workspaces/" + workspace + "/time_entries" + (target ? "/" + target : ""),
@@ -294,14 +367,16 @@ export const POST = trackingRoute(async (request: NextRequest) => {
             // A queued edit can outlive the link while the pair stays active.
             if (!target) await authorize();
             else if (!(await link(false, target))) throw Error("Entry unlinked");
+            if (target && partial && operation && !await rpc("verify",identity)) throw Error("Shared edit superseded");
             dispatched = true;
           },
           body: JSON.stringify(
-            target ? entry : { ...entry, duration, workspace_id: workspace, created_with: "deeplog" },
+            target ? update : { ...entry, duration, workspace_id: workspace, created_with: "deeplog" },
           ),
         },
       );
       if (!response.ok) {
+        if (response.status === 401) await rpc("expired", { pair });
         if (response.status >= 400 && response.status < 500) dispatched = false;
         if (switchedFromPrevious)
           return fail("Your partner’s previous timer stopped, but Toggl did not confirm the new timer. Check both timelines.");
@@ -317,7 +392,7 @@ export const POST = trackingRoute(async (request: NextRequest) => {
         (target ? saved.id !== target : !(await rpc("finish", { pair, source, target: saved.id })))
       )
         return fail("Could not confirm the link. Check both timelines.");
-      return reply(true);
+      return await complete();
     } finally {
       // A lost POST acknowledgement must never lead to an automatic duplicate.
       if (!target && !dispatched) await rpc("release", { pair, source });

@@ -1,7 +1,8 @@
 "use client";
 
+import { TimeBoundary } from "./time-boundary";
 import { SharedSaveMenu,usePair } from "./together";
-import { saveForBoth, unlinkEntry } from "@/lib/together";
+import { saveForBoth, toggleEntrySharing, unlinkEntry } from "@/lib/together";
 import { hasSelectedText, useTrackerEditing } from "./tracker-editing";
 
 import * as React from "react";
@@ -40,6 +41,7 @@ type Props = {
   promptDescription?: boolean;
   entry: TimeEntry;
   previousEntries?: TimeEntry[];
+  nextEntryStart?: string | null;
   projects: Project[];
   tags: Tag[];
   timeZone: string;
@@ -100,7 +102,7 @@ export const MobileEntryCard = React.forwardRef<MobileEntryCardHandle, Props>(
       entry,
       hideTrigger = false,
       promptDescription = false,
-      previousEntries = [],
+      previousEntries = [], nextEntryStart,
       projects,
       tags,
       timeZone,
@@ -432,7 +434,7 @@ export const MobileEntryCard = React.forwardRef<MobileEntryCardHandle, Props>(
             </span>
             <span className="shrink-0 self-center text-right">
               <span className="block font-mono text-base tabular-nums"><EntryDuration entry={entry} /></span>
-              <span className="mt-1 block text-xs leading-5 text-muted-foreground">{formatTimeInTimeZone(entry.start, timeZone, { compact: true })}{entry.stop ? ` – ${formatTimeInTimeZone(entry.stop, timeZone, { compact: true })}` : " · Running"}</span>
+              <span className="mt-1 block text-xs leading-5 text-muted-foreground"><TimeBoundary earlier={previousEntries[0]?.stop} later={entry.start}>{formatTimeInTimeZone(entry.start, timeZone, { compact: true })}</TimeBoundary>{entry.stop ? <>{" – "}<TimeBoundary earlier={entry.stop} later={nextEntryStart}>{formatTimeInTimeZone(entry.stop, timeZone, { compact: true })}</TimeBoundary></> : " · Running"}</span>
             </span>
           </button>
           {status}
@@ -521,7 +523,14 @@ export const MobileEntryCard = React.forwardRef<MobileEntryCardHandle, Props>(
                       try { await unlinkEntry(pair.pair, entry.id); }
                       finally { setUnlinking(false); }
                     }}>{unlinking ? "Unlinking…" : "Unlink entry"}</Button>
-                </div>:<>
+                </div>:pair?.connected && pair.detached?.includes(entry.id) ?
+                  <Button type="button" variant="link" className="col-span-full h-11 text-xs"
+                    disabled={unlinking || !!entry.bulkLocked} onClick={async () => {
+                      setUnlinking(true);
+                      try { await toggleEntrySharing(pair, entry.id); }
+                      finally { setUnlinking(false); }
+                    }}>Reconnect · Keep both versions</Button>
+                :<>
                   <SharedSaveMenu snap disabled={entry.id<=0||!!entry.bulkLocked||descriptionLocked} onSave={(id,snap)=>save({preventDefault(){}},snap,id)}/>
                   {pair?.connected && entry.id > 0 && !descriptionLocked && localStorage.getItem("e2ee_enabled") !== "true" &&
                     <div className="col-span-full flex items-center justify-center gap-2 text-xs text-muted-foreground">

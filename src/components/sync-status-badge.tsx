@@ -16,6 +16,8 @@ import {
   WifiOff,
 } from "lucide-react";
 import React from "react";
+import { readPair, setPair, sharedReviews, subscribePair } from "@/lib/together";
+import { browserTrackingBackend } from "@/lib/tracking-backend";
 import { offlineWriteCount, subscribeOfflineWrites } from "@/lib/offline-writes";
 import { TrackingFreshnessContext, SyncActivityContext, SyncActivityActionContext } from "@/contexts/sync-activity-context";
 
@@ -45,6 +47,9 @@ export function SyncStatusBadge({
   className,
   compact = false,
 }: SyncStatusBadgeProps) {
+  const pair = React.useSyncExternalStore(subscribePair, readPair, () => null);
+  const expired = pair?.connected && (pair.reauthenticate || (status === "session_expired" && browserTrackingBackend() === "toggl"));
+  const review = pair?.connected && sharedReviews(pair).length > 0;
   const freshness = React.useContext(TrackingFreshnessContext);
   const activity = React.useContext(SyncActivityContext);
   const activityAction = React.useContext(SyncActivityActionContext);
@@ -56,6 +61,10 @@ export function SyncStatusBadge({
     return () => { window.removeEventListener("online", update); window.removeEventListener("offline", update); };
   }, []);
   const [isHovered, setIsHovered] = React.useState(false);
+  if (expired || review) return <button type="button" className="inline-flex min-h-8 items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/10 px-3 text-xs font-medium text-amber-700 dark:text-amber-300" onClick={()=>{
+    if (expired && pair && !pair.reauthenticate) setPair({...pair,reauthenticate:true});
+    window.dispatchEvent(new Event("deeplog-shared-session"));
+  }}><AlertCircle className="size-4"/>{expired ? "Reauthenticate" : "Review sharing"}</button>;
   const getStatusConfig = () => {
     if (activity === "local") return {
       icon: HardDrive, text: compact ? "Local" : "Saved locally",
