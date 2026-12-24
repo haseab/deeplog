@@ -6,6 +6,7 @@ import { TimeTrackerTable } from "@/components/time-tracker-table";
 import { apiFetch } from "@/lib/api-fetch";
 import { AppSettings } from "@/components/app-settings";
 import { WelcomeForm } from "@/components/welcome-form";
+import { PairMonitor } from "@/components/together";
 import { EncryptionProvider } from "@/contexts/encryption-context";
 import { DescriptionDraftsProvider } from "@/contexts/description-drafts-context";
 import { TrackerLayout } from "@/components/tracker-layout";
@@ -163,6 +164,7 @@ function HomeContent() {
   // Show main app with transition
   return (
     <EncryptionProvider>
+      <PairMonitor/>
       <TrackerLayout isFullscreen={isFullscreen} isTransitioning={isTransitioning}
         settings={!isMobile && <AppSettings showTogglKey onResetCredentials={handleCredentialsReset} />}>
         <DescriptionDraftsProvider><TimeTrackerTable key={browserTrackingBackend() + ":" + (searchParams.get("context") ?? "timeline")} onFullscreenChange={handleFullscreenChange} mobileSettings={isMobile && <AppSettings showTogglKey={true} onResetCredentials={handleCredentialsReset} />} /></DescriptionDraftsProvider>

@@ -23,7 +23,7 @@ const subscribe = (notify: () => void) => {
 };
 
 /** Entry actions share the same mobile sheet, viewport bounds and dismissal. */
-export function EntryActionContent({ open, onDismiss, mobileMaxHeight = 560, footer, compact = false, className, children, style, ...props }: Props) {
+export function EntryActionContent({ open, onDismiss, mobileMaxHeight = 560, footer, compact = false, animated, className, children, style, ...props }: Props) {
   const mobile = React.useSyncExternalStore(subscribe, isMobile, () => false);
   const viewport = useMobileDrawerViewport(open && mobile);
   const scrollBody = React.useRef<HTMLDivElement>(null);
@@ -36,7 +36,7 @@ export function EntryActionContent({ open, onDismiss, mobileMaxHeight = 560, foo
     if (field.bottom > bounds.bottom) body.scrollTop += field.bottom - bounds.bottom + 8;
     else if (field.top < bounds.top) body.scrollTop -= bounds.top - field.top + 8;
   }, [open, viewport]);
-  if (!mobile) return <DialogContent {...props} className={className} style={style}>{children}{footer}</DialogContent>;
+  if (!mobile) return <DialogContent {...props} animated={animated} className={className} style={style}>{children}{footer}</DialogContent>;
   return <MobileDrawerContent {...props} open={open} onDismiss={onDismiss}
     style={{ height: "auto", ...(viewport ? { maxHeight: Math.min(Number(viewport.height), mobileMaxHeight), bottom: viewport.bottom } : { maxHeight: `min(100dvh, ${mobileMaxHeight}px)` }), ...(compact ? { paddingBottom: Number(viewport?.bottom) > 0 ? 8 : "max(12px, env(safe-area-inset-bottom))" } : {}), ...style }}
     className={`overflow-hidden px-4 pb-[max(1rem,env(safe-area-inset-bottom))] ${compact ? "[&>[data-mobile-drawer-handle]]:h-6" : ""}`}>

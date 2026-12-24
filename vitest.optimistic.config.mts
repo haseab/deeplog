@@ -5,6 +5,7 @@ export default defineConfig({
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
   test: {
     include: [
+      "src/lib/embedded-focus-guards.test.tsx",
       "sharing.test.tsx",
       "mobile-settings.test.tsx",
       "time-entry-cell-selection.test.tsx",

@@ -1,0 +1,121 @@
+import { browserTrackingBackend } from "./tracking-backend";
+import { toast } from "./toast";
+
+export type Pair = {
+  partner?: string;
+  pair: string;
+  expires: string;
+  until: string;
+  connected: boolean;
+  entries: number[];
+};
+type Expected = { description: string; start: string; stop: string | null };
+export class PairError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+export async function pairRequest<T>(action: string, args: object = {}, guest?: string): Promise<T> {
+  const token = guest ?? localStorage.getItem("toggl_session_token");
+  const backend = guest !== undefined ? "toggl" : browserTrackingBackend();
+  const response = await fetch("/api/tracking/together", {
+    method: "POST",
+    cache: "no-store",
+    signal: AbortSignal.timeout(30000),
+    headers: {
+      "Content-Type": "application/json",
+      "x-deeplog-backend": backend,
+      ...(token && backend === "toggl" ? { "x-toggl-session-token": token } : {}),
+    },
+    body: JSON.stringify({ action, ...args }),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new PairError(result?.error || "Shared tracking is unavailable.", response.status);
+  return result;
+}
+
+let current: Pair | null = null;
+let generation = 0;
+const listeners = new Set<() => void>();
+export function subscribePair(listener: () => void) {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+export const readPair = () => current;
+export function setPair(value: Pair | null) {
+  generation++;
+  current = value;
+  listeners.forEach((notify) => notify());
+}
+export async function refreshPair() {
+  const revision = ++generation;
+  const state = await pairRequest<Pair | null>("status");
+  if (revision === generation && JSON.stringify(current) !== JSON.stringify(state)) setPair(state);
+}
+
+const writes = new Map<string, Promise<void>>();
+export function saveForBoth(pair: string, source: number, expected?: Expected, create = true) {
+  const key = pair + ":" + source;
+  const work = (writes.get(key) ?? Promise.resolve()).then(async () => {
+    try {
+      if (localStorage.getItem("e2ee_enabled") === "true") {
+        toast.error("Sharing is unavailable with encrypted descriptions.");
+        return;
+      }
+      // A mobile save may commit time and description separately, after Undo.
+      // Only a pre-dispatch mismatch (425) can be checked again.
+      for (let i = 0; ; i++) {
+        if (current?.pair !== pair || Date.parse(current.expires) <= Date.now())
+          throw Error("Connection ended.");
+        try {
+          await pairRequest("save", { pair, source, create, expected });
+          break;
+        } catch (e) {
+          if (!(e instanceof PairError) || e.status !== 425 || i >= 6) throw e;
+          await new Promise((resolve) => setTimeout(resolve, 1000 + i * 400));
+        }
+      }
+      if (current?.pair === pair && !current.entries.includes(source))
+        setPair({ ...current, entries: [...current.entries, source] });
+      if (create) toast.success("Saved for both");
+    } catch (error) {
+      toast.error(
+        "Shared save not confirmed. " +
+          (error instanceof PairError ? error.message : "Check both timelines."),
+      );
+    }
+  });
+  writes.set(key, work);
+  void work.finally(() => {
+    if (writes.get(key) === work) writes.delete(key);
+  });
+  return work;
+}
+
+export async function mirrorSavedEntries(pair: Pair, url: string, response: Response) {
+  const ids = new Set<number>();
+  const id = Number(url.match(/\/time-entries\/(\d+)/)?.[1]);
+  if (id) ids.add(id);
+  const data = await response
+    .clone()
+    .json()
+    .catch(() => null);
+  for (const row of [
+    data,
+    data?.stoppedEntry,
+    data?.updatedEntry,
+    ...(Array.isArray(data?.timeEntries) ? data.timeEntries : []),
+  ])
+    if (row?.id) ids.add(row.id);
+  // The other account can establish a new link between two status polls.
+  if ([...ids].some((id) => !pair.entries.includes(id))) await refreshPair();
+  if (current?.pair !== pair.pair) return;
+  const linked = current.entries;
+  for (const source of ids)
+    if (linked.includes(source)) await saveForBoth(pair.pair, source, undefined, false);
+}

@@ -1,5 +1,7 @@
 "use client";
 
+import { SharedSaveMenu,usePair } from "./together";
+import { saveForBoth } from "@/lib/together";
 import { hasSelectedText, useTrackerEditing } from "./tracker-editing";
 
 import * as React from "react";
@@ -218,10 +220,13 @@ export const MobileEntryCard = React.forwardRef<MobileEntryCardHandle, Props>(
     }, [field, instance]);
     React.useEffect(() => { if (field === null) dismissTiming(); }, [field, dismissTiming]);
     const viewport = useMobileDrawerViewport(field !== null, true);
-    const save = (event: { preventDefault: () => void }, snap = false) => {
+    const pair=usePair();
+    const save = (event: { preventDefault: () => void }, snap = false, share?:string) => {
       event.preventDefault();
       if (entry.bulkLocked || ((field === "description" || field === "entry") && descriptionLocked)) return;
       try {
+        let sharedStart=entry.start;
+        let sharedStop:string|null=entry.stop??null;
         const editsEntry = field === "entry" || field === "description";
         if ((editsEntry || field === "time" || field === "duration") && parseHumanDuration(duration) === null) throw Error("Enter a valid duration.");
         const changedTimes = start !== localValue(entry.start, zone.current) || stop !== (entry.stop ? localValue(entry.stop, zone.current) : "");
@@ -235,6 +240,7 @@ export const MobileEntryCard = React.forwardRef<MobileEntryCardHandle, Props>(
             else b = new Date(Date.parse(a) + seconds * 1000).toISOString();
           }
           if (b && Date.parse(b) < Date.parse(a)) throw Error("End time must be at or after start time.");
+          sharedStart=a;sharedStop=b;
           if (onTimeSnap) onTimeSnap(a, b, "both"); else onTime(a, b);
         }
         if (!snap && (field === "time" || (editsEntry && changedTimes))) {
@@ -242,6 +248,7 @@ export const MobileEntryCard = React.forwardRef<MobileEntryCardHandle, Props>(
           const b = stop ? resolveTime(stop, zone.current, entry.stop, stopChoice) : null;
           if (b && Date.parse(b) < Date.parse(a))
             throw Error("End time must be at or after start time.");
+          sharedStart=a;sharedStop=b;
           if (a !== entry.start || (b ?? "") !== (entry.stop ?? "")) onTime(a, b);
         }
         if (!snap && (field === "duration" || (editsEntry && !changedTimes))) {
@@ -258,13 +265,18 @@ export const MobileEntryCard = React.forwardRef<MobileEntryCardHandle, Props>(
             )
           )
             throw Error("Enter a valid duration.");
-          if (field === "duration" || duration !== initialDuration.current) onDuration(seconds);
+          if (field === "duration" || duration !== initialDuration.current) {
+            if(isRunningTimeEntry(entry))sharedStart=new Date(Date.now()-seconds*1000).toISOString();
+            else sharedStop=new Date(Date.parse(entry.start)+seconds*1000).toISOString();
+            onDuration(seconds);
+          }
         }
         if ((field === "description" || field === "entry" || field === "time") && description !== baseline.current)
           onDescription(description, true, baseline.current);
         if ((field === "project" || editsEntry || field === "time") && project !== (entry.project_name || "No Project"))
           onProject(project);
         if ((field === "tags" || editsEntry || field === "time") && JSON.stringify(tagNames) !== JSON.stringify(entry.tags || [])) onTags(tagNames);
+        if(share&&!pair?.entries.includes(entry.id))void saveForBoth(share,entry.id,{description,start:sharedStart,stop:sharedStop});
         setField(null);
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : "Could not save changes.");
@@ -470,7 +482,7 @@ export const MobileEntryCard = React.forwardRef<MobileEntryCardHandle, Props>(
                 </p>
               )}
               </div>
-              {displayedField !== "project" && <div className="grid shrink-0 grid-cols-3 gap-2 border-t bg-background px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]" data-mobile-entry-footer style={{ paddingBottom: "var(--mobile-editor-footer-padding, 8px)" }}>
+              {displayedField !== "project" && <div className="grid shrink-0 grid-cols-3 gap-2 border-t bg-background px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]" data-mobile-entry-footer style={{ paddingBottom: "var(--mobile-editor-footer-padding, 8px)", ...(pair?.connected&&!pair.entries.includes(entry.id)?{gridTemplateColumns:"1fr 1fr auto auto"}:{}) }}>
                 <Button
                   type="button"
                   onPointerDown={event => event.preventDefault()}
@@ -491,6 +503,7 @@ export const MobileEntryCard = React.forwardRef<MobileEntryCardHandle, Props>(
                   Save
                 </Button>
                 <Button type="submit" onPointerDown={event => event.preventDefault()} name="saveMode" value="snap" variant="outline" disabled={!!entry.bulkLocked || ((displayedField === "entry" || displayedField === "description") && descriptionLocked)} className="h-11 rounded-lg px-2 text-xs">Save &amp; snap</Button>
+                {pair?.entries.includes(entry.id)?<span className="col-span-3 text-center text-xs text-muted-foreground">Shared · Saves update both</span>:<SharedSaveMenu snap disabled={entry.id<=0||!!entry.bulkLocked||descriptionLocked} onSave={(id,snap)=>save({preventDefault(){}},snap,id)}/>}
               </div>}
             </form>
           </MobileDrawerContent>

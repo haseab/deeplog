@@ -1,5 +1,6 @@
 "use client";
 import { auditTimer } from "@/lib/timer-audit";
+import { useTrackerFocusGuards } from "@/lib/embedded-focus-guards";
 import { openPendant } from "@/lib/frontend-runtime";
 import { TRACKING_PUSH_ENABLED } from "@/lib/cross-device-sync";
 import { useTrackingChanges } from "@/hooks/use-tracking-changes";
@@ -24,6 +25,7 @@ import { PendingTimerVersions } from "./pending-timer-versions";
 import { isEncryptedDescription } from "@/lib/ai-summary";
 import { completeRefresh, restoreTimeline, saveTimelinePage, saveTimelineChanges, validTimeline } from "@/lib/timeline-cache";
 import { trackerCacheScope, readTrackerCache, writeTrackerCache } from "@/lib/local-tracker-cache";
+import { saveForBoth } from "@/lib/together";
 import { MobileEntryCard, type MobileEntryCardHandle } from "./mobile-entry-card";
 import { TrackerEditing, useTrackerEditing } from "./tracker-editing";
 import { MobileTimerDock, MobileTimeTracker } from "./mobile-time-tracker";
@@ -2286,6 +2288,7 @@ export type ViewerTimeline = {
 
 export function TimeTrackerTable(props: (TrackerProps & { editable?: true }) |
   { editable: false; timeline: ViewerTimeline; onFullscreenChange: (fullscreen: boolean) => void }) {
+  useTrackerFocusGuards(deepLogFrontendHost().viewport === "container");
   if (props.editable === false) return <TrackerEditing.Provider value={false}>
     <ViewerController {...props.timeline} onFullscreenChange={props.onFullscreenChange} />
   </TrackerEditing.Provider>;
@@ -5717,7 +5720,8 @@ function OwnerController({
       focusDescription: boolean = true,
       startOverride?: string,
       onSaved?: () => void,
-      beforeQueue?: (entry:TimeEntry)=>(()=>void)|void
+      beforeQueue?: (entry:TimeEntry)=>(()=>void)|void,
+      sharePair?:string
     ) => {
       console.log("========== START NEW TIME ENTRY ==========");
       // A response from a sync that started before this mutation must never
@@ -5879,6 +5883,7 @@ function OwnerController({
             const created = await response.json();
             const confirmed=created?.createdEntry??created;
             if(!Number.isSafeInteger(confirmed?.id)||confirmed.id<=0||!confirmed.start)throw new Error("Timer creation was not confirmed.");
+            if(sharePair)await saveForBoth(sharePair,confirmed.id);
             recordSyncDiagnostic({ event: "timeline.create-response", entryId: confirmed.id,requestId:saveRequestId,
               fields: { temporaryId: tempId, status: response.status, running: isRunningTimeEntry(confirmed) } });
             // Use the wire description so encrypted activities stay encrypted at rest.
@@ -9405,7 +9410,7 @@ function OwnerController({
               const protectedRow=captureProtection(namespace,queued.id,entryVersion({...queued,description:protectedDescription}),null);
               return ()=>{const latest=localProtections(namespace).find(row=>row.id===protectedRow.id&&row.state==="active");if(latest)resolveLocal(namespace,latest);};
             };
-            startNewTimeEntry(input.description, project?.name ?? "No Project", project?.color ?? "#6b7280", availableTags.filter(tag => input.tagIds.includes(tag.id)).map(tag => tag.name), stop, false, start,undefined,preserve);
+            startNewTimeEntry(input.description, project?.name ?? "No Project", project?.color ?? "#6b7280", availableTags.filter(tag => input.tagIds.includes(tag.id)).map(tag => tag.name), stop, false, start,undefined,preserve,input.pair);
             return true;
           }} onStop={async entry => { if(bulk.store.isLocked(entry.id)){setBulkHistoryOpen(true);return false;} mobileTimer.clear(); const stopped = await handleStopTimer(entry, () => mobileTimer.restore(entry)); if(!stopped) mobileTimer.restore(entry); return stopped; }} />}
         {(!!contextId || bulk.batches.length > 0) && <div className="flex flex-wrap items-center justify-end gap-3 pt-4 text-sm">

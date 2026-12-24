@@ -83,7 +83,7 @@ export function CombineEntryDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <EntryActionContent open={open} onOpenAutoFocus={event => {
+      <EntryActionContent animated={false} open={open} onOpenAutoFocus={event => {
         if (!combineButtonRef.current) return;
         event.preventDefault();
         combineButtonRef.current.focus({ preventScroll: true });

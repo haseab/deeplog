@@ -533,3 +533,31 @@ changes by entry ID. Edits and drafts retain their own recovery mechanisms.
 History belongs to the current browser profile and origin. Clearing site data
 or browser storage eviction can remove it. The tracker must already be open
 or able to load the application code to display saved history offline.
+
+## Temporary shared tracking
+
+On the website, a signed-in DeepLog owner can invite one Toggl session from
+Settings → Sharing. Choose an end time and send the single-use link privately.
+The link expires after 15 minutes or at the chosen cutoff, whichever comes first.
+The recipient verifies the displayed Toggl account and consents to temporary
+server storage. This connection is independent of read-only history links.
+
+Choose **Save for both** from the entry menu, or **Save & snap for both** in the
+mobile editor. Snap adjusts the initiating timeline. The partner receives the
+selected entry's description and times. Projects, tags and adjacent private
+entries are independent. Encrypted descriptions are unsupported. An unrelated
+running timer blocks a shared start on the receiving account.
+
+DeepLog mirrors confirmed edits while the connection is active. Changes made
+directly in Toggl, deletes and offline reconciliation after expiry are outside
+this flow. A failed partner write leaves the initiating save intact. Check both
+timelines after an uncertain creation. DeepLog keeps an unconfirmed reservation
+to prevent duplicate creates. Disconnecting ends synchronization and leaves
+both accounts' entries in place, including any running timers.
+
+Apply the versioned tracking migrations with Supabase Vault and pg_cron enabled.
+The server checks the grant before dispatch. Disconnect deletes the Vault secret
+and links transactionally. Expired grants are ineligible immediately and the
+minute job `deeplog-expire-pairs` removes them, even without an open browser.
+Verify the job is active and check its run history after deployment. This deletes
+the temporary server copy, leaving the user's existing browser sign-in intact.

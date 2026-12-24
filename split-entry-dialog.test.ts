@@ -3,8 +3,48 @@ import * as React from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { CombineEntryDialog } from "./src/components/combine-entry-dialog";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./src/components/ui/dialog";
 import type { TimeEntry } from "./src/types";
 import { SplitEntryDialog } from "./src/components/split-entry-dialog";
+
+const older:TimeEntry={id:101,description:"Example activity",start:"2026-01-01T10:00:00Z",stop:"2026-01-01T10:10:00Z",duration:600,project_id:null,project_name:"No Project",project_color:"#6b7280",tags:[],tag_ids:[]};
+const newer:TimeEntry={...older,id:102,start:older.stop!,stop:"2026-01-01T10:20:00Z"};
+
+it("skips motion for desktop Split and Combine including their backdrops only", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const props = { open: true, onOpenChange: vi.fn(), onConfirm: vi.fn() };
+  const check = async (element: React.ReactElement, animated: boolean) => {
+    await React.act(async () => root.render(element));
+    const dialog = document.querySelector('[role="dialog"]');
+    const backdrop = document.querySelector(".fixed.inset-0[data-state]");
+    for (const node of [dialog, backdrop]) {
+      expect(node).not.toBeNull();
+      expect(node!.classList.contains("data-[state=open]:animate-in")).toBe(animated);
+      expect(node!.classList.contains("data-[state=closed]:animate-out")).toBe(animated);
+      expect(node!.hasAttribute("animated")).toBe(false);
+    }
+    await React.act(async () => root.render(null));
+    expect(document.body.hasAttribute("data-scroll-locked")).toBe(false);
+    expect(document.body.style.pointerEvents).not.toBe("none");
+  };
+  try {
+    await check(React.createElement(SplitEntryDialog, props), false);
+    await check(React.createElement(CombineEntryDialog, {
+      ...props, previousEntry: older, currentEntry: newer,
+    }), false);
+    await check(React.createElement(Dialog, { open: true },
+      React.createElement(DialogContent, null,
+        React.createElement(DialogTitle, null, "Settings"),
+        React.createElement(DialogDescription, null, "Preferences"),
+      )), true);
+  } finally {
+    await React.act(async () => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+  }
+});
 
 it("confirms once per opening even if Enter repeats before the dialog unmounts", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -83,8 +123,6 @@ it("keeps combine direction controls inside the mobile sheet without combining o
  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT",true);
  vi.stubGlobal("matchMedia",()=>({matches:true,addEventListener:vi.fn(),removeEventListener:vi.fn()}));
  const host=document.createElement("div");document.body.append(host);const root=createRoot(host);const confirm=vi.fn(),direction=vi.fn();
- const older:TimeEntry={id:101,description:"Example activity",start:"2026-01-01T10:00:00Z",stop:"2026-01-01T10:10:00Z",duration:600,project_id:null,project_name:"No Project",project_color:"#6b7280",tags:[],tag_ids:[]};
- const newer:TimeEntry={...older,id:102,start:older.stop!,stop:"2026-01-01T10:20:00Z"};
  try {
   await React.act(async()=>root.render(React.createElement(CombineEntryDialog,{open:true,onOpenChange:vi.fn(),currentEntry:newer,previousEntry:older,onConfirm:confirm,onDirectionChange:direction})));
   expect(document.querySelector('[role="dialog"]')!.classList.contains("mobile-bottom-sheet")).toBe(true);

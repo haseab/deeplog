@@ -10,7 +10,7 @@ import { AUTH_COOKIE } from "@/lib/auth/policy";
 import { NATIVE_TRACKING_TOKEN, TRACKING_BACKEND_HEADER } from "@/lib/tracking-backend";
 import { ownerSession } from "@/lib/auth/session";
 
-export type TrackingConfiguration = { url: string; key: string; ownerId: string; trusted?: boolean };
+export type TrackingConfiguration = { url: string; key: string; ownerId: string; trusted?: boolean; invitationOrigin?: string };
 export const trackingConfiguration = new AsyncLocalStorage<TrackingConfiguration | undefined>();
 type RequestScope = { request: NextRequest; key: string; mutation: number; store?: Promise<TrackingStore | null>; connection?: Promise<TrackingConnection | null>; finish?: (response: Response) => Response };
 export const trackingRequest = new AsyncLocalStorage<RequestScope>();

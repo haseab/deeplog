@@ -1,0 +1,133 @@
+import { beforeEach, afterEach, it, expect, vi } from "vitest";
+import { NextRequest } from "next/server";
+import { POST } from "@/app/api/tracking/together/route";
+import { shareHash } from "./share";
+
+const fixture = vi.hoisted(() => ({ owner: true, rpc: vi.fn(), entries: vi.fn(), external: vi.fn() }));
+vi.mock("./runtime", () => ({
+  trackingRoute: (handler: unknown) => handler,
+  trackingStore: () => (fixture.owner ? { entries: fixture.entries, client: { rpc: fixture.rpc } } : null),
+  trackingRequest: { exit: (run: () => unknown) => run() },
+  configuredTrackingClient: () => ({ rpc: fixture.rpc }),
+}));
+vi.mock("@/lib/auth/policy", () => ({
+  ownerSettings: () => ({ ownerId: "test", origin: "https://example.com" }),
+}));
+vi.mock("@/lib/toggl-fetch", () => ({ togglFetch: fixture.external }));
+const entry = { description: "Review", start: "2026-01-01T10:00:00Z", stop: "2026-01-01T11:00:00Z" };
+const row = { ...entry, id: 21, workspace_id: 17, user_id: 9, project_id: 12, tag_ids: [5] };
+const save = { action: "save", pair: "test", source: 21, create: true };
+const call = (body: object, origin = "https://example.com") =>
+  POST(
+    new NextRequest("https://example.com/api/tracking/together", {
+      method: "POST",
+      headers: { origin, "content-type": "application/json", "x-toggl-session-token": "test-session" },
+      body: JSON.stringify(body),
+    }),
+  );
+const active = { expires: new Date(Date.now() + 3600000).toISOString(), workspace: 17, user: 9 };
+beforeEach(() => {
+  vi.stubEnv("SUPABASE_SECRET_KEY", "fixture");
+  fixture.owner = true;
+  fixture.entries.mockResolvedValue([row]);
+  fixture.rpc.mockImplementation(async (_, args) => ({
+    data:
+      args.p_action === "active"
+        ? active
+        : args.p_action === "dispatch"
+          ? { token: "private-fixture", workspace: 17 }
+          : true,
+  }));
+  fixture.external.mockImplementation(async (_, init) => {
+    await init.authorize?.();
+    return Response.json({ id: 33 });
+  });
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.resetAllMocks();
+});
+
+it("rejects foreign origins before accessing the credential", async () => {
+  expect((await call(save, "https://other.example.com")).status).toBe(403);
+  expect(fixture.rpc).not.toHaveBeenCalled();
+});
+it("requires consent and validates the accepting identity before vault storage", async () => {
+  fixture.owner = false;
+  const invite = { action: "accept", secret: "a".repeat(43) };
+  expect((await call(invite)).status).toBe(400);
+  expect(fixture.external).not.toHaveBeenCalled();
+  fixture.external
+    .mockResolvedValueOnce(Response.json({ id: 9 }))
+    .mockResolvedValueOnce(Response.json([{ id: 17 }]));
+  expect((await call({ ...invite, consent: true })).ok).toBe(true);
+  expect(fixture.rpc).toHaveBeenLastCalledWith(
+    "tracking_pair",
+    expect.objectContaining({
+      p_actor: shareHash("test-session"),
+      p_action: "accept",
+      p_args: { user: 9, workspace: 17, hash: shareHash(invite.secret), token: "test-session" },
+    }),
+  );
+});
+it("copies only confirmed time and text to the partner workspace, retaining the real target", async () => {
+  const response = await call({ ...save, target: 88, description: "forged" });
+  expect(await response.json()).toBe(true);
+  const [url, init] = fixture.external.mock.calls[0];
+  expect(url).toBe("https://track.toggl.com/api/v9/workspaces/17/time_entries");
+  expect(init.method).toBe("POST");
+  expect(JSON.parse(init.body)).toEqual({
+    ...entry,
+    duration: 3600,
+    workspace_id: 17,
+    created_with: "deeplog",
+  });
+  expect(fixture.rpc.mock.calls.at(-1)?.[1].p_args).toEqual({ source: 21, pair: "test", target: 33 });
+});
+it("uses only the linked target on edits", async () => {
+  fixture.rpc
+    .mockResolvedValueOnce({ data: active })
+    .mockResolvedValueOnce({ data: { target: 33, workspace: 17, token: "fixture" } });
+  expect((await call({ ...save, create: false, target: 19 })).ok).toBe(true);
+  expect(fixture.external.mock.calls[0][0]).toMatch(/time_entries\/33$/);
+  expect(fixture.external.mock.calls[0][1].method).toBe("PUT");
+});
+it("leaves unrelated running timers intact and releases an undispatched reservation", async () => {
+  fixture.entries.mockResolvedValue([{ ...row, stop: null }]);
+  expect((await call(save)).status).toBe(409);
+  expect(fixture.external).toHaveBeenCalledOnce();
+  expect(fixture.rpc.mock.calls.at(-1)?.[1].p_action).toBe("release");
+});
+it("does not release an uncertain creation or replay it", async () => {
+  fixture.external.mockImplementationOnce(async (_, init) => {
+    await init.authorize();
+    throw Error("lost");
+  });
+  expect((await call(save)).status).toBe(503);
+  expect(fixture.external).toHaveBeenCalledOnce();
+  expect(fixture.rpc.mock.calls.some(([, args]) => args.p_action === "release")).toBe(false);
+});
+it("blocks stale requests in the transport queue", async () => {
+  fixture.rpc
+    .mockResolvedValueOnce({ data: active })
+    .mockResolvedValueOnce({ data: { workspace: 17, token: "fixture" } })
+    .mockResolvedValueOnce({ data: null });
+  expect((await call(save)).status).toBe(503);
+  expect(fixture.rpc.mock.calls.at(-1)?.[1].p_action).toBe("release");
+});
+it("prevents a pending edit from sharing an earlier description", async () => {
+  expect((await call({ ...save, expected: { ...entry, description: "New" } })).status).toBe(425);
+  expect(fixture.external).not.toHaveBeenCalled();
+});
+it("verifies workspace and user before a Toggl to native save", async () => {
+  fixture.owner = false;
+  fixture.external
+    .mockResolvedValueOnce(Response.json({ ...row, user_id: 7 }))
+    .mockResolvedValueOnce(Response.json(row));
+  expect((await call(save)).status).toBe(403);
+  expect((await call(save)).ok).toBe(true);
+  expect(fixture.rpc.mock.calls.at(-1)?.[1]).toMatchObject({
+    p_action: "native",
+    p_args: { pair: "test", source: 21, entry, create: true },
+  });
+});
