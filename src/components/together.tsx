@@ -143,7 +143,7 @@ export function PairSettings() {
             <p>Sharing ends {new Date(state.expires).toLocaleString()}</p>
             {state.connected ? (
               <p className="text-muted-foreground">
-                Choose Save for both in the ••• menu. Sharing a running timer switches both accounts. Edits to shared descriptions and times sync until
+                Choose Save for both in the ••• menu. Sharing a running timer switches both accounts. Project changes apply only when exactly one active project matches by name. Matching tags are added to the other entry. Edits to shared descriptions and times sync until
                 disconnect. Both copies stay afterwards.
               </p>
             ) : (
@@ -183,7 +183,7 @@ export function PairSettings() {
       ) : owner ? (
         <>
           <p className="text-muted-foreground">
-            Invite one Toggl user. Either of you can share selected entries. Projects and tags stay separate.
+            Invite one Toggl user. Either of you can share selected entries. Shared entries use a matching project name when available. Matching tags are added without removing existing tags.
           </p>
           <label className="block space-y-1">
             <span>End sharing (local time)</span>

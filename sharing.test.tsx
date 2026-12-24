@@ -263,3 +263,22 @@ it("mirrors confirmed edits to a newly linked entry but never shares an unrelate
     ]);
   }finally{setPair(null);}
 });
+
+it("matches only the edited fields of a linked entry", async () => {
+  const {setPair, mirrorSavedEntries} = await import("./src/lib/together");
+  const state = {pair:"test", entries:[10], expires:new Date(Date.now()+60000).toISOString(), connected:true, until:""};
+  setPair(state);
+  try {
+    for (const change of [{project_id:12}, {tag_ids:[9]}, {description:"Update"}]) {
+      fetcher.mockResolvedValueOnce(Response.json(true));
+      await mirrorSavedEntries(state, "/api/time-entries/10", Response.json({id:10}), JSON.stringify(change));
+    }
+    expect(fetcher.mock.calls.map(([, init]) => JSON.parse(init.body))).toEqual([
+      {action:"save", pair:"test", source:10, create:false, matchProject:true},
+      {action:"save", pair:"test", source:10, create:false, matchTags:true},
+      {action:"save", pair:"test", source:10, create:false},
+    ]);
+  } finally {
+    setPair(null);
+  }
+});

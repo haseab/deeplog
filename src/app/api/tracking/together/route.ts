@@ -32,6 +32,60 @@ function external(token: string, path: string, init: RequestInit & { authorize?:
   );
 }
 
+// Match inside the verified workspace without sending private names as
+// search terms or reusing IDs between accounts.
+type NamedItem = { id: number; name: string; workspace_id?: number; wid?: number; active?: boolean };
+const nameKey = (name: string) => name.trim().toLowerCase();
+async function* workspaceItems(
+  token: string, workspace: number, kind: "projects" | "tags", authorize: () => Promise<void>,
+) {
+  const filters = kind === "projects" ? "&active=true&only_me=true&sort_field=client_name&pinned=false" : "";
+  const seen = new Set<number>();
+  for (let page = 1; ; page++) {
+    await authorize();
+    const response = await external(token,
+      `workspaces/${workspace}/${kind}?page=${page}&per_page=200${filters}`, { authorize });
+    if (!response.ok) throw Error("Could not verify workspace metadata");
+    const items: NamedItem[] = await response.json();
+    if (!Array.isArray(items)) throw Error("Invalid workspace metadata");
+    const before = seen.size;
+    for (const item of items) {
+      if (!validId(item?.id) || seen.has(item.id)) continue;
+      seen.add(item.id);
+      if ((item.workspace_id ?? item.wid ?? workspace) !== workspace ||
+          item.active === false || typeof item.name !== "string" || !item.name.trim()) continue;
+      yield item;
+    }
+    if (items.length < 200) return;
+    if (seen.size === before) throw Error("Incomplete workspace metadata");
+  }
+}
+
+async function togglProject(
+  token: string, workspace: number, lookup: number | string, authorize: () => Promise<void>,
+) {
+  let match: NamedItem | undefined;
+  for await (const project of workspaceItems(token, workspace, "projects", authorize)) {
+    if (typeof lookup === "number") {
+      if (project.id === lookup) return project;
+    } else if (nameKey(project.name) === nameKey(lookup)) {
+      if (match) return undefined;
+      match = project;
+    }
+  }
+  return match;
+}
+
+async function matchingTagIds(items: AsyncIterable<NamedItem>, names: string[]) {
+  const wanted = new Set(names.map(nameKey));
+  const matches = new Map<string, number | null>();
+  for await (const tag of items) {
+    const key = nameKey(tag.name);
+    if (wanted.has(key)) matches.set(key, matches.has(key) ? null : tag.id);
+  }
+  return [...matches.values()].filter(validId);
+}
+
 export const POST = trackingRoute(async (request: NextRequest) => {
   const store = await trackingStore();
   // Trusted embeds authenticate the caller at their RPC boundary. Never
@@ -120,12 +174,21 @@ export const POST = trackingRoute(async (request: NextRequest) => {
       ((row.user_id ?? row.uid) !== active.user || (row.workspace_id ?? row.wid) !== active.workspace)
     )
       return fail("This timer is outside your connected workspace.", 403);
-    const entry = { description: row.description ?? "", start: row.start, stop: row.stop ?? null };
+    const entry: { description: string; start: string; stop: string | null; project_id?: number; tag_ids?: number[]; tag_action?: "add" } = {
+      description: row.description ?? "", start: row.start, stop: row.stop ?? null,
+    };
     if (isEncryptedDescription(entry.description)) return fail("Encrypted descriptions cannot be shared.");
+    const projectId = row.project_id ?? row.pid ?? null;
+    const matchProject = (args.create || body.matchProject === true) && validId(projectId);
+    const tagIds: number[] = Array.isArray(row.tag_ids) ? row.tag_ids.filter(validId) : [];
+    const matchTags = args.create || body.matchTags === true;
     const expected = body.expected;
     if (
       expected &&
-      (expected.description !== entry.description ||
+      ((Object.hasOwn(expected, "project_id") && expected.project_id !== projectId) ||
+        (expected.tag_ids !== undefined && (!Array.isArray(expected.tag_ids) ||
+          JSON.stringify([...expected.tag_ids].sort()) !== JSON.stringify([...tagIds].sort()))) ||
+        expected.description !== entry.description ||
         Math.floor(Date.parse(expected.start) / 1000) !== Math.floor(Date.parse(entry.start) / 1000) ||
         (expected.stop ? Math.floor(Date.parse(expected.stop) / 1000) : null) !==
           (entry.stop ? Math.floor(Date.parse(entry.stop) / 1000) : null))
@@ -133,7 +196,18 @@ export const POST = trackingRoute(async (request: NextRequest) => {
       return fail("Waiting for your changes to save.", 425);
     const busy = () => fail("Your partner already has a timer running. Their timer was left alone.");
     if (!store) {
-      const result = await rpc("native", { ...args, entry });
+      const project = matchProject ? await togglProject(token, active.workspace, projectId, authorize) : undefined;
+      const names: string[] = [];
+      if (matchTags && tagIds.length) {
+        const wanted = new Set(tagIds);
+        for await (const tag of workspaceItems(token, active.workspace, "tags", authorize)) {
+          if (wanted.delete(tag.id)) names.push(tag.name);
+          if (!wanted.size) break;
+        }
+      }
+      const result = await rpc("native", {
+        ...args, entry, ...(project && { project_name: project.name }), ...(names.length && { tag_names: names }),
+      });
       if (result?.busy) return busy();
       return result ? reply(true) : ended();
     }
@@ -146,6 +220,29 @@ export const POST = trackingRoute(async (request: NextRequest) => {
     let switchedFromPrevious = false;
     try {
       if (!grant.token || !validId(workspace)) return ended();
+      // Finish lookup before stopping a predecessor. Omission preserves an
+      // existing assignment on PUT and creates an unassigned entry on POST.
+      if (matchProject) {
+        const [sourceProject] = await store.rows("tracking_projects", q =>
+          q.eq("workspace_source_id", row.workspace_id).eq("source_id", projectId).limit(1));
+        if (sourceProject?.name?.trim()) {
+          const project = await togglProject(grant.token, workspace, sourceProject.name, authorize);
+          if (project) entry.project_id = project.id;
+        }
+      }
+      if (matchTags && tagIds.length) {
+        const tags = await store.rows("tracking_tags", q =>
+          q.eq("workspace_source_id", row.workspace_id).in("source_id", tagIds));
+        const names = tags.map(tag => tag.name).filter(name => name?.trim());
+        if (names.length) {
+          const ids = await matchingTagIds(workspaceItems(grant.token, workspace, "tags", authorize), names);
+          if (ids.length) {
+            entry.tag_ids = ids;
+            // Add at the provider so a concurrent recipient edit cannot be lost.
+            if (target) entry.tag_action = "add";
+          }
+        }
+      }
       if (!entry.stop) {
         const current = await external(grant.token, "me/time_entries/current", { authorize });
         if (!current.ok) return fail("Could not check your partner’s current timer.");

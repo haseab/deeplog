@@ -276,7 +276,16 @@ export const MobileEntryCard = React.forwardRef<MobileEntryCardHandle, Props>(
         if ((field === "project" || editsEntry || field === "time") && project !== (entry.project_name || "No Project"))
           onProject(project);
         if ((field === "tags" || editsEntry || field === "time") && JSON.stringify(tagNames) !== JSON.stringify(entry.tags || [])) onTags(tagNames);
-        if(share&&!pair?.entries.includes(entry.id))void saveForBoth(share,entry.id,{description,start:sharedStart,stop:sharedStop});
+        if (share && !pair?.entries.includes(entry.id)) {
+          const projectChanged = project !== (entry.project_name || "No Project");
+          void saveForBoth(share, entry.id, {
+            description, start: sharedStart, stop: sharedStop,
+            ...(JSON.stringify(tagNames) !== JSON.stringify(entry.tags || []) && {
+              tag_ids: tags.filter(tag => tagNames.includes(tag.name)).map(tag => tag.id),
+            }),
+            ...(projectChanged && { project_id: projects.find(p => p.name === project)?.id ?? null }),
+          });
+        }
         setField(null);
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : "Could not save changes.");

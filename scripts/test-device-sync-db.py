@@ -95,6 +95,8 @@ try:
       CREATE FUNCTION cron.schedule(text,text,text) RETURNS bigint LANGUAGE sql AS
         $$ INSERT INTO cron.job VALUES($3) RETURNING 1::bigint $$;""")
     sql((root / "supabase/migrations/202612230001_tracking_together.sql").read_text())
+    sql((root / "supabase/migrations/202612240001_tracking_shared_switch.sql").read_text())
+    sql((root / "supabase/migrations/202612240002_tracking_together_projects.sql").read_text())
     sql((root / "supabase/tests/tracking-together.sql").read_text())
     print("tracking-together.sql: passed", flush=True)
     # Race independent transactions for the last slot.
