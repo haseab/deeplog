@@ -83,7 +83,7 @@ export function SplitEntryDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <EntryActionContent open={open} onDismiss={() => handleOpenChange(false)} mobileMaxHeight={520} onOpenAutoFocus={event => { event.preventDefault(); minutesInput.current?.focus({ preventScroll: true }); }} footer={
+      <EntryActionContent animated={false} open={open} onDismiss={() => handleOpenChange(false)} mobileMaxHeight={520} onOpenAutoFocus={event => { event.preventDefault(); minutesInput.current?.focus({ preventScroll: true }); }} footer={
         <DialogFooter className="gap-3 sm:gap-0">
           <Button
             className="h-11 sm:h-9"

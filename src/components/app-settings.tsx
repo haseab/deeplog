@@ -364,7 +364,7 @@ export function AppSettings({
 
   const menuItems = [
     { id: "general" as const, label: "General", icon: LayoutGrid },
-    ...(!bbConnection.active ? [{ id: "sharing" as const, label: "Sharing", icon: Shield }] : []),
+    { id: "sharing" as const, label: "Sharing", icon: Shield },
     { id: "shortcuts" as const, label: "Keyboard Shortcuts", icon: Keyboard },
     { id: "api-keys" as const, label: "API Keys", icon: Key },
     { id: "danger-zone" as const, label: "Danger Zone", icon: AlertTriangle },
@@ -485,7 +485,7 @@ export function AppSettings({
           {/* Content */}
           <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain">
             <div className="p-5 md:p-8">
-              {activeSection === "sharing" && <><PairSettings/>{browserTrackingBackend()==="deeplog"&&<SharingSettings />}</>}
+              {activeSection === "sharing" && <><PairSettings/>{!bbConnection.active&&browserTrackingBackend()==="deeplog"&&<SharingSettings />}</>}
               {activeSection === "shortcuts" && <KeyboardShortcutSettings />}
               {activeSection === "general" && (
                 <div className="space-y-6">

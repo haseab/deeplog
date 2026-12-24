@@ -1,5 +1,6 @@
 "use client";
 import { auditTimer } from "@/lib/timer-audit";
+import { useTrackerFocusGuards } from "@/lib/embedded-focus-guards";
 import { openPendant } from "@/lib/frontend-runtime";
 import { TRACKING_PUSH_ENABLED } from "@/lib/cross-device-sync";
 import { useTrackingChanges } from "@/hooks/use-tracking-changes";
@@ -2287,6 +2288,7 @@ export type ViewerTimeline = {
 
 export function TimeTrackerTable(props: (TrackerProps & { editable?: true }) |
   { editable: false; timeline: ViewerTimeline; onFullscreenChange: (fullscreen: boolean) => void }) {
+  useTrackerFocusGuards(deepLogFrontendHost().viewport === "container");
   if (props.editable === false) return <TrackerEditing.Provider value={false}>
     <ViewerController {...props.timeline} onFullscreenChange={props.onFullscreenChange} />
   </TrackerEditing.Provider>;

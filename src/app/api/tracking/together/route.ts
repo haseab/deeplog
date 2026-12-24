@@ -33,16 +33,20 @@ function external(token: string, path: string, init: RequestInit & { authorize?:
 }
 
 export const POST = trackingRoute(async (request: NextRequest) => {
-  const settings = ownerSettings();
+  const store = await trackingStore();
+  // Trusted embeds authenticate the caller at their RPC boundary. Never
+  // infer this privilege or the invitation origin from browser headers.
+  const host = store?.config?.trusted ? store.config : null;
+  if (host && !host.invitationOrigin) return fail("Sharing is not configured.", 503);
+  const settings = host ? { ...host, origin: host.invitationOrigin! } : ownerSettings();
   if (
-    request.headers.get("origin") !== settings.origin ||
+    (!host && request.headers.get("origin") !== settings.origin) ||
     !request.headers.get("content-type")?.startsWith("application/json")
   )
     return fail("Invalid request.", 403);
   const body = await request.json().catch(() => null);
   if (!body) return fail("Invalid request.", 400);
-  const store = await trackingStore();
-  const key = process.env.SUPABASE_SECRET_KEY;
+  const key = host?.key ?? process.env.SUPABASE_SECRET_KEY;
   if (!key) return fail("Shared tracking is unavailable.", 503);
   const db = store?.client ?? configuredTrackingClient({ ...settings, key });
   const token = request.headers.get("x-toggl-session-token")?.trim() || "";
@@ -58,6 +62,8 @@ export const POST = trackingRoute(async (request: NextRequest) => {
     return data;
   }
   const { action, pair, source } = body;
+  if (host && !["invite", "status", "save", "disconnect"].includes(action))
+    return fail("Open the invitation on the website.", 403);
   try {
     if (action === "preview" || action === "accept" || action === "decline") {
       if (!validSecret(body.secret)) return ended();
