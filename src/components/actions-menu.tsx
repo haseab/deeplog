@@ -59,7 +59,7 @@ export function ActionsMenu({
   const menuOptions = [
     ...(pair?.connected && entryId && entryId > 0 ? pair.entries.includes(entryId) ? [
       { label: "Sync shared entry", action: () => void saveForBoth(pair.pair, entryId, undefined, false, { matchProject: true, matchTags: true }), shortcut: "" },
-      { label: "Unlink entry", action: () => void unlinkEntry(pair.pair, entryId), shortcut: "" },
+      { label: "Unlink entry", action: () => void unlinkEntry(pair.pair, entryId), shortcut: "U" },
     ] : [{ label: "Save for both", action: () => void saveForBoth(pair.pair, entryId), shortcut: "" }] : []),
     ...(search && entryId && entryId > 0 ? [{ label: "↗ Open in timeline", action: () => window.open(`/?context=${entryId}`, "_blank", "noopener,noreferrer"), shortcut: "" }] : []),
     { label: "🗑️ Delete", action: onDelete || (() => {}), isDestructive: true, shortcut: "D" },
@@ -156,6 +156,13 @@ export function ActionsMenu({
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (!isOpen) return;
 
+    if (e.key.toLowerCase() === "u" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey &&
+        !e.repeat && !e.nativeEvent.isComposing && pair?.connected && entryId && pair.entries.includes(entryId)) {
+      e.preventDefault();
+      e.stopPropagation();
+      handleAction(() => void unlinkEntry(pair.pair, entryId));
+      return;
+    }
     switch (e.key) {
       case "ArrowDown":
         e.preventDefault();

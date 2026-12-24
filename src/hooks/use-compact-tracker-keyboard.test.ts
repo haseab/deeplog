@@ -119,12 +119,13 @@ it("routes shortcuts to the focused running timer in the separate dock", () => {
   for (const [name, init, action] of [
     ["s", {}, "start"], ["d", {}, "delete"], ["x", {}, "split"], ["c", {}, "combine"],
     ["ç", { altKey: true, code: "KeyC" }, "combine-reverse"], ["p", {}, "pin"],
-    ["Backspace", { metaKey: true }, "delete"],
+    ["u", {}, "unlink-entry"], ["Backspace", { metaKey: true }, "delete"],
   ] as [string, KeyboardEventInit, string][]) {
     expect(key(name, init).defaultPrevented).toBe(true);
     expect(onAction).toHaveBeenLastCalledWith(21, action);
   }
   onAction.mockClear();
+  key("u", { repeat: true }); key("u", { ctrlKey: true }); key("u", { shiftKey: true });
   key("d", { repeat: true }); key("x", { isComposing: true }); key("c", { metaKey: true });
   expect(onAction).not.toHaveBeenCalled();
   key("ß", { altKey: true, code: "KeyS" }); expect(onStop).toHaveBeenCalledOnce();

@@ -555,7 +555,8 @@ entry for the first time stops the partner's current timer at the shared start
 time. A newer timer or one in another workspace blocks the switch. Sharing a
 completed entry or editing a linked entry never switches another timer.
 
-Choose **Unlink entry** in the row menu or mobile editor before editing a
+Press **U** on a selected shared row or choose **Unlink entry** in the
+row menu or mobile editor before editing a
 description privately. Both accounts keep their copies and future edits are
 independent. Other entries remain linked.
 
