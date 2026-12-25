@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { triggerToastSubmit, triggerUndo } from "./src/lib/toast";
+import { readVisiblePair } from "./src/lib/together";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -327,12 +329,17 @@ it("toggles one saved entry without repeating a queued share or reversing a stal
   try {
     await toggleEntrySharing(pair, -1);
     await Promise.all([toggleEntrySharing(pair, 10), toggleEntrySharing(pair, 10)]);
-    expect(readPair()?.entries).toEqual([11, 10]);
+    expect(readVisiblePair()?.entries).toEqual([11,10]);
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(triggerToastSubmit()).toBe(true);
+    await vi.waitFor(()=>expect(readPair()?.entries).toEqual([11, 10]));
     const linked = readPair()!;
     await toggleEntrySharing(pair, 10);
     await toggleEntrySharing(linked, 10);
     await toggleEntrySharing(linked, 10);
-    expect(readPair()?.entries).toEqual([11]);
+    expect(readVisiblePair()?.entries).toEqual([11]);
+    expect(triggerToastSubmit()).toBe(true);
+    await vi.waitFor(()=>expect(readPair()?.entries).toEqual([11]));
     expect(fetcher.mock.calls.map(([,init]) => JSON.parse(init.body))).toEqual([
       { action: "save", pair: "test", source: 10, create: true, newLink: true, operation:expect.any(String) },
       { action: "unlink", pair: "test", source: 10 },
@@ -346,7 +353,14 @@ it("reconnects without publishing either private draft", async () => {
   setPair(pair);
   try {
     fetcher.mockResolvedValueOnce(Response.json(true)).mockResolvedValueOnce(Response.json({...pair,entries:[11],detached:[]}));
-    await toggleEntrySharing(pair,11);
+    toggleEntrySharing(pair,11);
+    expect(readVisiblePair()?.entries).toEqual([11]);
+    expect(triggerUndo()).toBeTruthy();
+    expect(readVisiblePair()?.detached).toEqual([11]);
+    expect(fetcher).not.toHaveBeenCalled();
+    toggleEntrySharing(pair,11);
+    expect(triggerToastSubmit()).toBe(true);
+    await vi.waitFor(()=>expect(readPair()?.entries).toEqual([11]));
     expect(fetcher.mock.calls.map(([,init])=>JSON.parse(init.body))).toEqual([{action:"relink",source:11,pair:"test"},{action:"status"}]);
     expect(readPair()?.entries).toEqual([11]);
   } finally { setPair(null); }
@@ -431,4 +445,59 @@ it("requests private continuity only for a confirmed private switch",async()=>{
     expect(requests[0]).toMatchObject({source:11,fields:["stop"]});
     expect(JSON.stringify(requests)).not.toContain("Private");
   } finally { setPair(null); fetcher.mockReset(); }
+});
+
+it("keeps pending links across polls and cancels without touching either account", async()=>{
+  const {setPair,readPair,refreshPair,toggleEntrySharing}=await import("./src/lib/together");
+  const pair={pair:"example",connected:true,entries:[12],expires:new Date(Date.now()+60000).toISOString(),until:""};
+  setPair(pair);
+  vi.useFakeTimers();
+  try {
+    toggleEntrySharing(pair,11);
+    toggleEntrySharing(pair,12);
+    expect(readVisiblePair()?.entries).toEqual([11]);
+    fetcher.mockResolvedValueOnce(Response.json({...pair,entries:[12,13]}));
+    await refreshPair();
+    expect(readVisiblePair()?.entries).toEqual([13,11]);
+    expect(readPair()?.entries).toEqual([12,13]);
+    expect(triggerUndo()).toBeTruthy();
+    expect(triggerUndo()).toBeTruthy();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(readVisiblePair()?.entries).toEqual([12,13]);
+    expect(fetcher).toHaveBeenCalledOnce();
+  } finally { setPair(null); }
+});
+
+it("rolls back a rejected unlink after the configured undo window",async()=>{
+  const {setPair,toggleEntrySharing}=await import("./src/lib/together");
+  const pair={pair:"example",connected:true,entries:[11],expires:new Date(Date.now()+60000).toISOString(),until:""};
+  setPair(pair);
+  vi.useFakeTimers();
+  localStorage.setItem("toast_duration","1500");
+  try {
+    fetcher.mockResolvedValueOnce(Response.json({error:"rejected"},{status:409})).mockResolvedValueOnce(Response.json(pair));
+    toggleEntrySharing(pair,11);
+    await vi.advanceTimersByTimeAsync(1499);
+    expect(readVisiblePair()?.entries).toEqual([]);
+    expect(fetcher).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(readVisiblePair()?.entries).toEqual([11]);
+    expect(triggerUndo()).toBe(false);
+  } finally { localStorage.removeItem("toast_duration"); setPair(null); }
+});
+
+it("blocks a dependent private edit when unlinking fails", async()=>{
+  const {setPair,toggleEntrySharing}=await import("./src/lib/together");
+  const {entryMutations}=await import("./src/lib/entry-mutations");
+  const pair={pair:"example",connected:true,entries:[11],expires:new Date(Date.now()+60000).toISOString(),until:""};
+  const write=vi.fn().mockResolvedValue(true);
+  setPair(pair);
+  try {
+    fetcher.mockResolvedValueOnce(Response.json({error:"failed"},{status:409})).mockResolvedValueOnce(Response.json(pair));
+    toggleEntrySharing(pair,11);
+    await expect(entryMutations.run([11],write)).rejects.toThrow();
+    expect(write).not.toHaveBeenCalled();
+    expect(readVisiblePair()?.entries).toEqual([11]);
+  } finally { setPair(null); }
 });

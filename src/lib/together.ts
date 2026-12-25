@@ -1,5 +1,6 @@
 import { browserTrackingBackend } from "./tracking-backend";
-import { toast } from "./toast";
+import { entryMutations } from "./entry-mutations";
+import { markToastSaving, toast } from "./toast";
 
 export type SharedReview = {
   operation: string; source: number; kind: string; fields: string[]; started: string;
@@ -62,10 +63,30 @@ export function subscribePair(listener: () => void) {
   };
 }
 export const readPair = () => current;
+// Only project unconfirmed links into the UI. Mirrors and status writes
+// must keep using the confirmed pair, including during a background poll.
+let visible: Pair | null = null;
+export const readVisiblePair = () => visible;
+const pendingLinks = new Map<number, { pair: string; link: boolean; cancel: () => void }>();
+function publishPair() {
+  visible = current;
+  for (const [source, change] of pendingLinks) {
+    if (!visible?.connected || change.pair !== visible.pair) continue;
+    const entries = new Set(visible.entries);
+    const detached = new Set(visible.detached);
+    if (change.link) { entries.add(source); detached.delete(source); }
+    else { entries.delete(source); detached.add(source); }
+    visible = { ...visible, entries: [...entries], detached: [...detached] };
+  }
+  listeners.forEach((notify) => notify());
+}
 export function setPair(value: Pair | null) {
   generation++;
   current = value;
-  listeners.forEach((notify) => notify());
+  for (const change of pendingLinks.values()) {
+    if (!value?.connected || change.pair !== value.pair) change.cancel();
+  }
+  publishPair();
 }
 export async function refreshPair() {
   const revision = ++generation;
@@ -112,13 +133,57 @@ function enqueueSharedWrite<T>(pair: string, source: number, run: () => Promise<
   return work;
 }
 
-// Capture the action shown to the user. Never reverse it while waiting for a write.
-export function toggleEntrySharing(pair: Pair, source: number) {
-  if (!pair.connected || current?.pair !== pair.pair || !current.connected ||
+export function toggleEntrySharing(pair: Pair, source: number, expected?: Expected) {
+  if (!pair.connected || visible?.pair !== pair.pair || !visible.connected ||
       !Number.isSafeInteger(source) || source <= 0) return;
   const shared = pair.entries.includes(source);
-  if (shared !== current.entries.includes(source)) return;
-  return shared ? unlinkEntry(pair.pair, source) : saveForBoth(pair.pair, source);
+  if (shared !== visible.entries.includes(source)) return;
+  const pending = pendingLinks.get(source);
+  if (pending) {
+    if (pending.pair === pair.pair && pending.link === shared) pending.cancel();
+    return;
+  }
+  const reconnect = !!pair.detached?.includes(source);
+  const label = shared ? "Unlink" : reconnect ? "Reconnect" : "Share";
+  const backend = browserTrackingBackend();
+  const token = localStorage.getItem("toggl_session_token");
+  const unconfirmed = Error("Sharing not confirmed");
+  const operation = entryMutations.reserve([source], async () => {
+    if (current?.pair !== pair.pair || !current.connected || Date.parse(current.expires) <= Date.now() ||
+        backend !== browserTrackingBackend() || token !== localStorage.getItem("toggl_session_token"))
+      throw Error("Connection changed");
+    if (current.entries.includes(source) !== shared) return;
+    if (reconnect !== !!current.detached?.includes(source) ||
+        pair.versions?.[source]?.link !== current.versions?.[source]?.link)
+      throw Error("Link changed");
+    const saved = shared ? await unlinkEntry(pair.pair, source)
+      : await saveForBoth(pair.pair, source, expected);
+    // A failed unlink must also stop dependent private edits.
+    if (!saved) throw unconfirmed;
+  }, () => {
+    clearTimeout(timer);
+    if (id !== undefined) markToastSaving(id, "Updating sharing…");
+  });
+  const finish = () => {
+    clearTimeout(timer);
+    if (id !== undefined) toast.dismiss(id);
+    pendingLinks.delete(source);
+    publishPair();
+  };
+  const cancel = () => { if (operation.cancel()) finish(); };
+  const submit = () => { void operation.run().catch(() => {}); };
+  pendingLinks.set(source, {pair: pair.pair, link: !shared, cancel});
+  const id = toast(label + " pending · Undo available", {
+    action: {label: "Undo (⌘Z)", onClick: cancel},
+    duration: Infinity,
+    submitAction: submit,
+  });
+  const timer = setTimeout(submit, parseInt(localStorage.getItem("toast_duration") ?? "4000", 10));
+  void operation.completion.then(finish, error => {
+    finish();
+    if (error !== unconfirmed) toast.error("Sharing changed. Check the entry and try again.");
+  });
+  publishPair();
 }
 
 export function unlinkEntry(pair: string, source: number) {
@@ -128,7 +193,7 @@ export function unlinkEntry(pair: string, source: number) {
       await pairRequest("unlink", { pair, source });
       if (current?.pair === pair) {
         setPair({ ...current, detached:[...current.detached ?? [], source], entries: current.entries.filter(id => id !== source) });
-        toast.success("Entry unlinked. Both copies kept.");
+        return true;
       }
     } catch {
       toast.error("Unlink not confirmed. Check sharing before editing.");
@@ -146,8 +211,8 @@ export function saveForBoth(pair: string, source: number, expected?: Expected, c
       if (create && current.detached?.includes(source)) {
         await pairRequest("relink", { pair, source });
         await refreshPair();
-        toast.success("Reconnected. Both copies kept their details.");
-        return;
+        if (current?.pair !== pair || !current.entries.includes(source)) throw Error("Reconnect not confirmed");
+        return true;
       }
       if (localStorage.getItem("e2ee_enabled") === "true") {
         toast.error("Sharing is unavailable with encrypted descriptions.");
@@ -176,7 +241,7 @@ export function saveForBoth(pair: string, source: number, expected?: Expected, c
       }
       if (current?.pair === pair && !current.entries.includes(source))
         setPair({ ...current, entries: [...current.entries, source] });
-      if (create) toast.success("Saved for both");
+      if (create && !pendingLinks.has(source)) toast.success("Saved for both");
       return true;
     } catch (error) {
       if (current?.pair === pair) {
