@@ -63,18 +63,20 @@ export function useBulkTransactions({ account, reviewing, current, applied }: {
     const close = () => {
       if (toasts.current.get(batch.id)?.version !== version) return;
       if (runtime.current.reviewing) { armRef.current(store.getSnapshot().find(item => item.id === batch.id)!); return; }
+      submit();
+    };
+    const submit = () => {
+      if (runtime.current.reviewing || toasts.current.get(batch.id)?.version !== version) return false;
+      if (store.getSnapshot().find(item => item.id === batch.id)?.phase !== "staged") return false;
       void store.commit(batch.id);
+      return true;
     };
     toast("Bulk edit preview", {
       id, duration: runtime.current.reviewing ? Infinity : BULK_UNDO_DURATION,
-      description: runtime.current.reviewing ? "Undo window paused while reviewing. No writes sent." : "Changes commit when this 30-second Undo toast closes.",
+      description: runtime.current.reviewing ? "Undo window paused while reviewing. No writes sent." : "⌘Enter to save now, or wait 30 seconds.",
       action: { label: "Undo batch (⌘Z)", onClick: () => { store.undo(batch.id); } },
-      // No submitAction: Cmd+Enter in another editor cannot commit this batch early.
-      backgroundSubmitAction: () => {
-        if (runtime.current.reviewing || toasts.current.get(batch.id)?.version !== version) return false;
-        close();
-        return true;
-      },
+      submitAction: submit,
+      backgroundSubmitAction: submit,
       onAutoClose: close, onDismiss: close,
     });
   }, [store]);

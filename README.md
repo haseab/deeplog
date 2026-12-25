@@ -77,7 +77,9 @@ unavailable in search results. Encrypted descriptions cannot be searched upstrea
 
 Selecting multiple entries reveals a floating **Bulk edit** button. Changes are
 previewed immediately and sent when their 30-second Undo toast closes or the app
-is backgrounded. The window pauses while reviewing bulk history. Undo individual entries, a batch, or
+is backgrounded. Press Cmd/Ctrl+Enter on the timeline to submit the latest preview
+immediately. Focused editors keep their own shortcut. Reviewing bulk history
+pauses the window and disables early submission. Undo individual entries, a batch, or
 all uncommitted batches there. Saved field edits can be restored through a new
 preview; committed deletions cannot be restored. Pending deletions remain visible
 until saved. Conflicts and failures retain results and recovery snapshots;
