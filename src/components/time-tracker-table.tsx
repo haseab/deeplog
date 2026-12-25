@@ -37,6 +37,7 @@ import { openBbAnalytics } from "@/lib/bb-analytics";
 import { useBulkTransactions } from "@/hooks/use-bulk-transactions";
 import { BulkTransactionHistory } from "./bulk-transaction-history";
 import type { BulkPatch, BulkTransactions } from "@/lib/bulk-transactions";
+import { previousSearchRange, readSearchLink, searchLink } from "@/lib/entry-search-url";
 import { rememberEntrySearch, recallEntrySearch } from "@/lib/recent-entry-search";
 import { EntrySearchControls } from "./entry-search-controls";
 import { TimelineSearchButton } from "./timeline-search-button";
@@ -2308,9 +2309,23 @@ function OwnerController({
   const router = useRouter();
   const searchParams = useSearchParams();
   const [searchOpen, setSearchOpen] = React.useState(searchParams.get("view") === "search");
-  const [searchDate, setSearchDate] = React.useState<TimeEntryDateRange | undefined>(undefined);
+  const [linked] = React.useState(() => deepLogFrontendHost().viewport === "container" ? null : readSearchLink(searchParams));
+  const searchPageByEntry = React.useRef(new Map<string, number>());
+  const firstSearchPage = React.useRef(linked?.page ?? 1);
+  const [searchPage, setSearchPage] = React.useState(firstSearchPage.current);
+  const [searchDate, setSearchDate] = React.useState<TimeEntryDateRange | undefined>(() => linked ? {
+    from: parse(linked.search.from, "yyyy-MM-dd", new Date()),
+    to: parse(linked.search.to, "yyyy-MM-dd", new Date()),
+  } : undefined);
   const [recalledSearch, setRecalledSearch] = React.useState<EntrySearch | null>(null);
-  const [appliedSearch, setAppliedSearch] = React.useState<EntrySearch | null>(null);
+  const [appliedSearch, setAppliedSearch] = React.useState<EntrySearch | null>(linked?.search ?? null);
+  const allowSearchRecall = React.useRef(!linked);
+  React.useEffect(() => {
+    if (deepLogFrontendHost().viewport === "container" || (searchOpen && !appliedSearch)) return;
+    if (!appliedSearch && new URLSearchParams(window.location.search).get("view") !== "search") return;
+    const href = searchLink(window.location.href, appliedSearch, searchPage);
+    if (href !== window.location.href) window.history.replaceState(null, "", href);
+  }, [searchOpen, appliedSearch, searchPage]);
   const searchMode = searchOpen && appliedSearch !== null;
   const contextId = /^[1-9]\d{0,15}$/.test(searchParams.get("context") ?? "") ? searchParams.get("context") : null;
   const specialMode = searchMode || !!contextId;
@@ -6293,7 +6308,10 @@ function OwnerController({
     return true;
   }, []);
 
-  React.useEffect(() => () => activeSyncAbortControllerRef.current?.abort(), []);
+  React.useEffect(() => () => {
+    activeSyncAbortControllerRef.current?.abort();
+    contextBusyRef.current = false;
+  }, []);
 
   const loadSpecialData = React.useCallback(async (reset: boolean, direction: "older" | "newer" = "older") => {
     if (contextBusyRef.current || (searchMode && !appliedSearch)) return;
@@ -6314,8 +6332,9 @@ function OwnerController({
     try {
       setSyncStatus("syncing");
       const edge = direction === "newer" ? timeEntriesRef.current[0] : timeEntriesRef.current.at(-1);
+      const pageIndex = reset ? firstSearchPage.current - 1 : currentPageRef.current + 1;
       const url = searchMode
-        ? `/api/time-entries/search?${searchParamsForEntries(appliedSearch!, reset ? 0 : currentPageRef.current + 1)}`
+        ? `/api/time-entries/search?${searchParamsForEntries(appliedSearch!, pageIndex)}`
         : `/api/time-entries/context?${new URLSearchParams({ entry: reset ? contextId! : String(edge?.id ?? contextId), direction: reset ? "around" : direction })}`;
       const response = await apiFetch(url, { headers: { "x-toggl-session-token": localStorage.getItem("toggl_session_token") || "" }, signal: controller.signal, cache: "no-store" });
       if (!response.ok) {
@@ -6350,7 +6369,12 @@ function OwnerController({
         });
       }
       if (searchMode) {
-        currentPageRef.current = reset ? 0 : currentPageRef.current + 1;
+        currentPageRef.current = pageIndex;
+        if (reset) searchPageByEntry.current.clear();
+        for (const entry of data.timeEntries as TimeEntry[]) {
+          searchPageByEntry.current.set(String(entry.id), pageIndex + 1);
+        }
+        setSearchPage(pageIndex + 1);
         const total = Number.isSafeInteger(data.pagination.total) && data.pagination.total >= 0
           ? data.pagination.total : reset ? null : searchTotalRef.current;
         searchTotalRef.current = total;
@@ -6412,7 +6436,7 @@ function OwnerController({
       void writeTrackerCache(await optionsScope, "options", data);
       if (controller.signal.aborted) return;
       setBulkAccount(data.account ?? "");
-      if (searchOpen && data.account) {
+      if (searchOpen && data.account && allowSearchRecall.current) {
         const recent = recallEntrySearch(sessionStorage, data.account);
         setRecalledSearch(recent);
         if (recent) setSearchDate(getDateRangeFromSearchParams(new URLSearchParams({ from: recent.from, to: recent.to }), timeZone) ?? undefined);
@@ -8848,7 +8872,7 @@ function OwnerController({
     () => parseContextEntryIds(searchParams.get("highlight")),
     [searchParams]
   );
-  const contextLinkKey = contextEntryIds.length
+  const contextLinkKey = !searchMode && contextEntryIds.length
     ? [searchParams.get("from"), searchParams.get("to"), ...contextEntryIds].join("|")
     : null;
   const contextLinkApplied = React.useRef<string | null>(null);
@@ -9162,7 +9186,7 @@ function OwnerController({
   const retryEntry = React.useCallback((id: number) => {
     if (bulk.store.isLocked(id)) setBulkHistoryOpen(true); else handleRetrySync(id);
   }, [bulk.store, handleRetrySync]);
-  const newerScroll = useInfiniteScroll(() => loadSpecialData(false, "newer"), { enabled: !!contextId && contextScrollEnabled && specialInitializedRef.current && hasNewerContext && !loading && !contextBusy, rootMargin: "0px" });
+  const newerScroll = useInfiniteScroll(() => loadSpecialData(false, "newer"), { enabled: !!contextId && !searchMode && contextScrollEnabled && specialInitializedRef.current && hasNewerContext && !loading && !contextBusy, rootMargin: "0px" });
   const olderScroll = useInfiniteScroll(loadMore, { enabled: specialMode && (!contextId || contextScrollEnabled) && specialInitializedRef.current && hasMore && !loading && !contextBusy && (!searchMode || !searchNeedsRefresh), rootMargin: "0px" });
   const handleSearchToggle = React.useCallback(() => {
     if (bulk.store.hasUnsettled()) { setBulkHistoryOpen(true); return; }
@@ -9174,10 +9198,11 @@ function OwnerController({
       contextBusyRef.current = false;
       setContextBusy(false);
       specialInitializedRef.current = false;
+      searchPageByEntry.current.clear();
       setAppliedSearch(null);
       setSearchNeedsRefresh(false);
       setSearchTotal(null); searchTotalRef.current = null;
-    } else { setSearchReady(false); setSearchDate(date); }
+    } else { allowSearchRecall.current = true; setSearchReady(false); setSearchDate(date); }
     setSearchOpen(open => !open);
   }, [bulk.store, searchOpen, appliedSearch, descriptionDrafts, date]);
   const initialSearch: EntrySearch = {
@@ -9245,7 +9270,7 @@ function OwnerController({
   const searchRange = toolbarDate?.from && toolbarDate.to ? {
     from: format(toolbarDate.from, "yyyy-MM-dd"), to: format(toolbarDate.to, "yyyy-MM-dd"),
   } : { from: initialSearch.from, to: initialSearch.to };
-  const submitSearch = (search: EntrySearch) => {
+  const submitSearch = (search: EntrySearch, page = 1) => {
     if (bulk.store.hasUnsettled()) { toast.info("Finish or undo pending bulk edits before searching again. Your results are retained."); return false; }
     const unsettledDescriptions = [...(descriptionDrafts?.drafts.values() ?? [])].some(draft => draft.status !== "synced");
     if (pendingEntryMutationsRef.current.size || pendingCreateEntryIdsRef.current.size || unsettledDescriptions || [...entrySyncStatusRef.current.values()].some(status => status === "pending" || status === "syncing" || status === "error")) {
@@ -9258,6 +9283,11 @@ function OwnerController({
     setSyncStatus("syncing");
     setSelectedRows(new Set()); setSelectedCell(null); setTimeEntries([]);
     specialInitializedRef.current = false;
+    allowSearchRecall.current = false;
+    searchPageByEntry.current.clear();
+    firstSearchPage.current = page;
+    setSearchPage(page);
+    if (tableRef.current) tableRef.current.scrollTop = 0;
     rememberEntrySearch(sessionStorage, bulkAccount, search);
     setAppliedSearch({ ...search });
     return true;
@@ -9315,6 +9345,8 @@ function OwnerController({
       });
     },
   });
+  const previousRange = appliedSearch && !hasMore && !loading && specialInitializedRef.current
+    ? previousSearchRange(appliedSearch) : null;
   const searchControls = !searchOpen ? null : !searchReady ? <div role="status" className="flex min-h-11 w-full items-center gap-2 rounded-xl border border-border/60 bg-muted/20 px-3 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />Loading search filters…</div> : <EntrySearchControls compact={!mobileTimer.isMobile} hideDate={!contextId} dateRange={searchRange} initial={appliedSearch ?? recalledSearch ?? initialSearch} projects={projects} tags={availableTags} busy={loading || contextBusy} encrypted={encryption.isE2EEEnabled} onSearch={submitSearch} onDateChange={(from, to) =>
     handleToolbarDateChange({ from: parse(from, "yyyy-MM-dd", new Date()), to: parse(to, "yyyy-MM-dd", new Date()) })
   } />;
@@ -9410,6 +9442,20 @@ function OwnerController({
     <TooltipProvider delayDuration={0}>
       <TimelineViewport specialMode={specialMode} isFullscreen={isFullscreen}
         ref={tableRef}
+        onScrollEnd={searchMode ? event => {
+          // Keep the read position separate from the next API page to append.
+          const viewport = event.currentTarget;
+          if (loading || currentPageRef.current + 1 <= firstSearchPage.current) return;
+          if (viewport.scrollTop + viewport.clientHeight >= viewport.scrollHeight - 1) {
+            setSearchPage(currentPageRef.current + 1);
+            return;
+          }
+          const rect = viewport.getBoundingClientRect();
+          const row = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+            ?.closest<HTMLElement>("[data-entry-id]");
+          const page = row && viewport.contains(row) && searchPageByEntry.current.get(row.dataset.entryId!);
+          if (page) setSearchPage(page);
+        } : undefined}
         onWheel={() => { if (contextId) setContextScrollEnabled(true); }}
         onTouchMove={() => { if (contextId) setContextScrollEnabled(true); }}
         onKeyDown={event => { if (contextId && ["PageUp", "PageDown", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) setContextScrollEnabled(true); }}
@@ -9493,6 +9539,7 @@ function OwnerController({
         </div>}
         {searchMode && appliedSearch && !loading && <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-3">
           <div className="flex items-center gap-3 text-xs text-muted-foreground">
+            <span className="tabular-nums">Page {searchPage}</span>
             <span className="tabular-nums">{searchTotal !== null && searchTotal > timeEntries.length ? `${timeEntries.length} of ${searchTotal} results` : `${timeEntries.length} ${timeEntries.length === 1 ? "result" : "results"}${hasMore ? " loaded" : ""}`}</span>
             {!!selectedRows.size && <><span className="h-3 w-px bg-border/60" /><span className="font-medium text-foreground">{selectedRows.size} selected</span></>}
           </div>
@@ -9580,7 +9627,13 @@ function OwnerController({
             />
           ) : null}
         </TimelineToolbar>
-        {!!contextId && hasNewerContext && <div ref={newerScroll.ref} className="flex justify-center">
+        {appliedSearch && firstSearchPage.current > 1 && !loading && <div className="flex justify-center">
+          <Button variant="outline" size="sm" disabled={contextBusy}
+            onClick={() => submitSearch(appliedSearch, firstSearchPage.current - 1)}>
+            Load page {firstSearchPage.current - 1}
+          </Button>
+        </div>}
+        {!!contextId && !searchMode && hasNewerContext && <div ref={newerScroll.ref} className="flex justify-center">
           <Button variant="ghost" className="h-8 rounded-lg text-xs font-normal text-muted-foreground" disabled={loading || contextBusy} onClick={() => { newerScroll.clearError(); void loadSpecialData(false, "newer").catch(() => {}); }}>Load newer entries</Button>
         </div>}
         {searchMode && appliedSearch && !loading && !timeEntries.length && <p className="py-6 text-center text-sm text-muted-foreground">{!appliedSearch ? "Choose your filters and search past entries." : hasMore ? "No matches in the entries checked so far. Load more to continue searching." : "No entries match these filters."}</p>}
@@ -9700,6 +9753,16 @@ function OwnerController({
 
         {specialMode && hasMore && <div ref={olderScroll.ref} className="h-3" aria-hidden="true" />}
         <TimelineCount count={timeEntries.length} searchMode={searchMode} hasMore={hasMore} />
+        {previousRange && <div className="flex flex-col items-center gap-2 py-3">
+          <span className="text-xs text-muted-foreground">Page {currentPageRef.current + 1}</span>
+          <Button variant="outline" className="h-auto whitespace-normal text-center" disabled={contextBusy || isLoadingMore}
+            onClick={() => handleToolbarDateChange({
+              from: parse(previousRange.from, "yyyy-MM-dd", new Date()),
+              to: parse(previousRange.to, "yyyy-MM-dd", new Date()),
+            })}>
+            Previous date range · {previousRange.from} to {previousRange.to}
+          </Button>
+        </div>}
 
         <DeleteConfirmationDialog
           open={deleteDialogOpen}
