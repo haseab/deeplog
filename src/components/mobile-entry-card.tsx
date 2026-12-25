@@ -2,7 +2,7 @@
 
 import { TimeBoundary } from "./time-boundary";
 import { SharedSaveMenu,usePair } from "./together";
-import { saveForBoth, toggleEntrySharing, unlinkEntry } from "@/lib/together";
+import { toggleEntrySharing } from "@/lib/together";
 import { hasSelectedText, useTrackerEditing } from "./tracker-editing";
 
 import * as React from "react";
@@ -223,10 +223,9 @@ export const MobileEntryCard = React.forwardRef<MobileEntryCardHandle, Props>(
     React.useEffect(() => { if (field === null) dismissTiming(); }, [field, dismissTiming]);
     const viewport = useMobileDrawerViewport(field !== null, true);
     const pair=usePair();
-    const [unlinking, setUnlinking] = React.useState(false);
     const save = (event: { preventDefault: () => void }, snap = false, share?:string) => {
       event.preventDefault();
-      if (unlinking || entry.bulkLocked || ((field === "description" || field === "entry") && descriptionLocked)) return;
+      if (entry.bulkLocked || ((field === "description" || field === "entry") && descriptionLocked)) return;
       try {
         let sharedStart=entry.start;
         let sharedStop:string|null=entry.stop??null;
@@ -279,9 +278,9 @@ export const MobileEntryCard = React.forwardRef<MobileEntryCardHandle, Props>(
         if ((field === "project" || editsEntry || field === "time") && project !== (entry.project_name || "No Project"))
           onProject(project);
         if ((field === "tags" || editsEntry || field === "time") && JSON.stringify(tagNames) !== JSON.stringify(entry.tags || [])) onTags(tagNames);
-        if (share && !pair?.entries.includes(entry.id)) {
+        if (share && pair?.pair === share && !pair.entries.includes(entry.id)) {
           const projectChanged = project !== (entry.project_name || "No Project");
-          void saveForBoth(share, entry.id, {
+          toggleEntrySharing(pair, entry.id, {
             description, start: sharedStart, stop: sharedStop,
             ...(JSON.stringify(tagNames) !== JSON.stringify(entry.tags || []) && {
               tag_ids: tags.filter(tag => tagNames.includes(tag.name)).map(tag => tag.id),
@@ -509,27 +508,19 @@ export const MobileEntryCard = React.forwardRef<MobileEntryCardHandle, Props>(
                 <Button
                   type="submit"
                   onPointerDown={event => event.preventDefault()}
-                  disabled={unlinking || !!entry.bulkLocked || (displayedField === "description" && descriptionLocked)}
+                  disabled={!!entry.bulkLocked || (displayedField === "description" && descriptionLocked)}
                   className="h-11 rounded-lg px-2 text-xs"
                 >
                   Save
                 </Button>
-                <Button type="submit" onPointerDown={event => event.preventDefault()} name="saveMode" value="snap" variant="outline" disabled={unlinking || !!entry.bulkLocked || ((displayedField === "entry" || displayedField === "description") && descriptionLocked)} className="h-11 rounded-lg px-2 text-xs">Save &amp; snap</Button>
+                <Button type="submit" onPointerDown={event => event.preventDefault()} name="saveMode" value="snap" variant="outline" disabled={!!entry.bulkLocked || ((displayedField === "entry" || displayedField === "description") && descriptionLocked)} className="h-11 rounded-lg px-2 text-xs">Save &amp; snap</Button>
                 {pair?.entries.includes(entry.id)?<div className="col-span-3 flex items-center justify-center gap-2 text-xs text-muted-foreground">
                   Shared · Saves update both
                   <Button type="button" variant="link" className="h-11 px-2 text-xs"
-                    disabled={unlinking} onClick={async () => {
-                      setUnlinking(true);
-                      try { await unlinkEntry(pair.pair, entry.id); }
-                      finally { setUnlinking(false); }
-                    }}>{unlinking ? "Unlinking…" : "Unlink entry"}</Button>
+                    disabled={!!entry.bulkLocked} onClick={() => toggleEntrySharing(pair, entry.id)}>Unlink entry</Button>
                 </div>:pair?.connected && pair.detached?.includes(entry.id) ?
                   <Button type="button" variant="link" className="col-span-full h-11 text-xs"
-                    disabled={unlinking || !!entry.bulkLocked} onClick={async () => {
-                      setUnlinking(true);
-                      try { await toggleEntrySharing(pair, entry.id); }
-                      finally { setUnlinking(false); }
-                    }}>Reconnect · Keep both versions</Button>
+                    disabled={!!entry.bulkLocked} onClick={() => toggleEntrySharing(pair, entry.id)}>Reconnect · Keep both versions</Button>
                 : <SharedSaveMenu
                     label="Share it"
                     snap

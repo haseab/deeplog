@@ -2,20 +2,20 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Check, Copy, Ellipsis, Users } from "lucide-react";
 import { browserTrackingBackend } from "@/lib/tracking-backend";
-import { Pair, sharedReviews, acknowledgeReview, saveForBoth, pairRequest, readPair, refreshPair, setPair, subscribePair } from "@/lib/together";
+import { Pair, sharedReviews, acknowledgeReview, saveForBoth, pairRequest, readVisiblePair, refreshPair, setPair, subscribePair } from "@/lib/together";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "./ui/dialog";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from "./ui/dropdown-menu";
 
 export function usePair() {
-  return useSyncExternalStore(subscribePair, readPair, () => null);
+  return useSyncExternalStore(subscribePair, readVisiblePair, () => null);
 }
 
 // Only invalidate a memoized timeline row when its own link changes.
 export function useSharedEntry(entryId: number | null) {
   return useSyncExternalStore(subscribePair, () => {
-    const pair = readPair();
+    const pair = readVisiblePair();
     return entryId !== null && !!pair?.connected && pair.entries.includes(entryId);
   }, () => false);
 }
