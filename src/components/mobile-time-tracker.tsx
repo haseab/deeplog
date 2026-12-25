@@ -1,6 +1,6 @@
 "use client";
 
-import { SharedSaveMenu } from "./together";
+import { SharedSaveMenu, useSharedEntry } from "./together";
 import { useTrackerEditing } from "./tracker-editing";
 import * as React from "react";
 import { MOBILE_CREATE_EVENT } from "@/hooks/use-compact-tracker-keyboard";
@@ -329,12 +329,13 @@ export function MobileTimerDock({ current, projects, locked, account, checking, 
   "unavailable" | "onRetryCurrent" | "onEditCurrent" | "onContinueCurrent" | "onSplitCurrent" | "onCombineCurrent">>
   & { onCreate?: () => void }) {
   const editable = useTrackerEditing();
+  const shared = useSharedEntry(current?.id ?? null);
   const currentProject = projects.find(project => project.id === current?.project_id);
   const currentProjectName = current?.project_name || currentProject?.name || (current?.project_id != null ? "Project" : "No Project");
   const currentProjectColor = current?.project_color || currentProject?.color || "#6b7280";
   const dockControls = (
             <div className="mx-auto flex min-h-20 max-w-2xl items-center gap-3">
-              {current && <button type="button" disabled={!editable} aria-label={editable ? "Edit running timer" : "Running timer"} data-mobile-current-entry-id={current.id} aria-keyshortcuts="0 Enter s d x c Alt+c Alt+s p" onKeyDown={event => {
+              {current && <button type="button" disabled={!editable} data-shared-entry={shared || undefined} aria-label={editable ? "Edit running timer" : "Running timer"} data-mobile-current-entry-id={current.id} aria-keyshortcuts="0 Enter s d x c Alt+c Alt+s p" onKeyDown={event => {
                 if (event.key === "Enter" && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
                   event.preventDefault(); event.stopPropagation(); onEditCurrent?.();
                 }

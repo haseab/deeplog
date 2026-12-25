@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils";
 import { MoreVertical, Pin } from "lucide-react";
 import * as React from "react";
 import { usePair } from "./together";
-import { saveForBoth, toggleEntrySharing } from "@/lib/together";
+import { syncSharedEntry, toggleEntrySharing } from "@/lib/together";
 import { EntryViewContext } from "./entry-view-context";
 interface ActionsMenuProps {
   entryId?: number;
@@ -56,11 +56,12 @@ export function ActionsMenu({
 
   const pair=usePair();
   // Menu options array for easier navigation
+  const syncing = !!entryId && pair?.pendingSync?.includes(entryId);
   const menuOptions = [
     ...(pair?.connected && entryId && entryId > 0 ? [
       { label: pair.entries.includes(entryId) ? "Unlink entry" : pair.detached?.includes(entryId) ? "Reconnect" : "Share it", action: () => void toggleEntrySharing(pair, entryId), shortcut: "U" },
       ...(pair.entries.includes(entryId) ? [
-        { label: "Sync shared entry", action: () => void saveForBoth(pair.pair, entryId, undefined, false, { matchProject: true, matchTags: true }), shortcut: "" },
+        { label: syncing ? "Sync pending…" : "Sync shared entry", disabled: syncing, action: () => syncSharedEntry(pair, entryId), shortcut: "" },
       ] : []),
     ] : []),
     ...(search && entryId && entryId > 0 ? [{ label: "↗ Open in timeline", action: () => window.open(`/?context=${entryId}`, "_blank", "noopener,noreferrer"), shortcut: "" }] : []),
@@ -178,7 +179,7 @@ export function ActionsMenu({
         break;
       case "Enter":
         e.preventDefault();
-        if (menuOptions[highlightedIndex]) {
+        if (menuOptions[highlightedIndex] && !menuOptions[highlightedIndex].disabled) {
           handleAction(menuOptions[highlightedIndex].action);
         }
         break;
@@ -246,6 +247,7 @@ export function ActionsMenu({
           {menuOptions.map((option, index) => (
             <button
               key={option.label}
+              disabled={option.disabled}
               onClick={() => handleAction(option.action)}
               onMouseEnter={() => setHighlightedIndex(index)}
               className={cn(

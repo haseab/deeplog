@@ -351,12 +351,13 @@
 }
 
 /* The mobile swipe surface covers its row. Keep hover and selection colors underneath. */
-tr[data-shared-entry] {
+tr[data-shared-entry], [data-mobile-current-entry-id][data-shared-entry] {
   --shared-entry-accent: linear-gradient(to right, rgb(20 184 166 / 22%) 2px, rgb(20 184 166 / 3%) 2px);
 }
 @media (min-width: 768px) {
   tr[data-shared-entry] { background-image: var(--shared-entry-accent); }
 }
+[data-mobile-current-entry-id][data-shared-entry],
 tr[data-shared-entry] .mobile-entry-focus-surface {
   background-image: var(--shared-entry-accent);
 }

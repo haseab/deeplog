@@ -2,8 +2,7 @@
 
 import { useTrackerEditing } from "./tracker-editing";
 
-import { apiFetch } from "@/lib/api-fetch";
-import { TogglRateLimitError } from "@/lib/toggl-rate-limit";
+import { useCatalogCreation } from "@/hooks/use-catalog-creation";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -70,7 +69,8 @@ export const ProjectSelector = React.forwardRef<
   const [isCreating, setIsCreating] = React.useState(false);
   const [newProjectName, setNewProjectName] = React.useState("");
   const [selectedColor, setSelectedColor] = React.useState(PROJECT_COLORS[0]);
-  const [isCreatingProject, setIsCreatingProject] = React.useState(false);
+  const { preview, create } = useCatalogCreation("project");
+  const isCreatingProject = !!preview;
 
   // Use controlled state if provided, otherwise use internal state
   const isOpen = controlledIsOpen !== undefined ? controlledIsOpen : internalIsOpen;
@@ -140,54 +140,24 @@ export const ProjectSelector = React.forwardRef<
     setHighlightedIndex(0);
   };
 
-  const handleCreateProject = async () => {
+  const latest = React.useRef(currentProject);
+  React.useLayoutEffect(() => { latest.current = currentProject; }, [currentProject]);
+  const displayColor = preview?.color ?? currentProjectColor;
+  const handleCreateProject = () => {
     if (!newProjectName.trim()) {
       toast.error("Project name is required");
       return;
     }
 
-    setIsCreatingProject(true);
-    try {
-      const sessionToken = localStorage.getItem("toggl_session_token");
-      const response = await apiFetch("/api/projects", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-toggl-session-token": sessionToken || "",
-        },
-        body: JSON.stringify({
-          name: newProjectName.trim(),
-          color: selectedColor,
-        }),
-      });
-
-      if (!response.ok) {
-        throw new Error("Failed to create project");
-      }
-
-      const newProject = await response.json();
-      toast.success(`Project "${newProject.name}" created`);
-
-      // Notify parent to refresh projects list
-      onProjectCreated?.({
-        id: newProject.id,
-        name: newProject.name,
-        color: newProject.color,
-      });
-
-      // Select the newly created project
-      handleSelect(newProject.name);
-
-      // Reset creation state
-      setIsCreating(false);
-      setNewProjectName("");
-      setSelectedColor(PROJECT_COLORS[0]);
-    } catch (error) {
-      console.error("Error creating project:", error);
-      if (!(error instanceof TogglRateLimitError)) toast.error("Failed to create project");
-    } finally {
-      setIsCreatingProject(false);
-    }
+    create({name:newProjectName.trim(), color:selectedColor}, project => {
+      onProjectCreated?.(project);
+      if (latest.current === currentProject) onProjectChange?.(project.name);
+    });
+    setIsOpen(false);
+    setSearchTerm("");
+    setIsCreating(false);
+    setNewProjectName("");
+    setSelectedColor(PROJECT_COLORS[0]);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -279,10 +249,10 @@ export const ProjectSelector = React.forwardRef<
   );
 
   return (
-    <Popover open={editable && isOpen} onOpenChange={handleOpenChange}>
+    <Popover open={editable && !preview && isOpen} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         <Button
-          disabled={!editable}
+          disabled={!editable || !!preview}
           variant="ghost"
           data-testid={dataTestId}
           className={cn(
@@ -292,17 +262,17 @@ export const ProjectSelector = React.forwardRef<
           )}
         >
           <div className="flex items-center min-w-0 overflow-hidden">
-            {currentProjectColor && (
+            {displayColor && (
               <div
                 className="w-3 h-3 rounded-full mr-2 shrink-0 transition-all duration-200 group-hover:scale-110"
-                style={{ backgroundColor: currentProjectColor }}
+                style={{ backgroundColor: displayColor }}
               />
             )}
             <span
               className="transition-all duration-200 group-hover:translate-x-0.5 mr-1 md:truncate break-words text-base md:text-sm"
-              style={{ color: currentProjectColor || "inherit" }}
+              style={{ color: displayColor || "inherit" }}
             >
-              {currentProject || "No Project"}
+              {preview?.name || currentProject || "No Project"}
             </span>
           </div>
           {editable && <ChevronDown

@@ -1,4 +1,5 @@
 import { browserTrackingBackend } from "./tracking-backend";
+import { undoWindow } from "./undo-window";
 import { entryMutations } from "./entry-mutations";
 import { markToastSaving, toast } from "./toast";
 
@@ -18,6 +19,7 @@ export type Pair = {
   until: string;
   connected: boolean;
   entries: number[];
+  pendingSync?: number[];
 };
 type Expected = { tag_ids?: number[]; project_id?: number | null; description: string; start: string; stop: string | null };
 export class PairError extends Error {
@@ -67,11 +69,15 @@ export const readPair = () => current;
 // must keep using the confirmed pair, including during a background poll.
 let visible: Pair | null = null;
 export const readVisiblePair = () => visible;
-const pendingLinks = new Map<number, { pair: string; link: boolean; cancel: () => void }>();
+const pendingLinks = new Map<number, { pair: string; link: boolean; sync?: boolean; cancel: () => void }>();
 function publishPair() {
   visible = current;
   for (const [source, change] of pendingLinks) {
     if (!visible?.connected || change.pair !== visible.pair) continue;
+    if (change.sync) {
+      visible = {...visible, pendingSync:[...visible.pendingSync ?? [], source]};
+      continue;
+    }
     const entries = new Set(visible.entries);
     const detached = new Set(visible.detached);
     if (change.link) { entries.add(source); detached.delete(source); }
@@ -97,6 +103,26 @@ export async function refreshPair() {
 // A browser may close between the personal acknowledgement and the shared
 // request. Persist only the intent, never the description or a credential.
 const reviewPrefix = (pair: string) => "deeplog.review." + browserTrackingBackend() + "." + pair + ".";
+const reviewing = new Set<string>();
+export function markReviewed(pair: Pair, item: SharedReview) {
+  const key = reviewPrefix(pair.pair) + item.operation;
+  if (current?.pair !== pair.pair || reviewing.has(key)) return;
+  reviewing.add(key);
+  setPair({...current});
+  const restore = () => {
+    reviewing.delete(key);
+    if (current?.pair === pair.pair) setPair({...current});
+  };
+  undoWindow("Marked reviewed", {
+    undo: restore,
+    commit: async () => {
+      if (current?.pair !== pair.pair) throw Error("Connection changed");
+      await acknowledgeReview(pair, item);
+      reviewing.delete(key);
+    },
+    failure: "Could not mark the change reviewed. Check sharing again.",
+  });
+}
 export function sharedReviews(pair: Pair) {
   const reviews = new Map((pair.reviews ?? []).map(item => [item.operation, item]));
   const prefix = reviewPrefix(pair.pair);
@@ -108,7 +134,7 @@ export function sharedReviews(pair: Pair) {
       if (!reviews.has(item.operation)) reviews.set(item.operation, item);
     } catch { /* Ignore invalid browser data. */ }
   }
-  return [...reviews.values()];
+  return [...reviews.values()].filter(item => !reviewing.has(prefix + item.operation));
 }
 export function trackSharedWrite(pair: Pair, source: number, kind: string, fields: string[], operation = crypto.randomUUID() as string,
   snapshot?: SharedReview["snapshot"]) {
@@ -133,18 +159,43 @@ function enqueueSharedWrite<T>(pair: string, source: number, run: () => Promise<
   return work;
 }
 
+// Temporary IDs are UI-only. Never authorize an edit using this preview.
+export function previewSharedStart(pair: string, source: number) {
+  if (current?.pair !== pair || !current.connected || source >= 0) return;
+  const cancel = () => {
+    if (pendingLinks.get(source)?.cancel !== cancel) return;
+    pendingLinks.delete(source);
+    publishPair();
+  };
+  pendingLinks.set(source, {pair, link:true, cancel});
+  publishPair();
+  return cancel;
+}
+
+export function syncSharedEntry(pair: Pair, source: number) {
+  if (pair.entries.includes(source)) stageSharing(pair,source,true);
+}
+
 export function toggleEntrySharing(pair: Pair, source: number, expected?: Expected) {
+  stageSharing(pair,source,false,expected);
+}
+
+function stageSharing(pair: Pair, source: number, sync: boolean, expected?: Expected) {
   if (!pair.connected || visible?.pair !== pair.pair || !visible.connected ||
       !Number.isSafeInteger(source) || source <= 0) return;
   const shared = pair.entries.includes(source);
   if (shared !== visible.entries.includes(source)) return;
   const pending = pendingLinks.get(source);
-  if (pending) {
+  if (pending?.sync && !sync) {
+    pending.cancel();
+    if (pendingLinks.has(source)) return;
+  } else if (pending) {
+    if (sync) return;
     if (pending.pair === pair.pair && pending.link === shared) pending.cancel();
     return;
   }
   const reconnect = !!pair.detached?.includes(source);
-  const label = shared ? "Unlink" : reconnect ? "Reconnect" : "Share";
+  const label = sync ? "Shared sync" : shared ? "Unlink" : reconnect ? "Reconnect" : "Share";
   const backend = browserTrackingBackend();
   const token = localStorage.getItem("toggl_session_token");
   const unconfirmed = Error("Sharing not confirmed");
@@ -156,6 +207,12 @@ export function toggleEntrySharing(pair: Pair, source: number, expected?: Expect
     if (reconnect !== !!current.detached?.includes(source) ||
         pair.versions?.[source]?.link !== current.versions?.[source]?.link)
       throw Error("Link changed");
+    if (sync) {
+      await saveForBoth(pair.pair,source,undefined,false,{
+        matchProject:true, matchTags:true, versions:pair.versions?.[source] ?? {},
+      });
+      return;
+    }
     const saved = shared ? await unlinkEntry(pair.pair, source)
       : await saveForBoth(pair.pair, source, expected);
     // A failed unlink must also stop dependent private edits.
@@ -172,7 +229,7 @@ export function toggleEntrySharing(pair: Pair, source: number, expected?: Expect
   };
   const cancel = () => { if (operation.cancel()) finish(); };
   const submit = () => { void operation.run().catch(() => {}); };
-  pendingLinks.set(source, {pair: pair.pair, link: !shared, cancel});
+  pendingLinks.set(source, {pair: pair.pair, link: !shared, sync, cancel});
   const id = toast(label + " pending · Undo available", {
     action: {label: "Undo (⌘Z)", onClick: cancel},
     duration: Infinity,
