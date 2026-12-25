@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { useBulkTransactions as Hook } from "./src/hooks/use-bulk-transactions";
 import type { TimeEntry } from "./src/types";
-type Notice = { id: string; duration: number; submitAction?: unknown; backgroundSubmitAction?: () => boolean | void; onAutoClose: () => void; action: { onClick: () => void } };
+type Notice = { id: string; duration: number; submitAction: () => boolean; backgroundSubmitAction?: () => boolean | void; onAutoClose: () => void; action: { onClick: () => void } };
 const mocks = vi.hoisted(() => ({ notifications: new Map<string, Notice>(), fetch: vi.fn() }));
 vi.mock("./src/lib/toast", () => {
   const toast = Object.assign(vi.fn((_message: string, options: Notice) => {
@@ -27,24 +27,42 @@ beforeEach(async () => {
   await React.act(async () => root.render(React.createElement(Harness)));
 });
 afterEach(async () => { await React.act(async () => root.unmount()); host.remove(); vi.useRealTimers(); vi.unstubAllGlobals(); });
-it("requires the actual 30-second toast closure, commits once, and exposes no early-submit shortcut", async () => {
+it("commits once on toast closure when no shortcut was used", async () => {
   await React.act(async () => { result.stage("Edit", [{ before: raw, patch: { description: "Updated" } }]); });
   const options = [...mocks.notifications.values()][0];
-  expect(options.duration).toBe(30_000); expect(options.submitAction).toBeUndefined();
+  expect(options.duration).toBe(30_000);
   await React.act(async () => { vi.advanceTimersByTime(29_999); });
   expect(mocks.fetch).not.toHaveBeenCalled();
   await React.act(async () => { options.onAutoClose(); options.onAutoClose(); });
   expect(mocks.fetch).toHaveBeenCalledTimes(1); expect(applied).toHaveBeenCalledTimes(1);
+});
+it("submits only the targeted preview immediately and ignores later closure", async () => {
+  await React.act(async () => {
+    result.stage("First", [{ before: raw, patch: { description: "First" } }]);
+    result.stage("Second", [{ before: {...raw, id: 2}, patch: { description: "Second" } }]);
+  });
+  const [first, second] = [...mocks.notifications.values()];
+  await React.act(async () => {
+    expect(second.submitAction()).toBe(true);
+    expect(second.submitAction()).toBe(false);
+    second.onAutoClose();
+  });
+  expect(mocks.fetch).toHaveBeenCalledOnce();
+  expect(JSON.parse(mocks.fetch.mock.calls[0][1].body).id).toBe(2);
+  await React.act(async () => first.action.onClick());
+  expect(mocks.fetch).toHaveBeenCalledOnce();
 });
 it("pauses while reviewing and ignores stale toast callbacks after rearming", async () => {
   await React.act(async () => { result.stage("Edit", [{ before: raw, patch: { description: "Updated" } }]); });
   const old = [...mocks.notifications.values()][0];
   await React.act(async () => root.render(React.createElement(Harness, { reviewing: true })));
   expect([...mocks.notifications.values()][0].duration).toBe(Infinity);
+  expect([...mocks.notifications.values()][0].submitAction()).toBe(false);
   await React.act(async () => { old.onAutoClose(); vi.advanceTimersByTime(60_000); });
   expect(mocks.fetch).not.toHaveBeenCalled();
   await React.act(async () => root.render(React.createElement(Harness, { reviewing: false })));
   const rearmed = [...mocks.notifications.values()][0];
+  expect(old.submitAction()).toBe(false);
   expect(rearmed.duration).toBe(30_000);
   await React.act(async () => rearmed.action.onClick());
   await React.act(async () => rearmed.onAutoClose());

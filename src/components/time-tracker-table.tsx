@@ -25,7 +25,7 @@ import { PendingTimerVersions } from "./pending-timer-versions";
 import { isEncryptedDescription } from "@/lib/ai-summary";
 import { completeRefresh, restoreTimeline, saveTimelinePage, saveTimelineChanges, validTimeline } from "@/lib/timeline-cache";
 import { trackerCacheScope, readTrackerCache, writeTrackerCache } from "@/lib/local-tracker-cache";
-import { readPair, readVisiblePair, saveForBoth, toggleEntrySharing } from "@/lib/together";
+import { previewSharedStart, readPair, readVisiblePair, saveForBoth, toggleEntrySharing } from "@/lib/together";
 import { useSharedEntry } from "./together";
 import { MobileEntryCard, type MobileEntryCardHandle } from "./mobile-entry-card";
 import { TrackerEditing, useTrackerEditing } from "./tracker-editing";
@@ -5811,6 +5811,7 @@ function OwnerController({
       // A caller can require a durable recovery copy before any optimistic
       // state, transition lease or delayed request is installed.
       const releaseRecovery=beforeQueue?.(queuedEntry);
+      const clearSharePreview = sharePair ? previewSharedStart(sharePair, tempId) : undefined;
       pendingCreateEntryIdsRef.current.add(tempId);
       auditTimer("create-requested", tempId, { temporary: true, running: isRunning });
       recordSyncDiagnostic({event:"timeline.create-preview",entryId:tempId,fields:{running:isRunning,hasStartOverride:startOverride!==undefined}});
@@ -5932,7 +5933,11 @@ function OwnerController({
             const created = await response.json();
             const confirmed=created?.createdEntry??created;
             if(!Number.isSafeInteger(confirmed?.id)||confirmed.id<=0||!confirmed.start)throw new Error("Timer creation was not confirmed.");
-            if(sharePair)await saveForBoth(sharePair,confirmed.id);
+            if (sharePair) {
+              const pair = readPair();
+              if (pair?.pair === sharePair && pair.connected) await saveForBoth(sharePair, confirmed.id);
+              else toast.error("Timer saved for you only. Sharing disconnected.");
+            }
             recordSyncDiagnostic({ event: "timeline.create-response", entryId: confirmed.id,requestId:saveRequestId,
               fields: { temporaryId: tempId, status: response.status, running: isRunningTimeEntry(confirmed) } });
             // Use the wire description so encrypted activities stay encrypted at rest.
@@ -6096,10 +6101,13 @@ function OwnerController({
         } catch (error) {
           console.error("Failed to create time entry:", error);
           throw error;
+        } finally {
+          clearSharePreview?.();
         }
       };
 
       const undoAction = () => {
+        clearSharePreview?.();
         releaseTransition();
         pendingCreateEntryIdsRef.current.delete(tempId);
         pendingCreateCommitCallbacksRef.current.delete(tempId);
@@ -6138,7 +6146,9 @@ function OwnerController({
         undefined,
         "create",
         [...runningEntries.map(entry => entry.id),...(isRunning?[CURRENT_TIMER_RESOURCE]:[])],
-        isRunning ? async () => {
+        // Delay shared starts on mobile too. A compensating DELETE cannot
+        // safely reverse a switch on the partner's timeline.
+        isRunning && !sharePair ? async () => {
           if (!confirmedStart) throw new Error("Wait for the timer to finish saving.");
           const id = confirmedStart.id;
           const current = timeEntriesRef.current.find(row => row.id === id);
@@ -7164,7 +7174,6 @@ function OwnerController({
         tags: entry.tags,
       };
       pinEntry(pinnedEntry);
-      toast("Entry pinned");
     },
     [pinEntry]
   );
@@ -7172,7 +7181,6 @@ function OwnerController({
   const handleUnpinEntry = React.useCallback(
     (id: string) => {
       unpinEntry(id);
-      toast("Entry unpinned");
     },
     [unpinEntry]
   );

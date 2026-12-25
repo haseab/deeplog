@@ -501,3 +501,144 @@ it("blocks a dependent private edit when unlinking fails", async()=>{
     expect(readVisiblePair()?.entries).toEqual([11]);
   } finally { setPair(null); }
 });
+
+const connectedPair = () => ({
+  pair: "example", connected: true, entries: [11], until: "",
+  expires: new Date(Date.now() + 60000).toISOString(),
+});
+
+it("previews a shared start without authorizing writes to a temporary entry", async () => {
+  const { setPair, readPair, previewSharedStart } = await import("./src/lib/together");
+  setPair(connectedPair());
+  try {
+    const clear = previewSharedStart("example", -5);
+    expect(readVisiblePair()?.entries).toEqual([11, -5]);
+    expect(readPair()?.entries).toEqual([11]);
+    clear?.();
+    expect(readVisiblePair()?.entries).toEqual([11]);
+    expect(fetcher).not.toHaveBeenCalled();
+  } finally { setPair(null); }
+});
+
+it("cancels a manual sync or submits it once with the original versions", async () => {
+  const { setPair, syncSharedEntry } = await import("./src/lib/together");
+  const pair = { ...connectedPair(), versions: {11: {description:"first"}} };
+  setPair(pair);
+  try {
+    syncSharedEntry(pair, 11);
+    expect(readVisiblePair()?.pendingSync).toEqual([11]);
+    expect(triggerUndo()).toBeTruthy();
+    expect(readVisiblePair()?.pendingSync).toBeUndefined();
+    syncSharedEntry(pair, 11);
+    syncSharedEntry(pair, 11);
+    setPair({...pair, versions: {11: {description:"second"}}});
+    expect(fetcher).not.toHaveBeenCalled();
+    fetcher.mockResolvedValueOnce(Response.json({}));
+    triggerToastSubmit();
+    await vi.waitFor(() => expect(readVisiblePair()?.pendingSync).toBeUndefined());
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect(JSON.parse(fetcher.mock.calls[0][1].body)).toMatchObject({
+      action:"save", create:false, matchTags:true, matchProject:true, versions:pair.versions[11],
+    });
+  } finally { setPair(null); }
+});
+
+it("keeps reviews hidden across polls and restores them on Undo or rejection", async () => {
+  const { setPair, markReviewed, sharedReviews, readPair } = await import("./src/lib/together");
+  const item = {operation:"example", source:11, kind:"edit", fields:["tags"], started:""};
+  const pair = {...connectedPair(), reviews:[item]};
+  setPair(pair);
+  try {
+    markReviewed(pair, item);
+    setPair({...pair});
+    expect(sharedReviews(readPair()!)).toEqual([]);
+    triggerUndo();
+    expect(sharedReviews(readPair()!)).toEqual([item]);
+    expect(fetcher).not.toHaveBeenCalled();
+    fetcher.mockResolvedValueOnce(Response.json({error:"rejected"}, {status:409}));
+    markReviewed(pair, item);
+    triggerToastSubmit();
+    await vi.waitFor(() => expect(sharedReviews(readPair()!)).toEqual([item]));
+    fetcher.mockResolvedValueOnce(Response.json({}));
+    markReviewed(pair, item);
+    triggerToastSubmit();
+    await vi.waitFor(() => expect(readPair()?.reviews).toEqual([]));
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  } finally { setPair(null); }
+});
+
+it.each(["project","tag"] as const)("previews a %s and publishes only a confirmed ID", async kind => {
+  const { useCatalogCreation } = await import("./src/hooks/use-catalog-creation");
+  let picker!: ReturnType<typeof useCatalogCreation>;
+  function Probe() { picker = useCatalogCreation(kind); return null; }
+  await act(async () => root.render(<Probe/>));
+  const apply = vi.fn();
+  const item = {name:"Example"};
+  const create = () => act(() => { picker.create(item, apply); });
+  create();
+  expect(picker.preview).toEqual(item);
+  act(() => { triggerUndo(); });
+  expect(picker.preview).toBeNull();
+  create();
+  localStorage.setItem("toggl_session_token","changed");
+  try { act(() => { triggerToastSubmit(); }); }
+  finally { localStorage.removeItem("toggl_session_token"); }
+  expect(picker.preview).toBeNull();
+  expect(fetcher).not.toHaveBeenCalled();
+  fetcher.mockResolvedValueOnce(Response.json({}, {status:409}));
+  create();
+  await act(async () => { triggerToastSubmit(); });
+  expect(picker.preview).toBeNull();
+  expect(apply).not.toHaveBeenCalled();
+  fetcher.mockResolvedValueOnce(Response.json({...item,id:9}));
+  create();
+  create();
+  await act(async () => { triggerToastSubmit(); });
+  expect(apply).toHaveBeenCalledWith(expect.objectContaining({...item,id:9}));
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(picker.preview).toBeNull();
+});
+
+it("undoes pin and unpin without disturbing other pins or their order", async () => {
+  const { usePinnedEntries } = await import("./src/hooks/use-pinned-entries");
+  let pins!: ReturnType<typeof usePinnedEntries>;
+  function Probe() { pins = usePinnedEntries(); return null; }
+  const item = {id:"one",description:"",project_name:"",project_color:"",tags:[]};
+  const other = {...item,id:"two"};
+  const key = "deeplog_pinned_entries";
+  localStorage.setItem(key, JSON.stringify([item]));
+  try {
+    await act(async () => root.render(<Probe/>));
+    act(() => { pins.pinEntry(other); pins.unpinEntry(item.id); });
+    expect(pins.pinnedEntries).toEqual([other]);
+    act(() => { triggerUndo(); });
+    expect(pins.pinnedEntries).toEqual([item,other]);
+    act(() => { triggerUndo(); });
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual([item]);
+    const storage = vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => { throw Error("Full"); });
+    try {
+      act(() => { pins.pinEntry(other); });
+      expect(pins.pinnedEntries).toEqual([item]);
+      expect(triggerUndo()).toBe(false);
+    } finally { storage.mockRestore(); }
+  } finally { localStorage.removeItem(key); }
+});
+
+it("keeps a local review recoverable until its Undo window ends", async () => {
+  const { setPair, markReviewed, sharedReviews, trackSharedWrite } = await import("./src/lib/together");
+  const pair = connectedPair();
+  setPair(pair);
+  const cleanup = trackSharedWrite(pair, 11, "edit", ["tags"]);
+  try {
+    const [review] = sharedReviews(pair);
+    markReviewed(pair, review);
+    expect(sharedReviews(pair)).toEqual([]);
+    triggerUndo();
+    expect(sharedReviews(pair)).toEqual([review]);
+    markReviewed(pair, review);
+    triggerToastSubmit();
+    await Promise.resolve();
+    expect(sharedReviews(pair)).toEqual([]);
+    expect(fetcher).not.toHaveBeenCalled();
+  } finally { cleanup(); setPair(null); }
+});

@@ -2,8 +2,7 @@
 
 import { useTrackerEditing } from "./tracker-editing";
 
-import { apiFetch } from "@/lib/api-fetch";
-import { TogglRateLimitError } from "@/lib/toggl-rate-limit";
+import { useCatalogCreation } from "@/hooks/use-catalog-creation";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -53,7 +52,8 @@ export function TagSelector({
   const searchInputRef = React.useRef<HTMLInputElement>(null);
   const [isCreating, setIsCreating] = React.useState(false);
   const [newTagName, setNewTagName] = React.useState("");
-  const [isCreatingTag, setIsCreatingTag] = React.useState(false);
+  const { preview, create } = useCatalogCreation("tag");
+  const isCreatingTag = !!preview;
   const [isMetaPressed, setIsMetaPressed] = React.useState(false);
 
   // Use controlled state if provided, otherwise use internal state
@@ -172,55 +172,25 @@ export function TagSelector({
     onTagsChange?.(newTags);
   };
 
-  const createTag = async (tagName: string) => {
+  const latest = React.useRef(currentTags);
+  React.useLayoutEffect(() => { latest.current = currentTags; }, [currentTags]);
+  const displayedTags = preview ? [preview.name, ...currentTags.filter(name => name !== preview.name)] : currentTags;
+  const createTag = (tagName: string) => {
     const normalizedTagName = tagName.trim();
     if (!normalizedTagName) {
       toast.error("Tag name is required");
       return;
     }
 
-    setIsCreatingTag(true);
-    try {
-      const sessionToken = localStorage.getItem("toggl_session_token");
-      const response = await apiFetch("/api/tags", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-toggl-session-token": sessionToken || "",
-        },
-        body: JSON.stringify({
-          name: normalizedTagName,
-        }),
-      });
-
-      if (!response.ok) {
-        throw new Error("Failed to create tag");
-      }
-
-      const newTag = await response.json();
-      toast.success(`Tag "${newTag.name}" created`);
-
-      // Notify parent to refresh tags list
-      onTagCreated?.({
-        id: newTag.id,
-        name: newTag.name,
-      });
-
-      // Add the newly created tag to current tags directly
-      const newTags = [...currentTags, newTag.name];
-      onTagsChange?.(newTags);
-
-      // Reset creation state
-      setIsCreating(false);
-      setNewTagName("");
-      setSearchTerm("");
-      setHighlightedIndex(0);
-    } catch (error) {
-      console.error("Error creating tag:", error);
-      if (!(error instanceof TogglRateLimitError)) toast.error("Failed to create tag");
-    } finally {
-      setIsCreatingTag(false);
-    }
+    create({name:normalizedTagName}, ({id,name}) => {
+      onTagCreated?.({id,name});
+      if (!latest.current.includes(name)) onTagsChange?.([...latest.current,name]);
+    });
+    setIsOpen(false);
+    setIsCreating(false);
+    setNewTagName("");
+    setSearchTerm("");
+    setHighlightedIndex(0);
   };
 
   const handleCreateTag = () => createTag(newTagName);
@@ -302,10 +272,10 @@ export function TagSelector({
   };
 
   return (
-    <Popover open={editable && isOpen} onOpenChange={handleOpenChange}>
+    <Popover open={editable && !preview && isOpen} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         <Button
-          disabled={!editable}
+          disabled={!editable || !!preview}
           variant="ghost"
           data-testid={dataTestId}
           className={cn(
@@ -316,15 +286,15 @@ export function TagSelector({
         >
           <div className="flex items-center w-full min-h-[20px]">
             <TagIcon className="mr-2 h-3 w-3 opacity-50 group-hover:opacity-70 transition-opacity shrink-0" />
-            {currentTags.length > 0 ? (
+            {displayedTags.length > 0 ? (
               <div className="flex flex-wrap justify-center gap-1 flex-1 mr-2">
-                {(editable ? currentTags.slice(0, 3) : currentTags).map((tag) => (
+                {(editable ? displayedTags.slice(0, 3) : displayedTags).map((tag) => (
                   <span
                     key={tag}
                     className="inline-flex items-center gap-1 px-2 py-0.5 text-xs bg-primary/10 text-primary rounded-md transition-all duration-200 hover:bg-primary/20"
                   >
                     {tag}
-                    {editable && <span
+                    {editable && !preview && <span
                       role="button"
                       tabIndex={0}
                       aria-label={`Remove ${tag} tag`}
@@ -344,9 +314,9 @@ export function TagSelector({
                     </span>}
                   </span>
                 ))}
-                {editable && currentTags.length > 3 && (
+                {editable && displayedTags.length > 3 && (
                   <span className="text-xs text-muted-foreground px-2 py-0.5">
-                    +{currentTags.length - 3} more
+                    +{displayedTags.length - 3} more
                   </span>
                 )}
               </div>

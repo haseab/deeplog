@@ -2,7 +2,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Check, Copy, Ellipsis, Users } from "lucide-react";
 import { browserTrackingBackend } from "@/lib/tracking-backend";
-import { Pair, sharedReviews, acknowledgeReview, saveForBoth, pairRequest, readVisiblePair, refreshPair, setPair, subscribePair } from "@/lib/together";
+import { Pair, sharedReviews, markReviewed, acknowledgeReview, saveForBoth, pairRequest, readVisiblePair, refreshPair, setPair, subscribePair } from "@/lib/together";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "./ui/dialog";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -114,7 +114,7 @@ function SharedReviewDialog({state}: {state:Pair}) {
             });
             if(success) await acknowledgeReview(state,item);
           })}>Send my current fields</Button>}
-          <Button size="sm" variant="outline" disabled={busy} onClick={()=>void run(()=>acknowledgeReview(state,item))}>Mark reviewed</Button>
+          <Button size="sm" variant="outline" disabled={busy} onClick={()=>{ markReviewed(state,item); setKey(""); setError(""); setOpen(false); }}>Mark reviewed</Button>
         </div>
       </div>)}
       {error && <p role="alert" className="text-destructive">{error}</p>}

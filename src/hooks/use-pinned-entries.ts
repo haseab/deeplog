@@ -1,5 +1,7 @@
 "use client";
 
+import { toast } from "@/lib/toast";
+import { undoWindow } from "@/lib/undo-window";
 import { PinnedEntry } from "@/types";
 import * as React from "react";
 
@@ -20,28 +22,41 @@ export function usePinnedEntries() {
     }
   }, []);
 
-  // Save to localStorage whenever pinnedEntries changes
+  const latest = React.useRef(pinnedEntries);
+  React.useLayoutEffect(() => { latest.current = pinnedEntries; }, [pinnedEntries]);
+  const pending = React.useRef(new Map<string, ReturnType<typeof undoWindow>>());
   React.useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(pinnedEntries));
-    } catch (error) {
-      console.error("Failed to save pinned entries:", error);
-    }
-  }, [pinnedEntries]);
-
-  const pinEntry = React.useCallback((entry: PinnedEntry) => {
-    setPinnedEntries((prev) => {
-      // Check if already pinned
-      if (prev.some((p) => p.id === entry.id)) {
-        return prev;
+    const windows = pending.current;
+    return () => { for (const action of windows.values()) action.submit(); };
+  }, []);
+  const change = React.useCallback((id: string, entry?: PinnedEntry) => {
+    const entries = latest.current;
+    const index = entries.findIndex(row => row.id === id);
+    if (!!entry === (index >= 0)) return;
+    pending.current.get(id)?.submit();
+    const update = (next: PinnedEntry[]) => {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        toast.error("Could not save pinned entries on this device.");
+        return false;
       }
-      return [...prev, entry];
-    });
+      latest.current = next;
+      setPinnedEntries(next);
+      return true;
+    };
+    if (!update(entry ? [...entries, entry] : entries.filter(row => row.id !== id))) return;
+    pending.current.set(id, undoWindow(entry ? "Entry pinned" : "Entry unpinned", {
+      undo: () => {
+        const next = latest.current.filter(row => row.id !== id);
+        if (!entry) next.splice(index, 0, entries[index]);
+        update(next);
+      },
+      finish: () => { pending.current.delete(id); },
+    }));
   }, []);
-
-  const unpinEntry = React.useCallback((id: string) => {
-    setPinnedEntries((prev) => prev.filter((entry) => entry.id !== id));
-  }, []);
+  const pinEntry = React.useCallback((entry: PinnedEntry) => change(entry.id, entry), [change]);
+  const unpinEntry = React.useCallback((id: string) => change(id), [change]);
 
   const isPinned = React.useCallback(
     (id: string) => {
