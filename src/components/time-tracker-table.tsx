@@ -2938,7 +2938,8 @@ function OwnerController({
       });
 
       if (open) {
-        pendingEntryToastControllersRef.current.get(entryId)?.cancel();
+        const controllers = pendingEntryToastControllersRef.current;
+        if (controllers.get(entryId)?.cancel()) controllers.delete(entryId);
       } else if (!transition.entryHasOpenEditor) {
         pendingEntryToastFactoriesRef.current.get(entryId)?.();
       }
@@ -3514,7 +3515,10 @@ function OwnerController({
           reason: entryHasOpenEditor ? "active-editor" : "ready" });
         if (entryHasOpenEditor && !force) return;
 
-        pendingEntryToastControllersRef.current.get(entryId)?.cancel();
+        // A submitted operation may still be waiting for its predecessor.
+        // It owns this transaction until it snapshots the accumulated edits.
+        const previous = pendingEntryToastControllersRef.current.get(entryId);
+        if (previous && !previous.cancel()) return;
 
         const clearTransaction = () => {
           if (
@@ -5989,7 +5993,10 @@ function OwnerController({
             // instead of allowing the successful creation to remain hidden.
             setTimeEntries((prev) => {
               const tempEntry = prev.find((entry) => entry.id === tempId);
-              let reconciledEntries = prev.map((entry) => {
+              // A refresh can deliver this ID before the POST resolves. Keep
+              // the draft, its live edits and its editor key in that case.
+              const rows = tempEntry ? prev.filter(entry => entry.id !== realId) : prev;
+              let reconciledEntries = rows.map((entry) => {
                 if (stoppedEntry && entry.id === stoppedEntry.id &&
                     (isRunningTimeEntry(entry) || Date.parse(entry.stop || "") === Date.parse(now))) {
                   const stoppedVersion = stopTimeEntryAt(
@@ -9229,7 +9236,7 @@ function OwnerController({
     const changes = specialMode ? { ...data, timeEntries: data.timeEntries.filter(entry => existing.some(row => row.id === entry.id)) } : data;
     if (specialMode && (data.timeEntries.length || data.removed.length)) setSearchNeedsRefresh(true);
     const oldest = hasMoreRef.current && existing.length ? Math.min(...existing.map(entry => Date.parse(entry.start))) : undefined;
-    let next = mergeTrackingChanges(existing, changes, deferredTrackingChanges.current, protectedIds, oldest);
+    let next = mergeTrackingChanges(existing, changes, deferredTrackingChanges.current, protectedIds, oldest, entrySyncStatusRef.current);
     if (data.projects || data.tags) next = next.map(entry => {
       if (protectedIds.has(entry.id)) return entry;
       const project = data.projects?.find(project => project.id === entry.project_id);
@@ -9260,7 +9267,7 @@ function OwnerController({
   React.useEffect(() => {
     if (!nativeTracking || trackingReconcileBarrier.current || !deferredTrackingChanges.current.size) return;
     const current = timeEntriesRef.current;
-    const next = mergeTrackingChanges(current, { timeEntries: [], removed: [] }, deferredTrackingChanges.current, protectedTrackingEntryIds());
+    const next = mergeTrackingChanges(current, { timeEntries: [], removed: [] }, deferredTrackingChanges.current, protectedTrackingEntryIds(), undefined, entrySyncStatusRef.current);
     if (JSON.stringify(current) !== JSON.stringify(next)) setTimeEntries(next);
   });
   React.useEffect(() => {

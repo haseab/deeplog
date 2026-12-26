@@ -12,11 +12,20 @@ export function validTrackingChanges(value: TrackingChanges): boolean {
 /** Remember protected changes until the user finishes editing. A newer server
  * version replaces an older deferred version, including moves and deletions. */
 export function mergeTrackingChanges(entries: TimeEntry[], changes: Pick<TrackingChanges, "timeEntries" | "removed">,
-  deferred: Map<number, TimeEntry | null>, protectedIds: Set<number>, oldest?: number) {
+  deferred: Map<number, TimeEntry | null>, protectedIds: Set<number>, oldest?: number,
+  syncStatus?: ReadonlyMap<number, string>) {
   for (const entry of changes.timeEntries) deferred.set(entry.id, entry);
   for (const id of changes.removed) deferred.set(id, null);
   const next = new Map(entries.map(entry => [entry.id, entry]));
+  // A pushed start has no temporary ID. Hold new running rows until
+  // confirmation identifies the draft, then replay any unrelated start.
+  const starting = entries.some(row => {
+    if (row.id >= 0 || row.stop) return false;
+    const status = syncStatus?.get(row.id);
+    return status === "pending" || status === "syncing";
+  });
   for (const [id, entry] of deferred) {
+    if (starting && entry && !entry.stop && !next.has(id)) continue;
     if (protectedIds.has(id)) continue;
     if (!entry) next.delete(id);
     else if (next.has(id) || oldest === undefined || Date.parse(entry.start) >= oldest) next.set(id, { ...entry, stop: entry.stop ?? "" });
