@@ -43,6 +43,7 @@ for (const apiKey of [null, 'configured-key']) {
         },
       };
       vm.runInNewContext(script, {
+        deepLogFrontendHost: () => ({}),
         React: { useEffect: callback => { cleanup = callback(); } }, document,
         localStorage: { getItem: () => apiKey }, window: { location },
         selectedCell: { rowIndex: 1, cellIndex: 5 },
@@ -58,7 +59,7 @@ for (const apiKey of [null, 'configured-key']) {
         preventDefault: () => { prevented = true; },
         stopPropagation: () => { stopped = true; },
       });
-      assert.equal(location.href, unrelated ? '' : `retracedev://timeline?t=${Date.parse(entry.start)}`, focus);
+      assert.equal(location.href, unrelated ? '' : `retrace://timeline?t=${Date.parse(entry.start)}`, focus);
       assert.equal(prevented, !unrelated, focus);
       assert.equal(stopped, !unrelated, focus);
       cleanup();
