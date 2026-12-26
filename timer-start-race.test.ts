@@ -71,8 +71,16 @@ it.each(["toggl", "deeplog"])("reads queued desktop edits when the %s POST can s
     timeEntriesRef.current = timeEntriesRef.current.map(entry => entry.id === secondId ? { ...entry, description: "Updated while queued" } : entry);
     expect(writes).toHaveLength(1);
     expect(context.updateMobileStart).not.toHaveBeenCalled();
+    // A push can deliver the confirmed row before the POST resolves.
+    const draft = timeEntriesRef.current.find(row => row.description === "First")!;
+    const originalKey = context.syncQueueRef.current.entryKey(draft);
+    timeEntriesRef.current.unshift({ ...draft, id: 1, description: "Server copy" });
     release();
     await Promise.all([first, second]);
+    const confirmed = timeEntriesRef.current.filter(row => row.id === 1);
+    expect(confirmed).toHaveLength(1);
+    expect(confirmed[0].description).toBe("First");
+    expect(context.syncQueueRef.current.entryKey(confirmed[0])).toBe(originalKey);
     expect(context.updateMobileStart).toHaveBeenCalledExactlyOnceWith(
       "example-account", 1, expect.objectContaining({ description: "First" })
     );
@@ -104,7 +112,7 @@ function mutationHarness(mobile = true) {
   };
   const source = ts.transpileModule(toastSource, {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
   const queue = new Function(...Object.keys(context), source + ";return queueEntryMutation;")(...Object.values(context));
-  return {queue, actions};
+  return {queue, actions, ...context};
 }
 
 it.each(["create","stop","time","time-alignment"])("dispatches mobile %s immediately and serializes a single Undo behind the write", async kind => {
@@ -204,4 +212,24 @@ it.each([
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("does not rearm a submitted creation while it waits for the previous timer", async () => {
+  vi.useFakeTimers();
+  try {
+    const h = mutationHarness(false);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const previous = h.entryMutations.run([CURRENT_TIMER_RESOURCE], () => gate);
+    const save = vi.fn(async () => {});
+    h.queue("Start", -2, vi.fn(), save, undefined, "create", [CURRENT_TIMER_RESOURCE]);
+    const controller = h.pendingEntryToastControllersRef.current.get(-2);
+    controller.submit();
+    expect(controller.cancel()).toBe(false);
+    h.pendingEntryToastFactoriesRef.current.get(-2)();
+    release();
+    await previous;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(save).toHaveBeenCalledOnce();
+  } finally { vi.useRealTimers(); }
 });

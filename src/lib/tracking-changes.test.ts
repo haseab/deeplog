@@ -26,3 +26,18 @@ it("does not pull unloaded old history into a paginated timeline", () => {
   const old = { ...entry(2), start: "2025-01-01T00:00:00Z" };
   expect(mergeTrackingChanges([entry(1)], { timeEntries: [old], removed: [] }, new Map(), new Set(), Date.parse("2026-01-01"))).toHaveLength(1);
 });
+
+it("holds a running echo through deferred passes without blocking other changes", () => {
+  const deferred = new Map<number, TimeEntry | null>();
+  const draft = entry(-1, "Live draft");
+  const statuses = new Map([[-1, "syncing"]]);
+  const finished = { ...entry(2), stop: "2026-01-01T00:01:00Z", duration: 60 };
+  const empty = { timeEntries: [], removed: [] };
+  const next = mergeTrackingChanges([draft], { timeEntries: [entry(1), finished], removed: [] },
+    deferred, new Set([-1]), undefined, statuses);
+  expect(next).toEqual([finished, draft]);
+  expect(mergeTrackingChanges(next, empty, deferred, new Set([-1]), undefined, statuses)).toEqual(next);
+  const confirmed = { ...draft, id: 1 };
+  expect(mergeTrackingChanges([confirmed], empty, deferred, new Set([1]))).toEqual([confirmed]);
+  expect(mergeTrackingChanges([], empty, deferred, new Set())).toEqual([entry(1)]);
+});

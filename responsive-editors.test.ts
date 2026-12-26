@@ -676,3 +676,32 @@ it("duration Tab exits at either boundary and saves once", async () => {
     vi.unstubAllGlobals();
   }
 });
+
+it("keeps the focused description editable across timer confirmation", async () => {
+  const { SyncQueueManager } = await import("./src/lib/sync-queue");
+  const queue = new SyncQueueManager();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("localStorage", { getItem: () => null, setItem: vi.fn() });
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const render = (id: number) => root.render(React.createElement(ExpandableDescription, {
+    key: queue.entryKey({ id }), entryId: id, description: "", "data-testid": "draft",
+  }));
+  try {
+    await React.act(async () => render(-1));
+    await React.act(async () => { host.querySelector<HTMLElement>('[data-testid="draft"]')!.click(); });
+    const field = host.querySelector(".tiptap") as HTMLElement & { editor: Editor };
+    await React.act(async () => { field.editor.commands.insertContent("A"); });
+    expect(document.activeElement).toBe(field);
+    queue.registerIdMapping(-1, 42);
+    await React.act(async () => render(42));
+    expect(document.activeElement).toBe(field);
+    await React.act(async () => { field.editor.commands.insertContent("B"); });
+    expect(field.textContent).toBe("AB");
+  } finally {
+    await React.act(async () => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+  }
+});
