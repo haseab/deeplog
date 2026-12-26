@@ -7712,7 +7712,7 @@ function OwnerController({
       e.preventDefault();
       e.stopPropagation();
       const startTimestamp = new Date(entry.start).getTime();
-      window.location.href = (deepLogFrontendHost().timelineUrl?.(startTimestamp) ?? `retracedev://timeline?t=${startTimestamp}`);
+      window.location.href = (deepLogFrontendHost().timelineUrl?.(startTimestamp) ?? `retrace://timeline?t=${startTimestamp}`);
     };
 
     document.addEventListener("keydown", handleRetraceKeyDown, true);
