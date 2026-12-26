@@ -122,3 +122,28 @@ it("does not apply a split acknowledgement after the account changes",async()=>{
   await apiFetch("/api/time-entries/split",{method:"POST",body:JSON.stringify({entryId:41,offsetMinutes:60})});
   expect(baseline(41)).toBeNull();expect(baseline(42)).toBeNull();
 });
+
+it.each([[503, true], [429, true], [503, false], [429, false]] as const)(
+  "retires a Toggl split preview only on confirmed non-application (HTTP %i, confirmed %s)",
+  async (status, confirmed) => {
+    const { isDefinitiveRejection } = await import("../entry-operation-order");
+    const { saveResponseError } = await import("../save-feedback");
+    const namespace = "toggl:17:31";
+    localStorage.setItem("toggl_session_token", "invented-session-a");
+    setProtectionAccount("17:31");
+    selectBaselineAccount(namespace);
+    observeEntries([value]);
+    captureProtection(namespace, -7, { ...value, id: -7, start: "2026-01-01T10:31:00Z" }, null);
+    const send = vi.fn(async () => Response.json({ code: status === 429 ? "TOGGL_RATE_LIMITED" : "HTTP_503" }, {
+      status, headers: confirmed ? { "x-deeplog-split": "not-applied" } : {},
+    }));
+    vi.stubGlobal("fetch", send);
+    const failure = await apiFetch("/api/time-entries/split", {
+      method: "POST", body: JSON.stringify({ entryId: 41, clientEntryId: -7, offsetMinutes: 1 }),
+    }).then(response => saveResponseError(response), error => error);
+    expect(isDefinitiveRejection(failure)).toBe(confirmed);
+    expect(localProtections(namespace)[0].dispatched).toBe(!confirmed);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(baseline(41)).toEqual(value);
+  }
+);

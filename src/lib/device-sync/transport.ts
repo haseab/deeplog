@@ -318,7 +318,8 @@ export function reserveProtectedWrite(url: string, init: RequestInit) {
       if(response.ok){
         const data=await response.clone().json().catch(()=>null);
         if(data?.createdEntry&&validVersion(entryVersion(data.createdEntry)))putProtection(namespace,{...row,base:entryVersion(data.createdEntry),creationUncertain:false,version:row.version+1});
-      } else if(response.status>=400&&response.status<500&&![408,429].includes(response.status)&&!row.creationUncertain) {
+      } else if(!row.creationUncertain && (response.headers.get("x-deeplog-split") === "not-applied" ||
+          (response.status>=400&&response.status<500&&![408,429].includes(response.status)))) {
         putProtection(namespace,{...row,dispatched:false,creationUncertain:false,version:row.version+1});
       } else mark(true);
     }, uncertain: () => mark(true) };

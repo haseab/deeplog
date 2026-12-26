@@ -1,28 +1,39 @@
 import { protectEntryWrite } from "@/lib/device-sync/guard";
 import { applyEntryTransform, transformResponse } from "@/lib/device-sync/structural-action";
-import { trackingRoute, TrackingError } from "@/lib/tracking/runtime";
+import { trackingRoute, trackingStore, TrackingError } from "@/lib/tracking/runtime";
 import { TogglRateLimitError } from "@/lib/toggl-rate-limit";
 import { togglFetch } from "@/lib/toggl-fetch";
 import { type NextRequest } from "next/server";
 import { createErrorResponse, setupSessionApi } from "../session-utils";
 
 async function handlePOST(request: NextRequest) {
+  // Only the direct Toggl path can attest that no write was attempted.
+  let beforeWrite = !(await trackingStore());
+  const failure = (response: Response) => {
+    if (beforeWrite) response.headers.set("x-deeplog-split", "not-applied");
+    return response;
+  };
   try {
     const session = await setupSessionApi(request);
     const { sessionToken, workspaceId } = session;
     const body = await request.json();
     const { entryId, offsetMinutes, isReverse = false } = body;
 
-    if (!entryId || offsetMinutes === undefined) {
+    if (!Number.isSafeInteger(entryId) || entryId <= 0 || offsetMinutes === undefined) {
       return createErrorResponse("entryId and offsetMinutes are required", 400);
     }
     const native = await applyEntryTransform(request, session, "split", body);
     if (native) return transformResponse(request, session, body._deeplog_pair, native);
 
-    // Get the time entry
+    const expected = body.expected?.[entryId];
+    const current = expected?.stop === null;
+    // The active timer is authoritative for a running split. Never start a
+    // replacement if the source changed while waiting for Undo or connectivity.
     const getEntryResponse = await togglFetch(
-      `https://track.toggl.com/api/v9/me/time_entries/${entryId}`,
+      `https://track.toggl.com/api/v9/me/time_entries/${current ? "current" : entryId}`,
       {
+        cache: "no-store",
+        signal: request.signal,
         headers: {
           Accept: "application/json",
           Authorization: `Bearer ${sessionToken}`,
@@ -39,7 +50,12 @@ async function handlePOST(request: NextRequest) {
 
     const entry = await getEntryResponse.json();
 
-    if (!entry.start) {
+    if (expected && (entry?.id !== entryId ||
+        Date.parse(entry.start) !== Date.parse(expected.start) ||
+        (entry.stop ? Date.parse(entry.stop) : null) !== (current ? null : Date.parse(expected.stop)))) {
+      return failure(createErrorResponse("The timer changed. Refresh before splitting.", 409, "DEEPLOG_STALE_ENTRY"));
+    }
+    if (entry?.id !== entryId || !entry.start) {
       return createErrorResponse("Entry start time is undefined", 400);
     }
 
@@ -48,9 +64,16 @@ async function handlePOST(request: NextRequest) {
     // must not leave the original shortened and then retry a changed split.
     await protectEntryWrite(request, session, entryId);
     const startTime = new Date(entry.start);
-    const endTime = isRunning ? new Date() : new Date(entry.stop);
+    const endTime = isRunning ? new Date(body.at ?? Date.now()) : new Date(entry.stop);
 
     const offsetMs = offsetMinutes * 60 * 1000;
+
+    const elapsed = endTime.getTime() - startTime.getTime();
+    if (typeof offsetMinutes !== "number" || !Number.isFinite(offsetMs) ||
+        !Number.isFinite(elapsed) || elapsed < 0 || offsetMs > elapsed ||
+        (isRunning && endTime.getTime() > Date.now() + 60_000)) {
+      return failure(createErrorResponse("Invalid split time.", 400));
+    }
 
     // Check if this is a negative split (extending beyond the end)
     const isNegativeSplit = offsetMinutes < 0;
@@ -74,6 +97,7 @@ async function handlePOST(request: NextRequest) {
       const newEndTime = new Date(splitPoint);
 
       const updateBody = { stop: newEndTime.toISOString() };
+      beforeWrite = false;
       const updateResponse = await togglFetch(
         `https://track.toggl.com/api/v9/workspaces/${workspaceId}/time_entries/${entryId}`,
         {
@@ -92,7 +116,10 @@ async function handlePOST(request: NextRequest) {
         if (updateResponse.status === 401) {
           return createErrorResponse("Session expired - please reauthenticate", 401);
         }
-        throw new Error(`Failed to update original entry.`);
+        if ([400, 403, 404, 422].includes(updateResponse.status)) {
+          return createErrorResponse("Toggl rejected the split time or source entry.", updateResponse.status);
+        }
+        throw new Error("Failed to update original entry.");
       }
 
       updatedEntry = await updateResponse.json();
@@ -130,6 +157,7 @@ async function handlePOST(request: NextRequest) {
     }
 
 
+    beforeWrite = false;
     const createResponse = await togglFetch(
       `https://track.toggl.com/api/v9/workspaces/${workspaceId}/time_entries`,
       {
@@ -144,7 +172,11 @@ async function handlePOST(request: NextRequest) {
     );
 
     if (!createResponse.ok) {
-
+      // Once the source was shortened, even a rejected create is a partial
+      // save. Keep the child for recovery instead of discarding the preview.
+      if (!isNegativeSplit) {
+        return createErrorResponse("The original entry was shortened, but the second entry was not saved.", 502);
+      }
       if (createResponse.status === 401) {
         return createErrorResponse("Session expired - please reauthenticate", 401);
       }
@@ -161,8 +193,11 @@ async function handlePOST(request: NextRequest) {
         : `Split into 2 parts with ${offsetMinutes} minutes offset from ${isReverse ? "start" : "end"}`,
     });
   } catch (error) {
-    if (error instanceof TrackingError) throw error;
-    if (error instanceof TogglRateLimitError) return error.response();
+    if (error instanceof TrackingError) {
+      if (!beforeWrite || error.status === 409) throw error;
+      return failure(createErrorResponse(error.message, error.status, error.code));
+    }
+    if (error instanceof TogglRateLimitError) return failure(error.response());
 
     if (error instanceof Error) {
       if (error.message === "Toggl session token is required") {
@@ -179,9 +214,7 @@ async function handlePOST(request: NextRequest) {
       }
     }
 
-    return createErrorResponse(
-      error instanceof Error ? error.message : "Failed to split time entry"
-    );
+    return failure(createErrorResponse("Failed to split time entry"));
   }
 }
 

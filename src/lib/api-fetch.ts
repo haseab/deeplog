@@ -149,6 +149,9 @@ async function performApiFetch(input: string | URL | Request, init?: RequestInit
     });
     notifiedUntil = error.retryAt;
   }
+  if (response.headers.get("x-deeplog-split") === "not-applied") {
+    throw Object.assign(error, { definitive: true });
+  }
   throw error;
 }
 

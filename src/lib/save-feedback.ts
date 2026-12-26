@@ -52,7 +52,9 @@ export class EntrySaveError extends Error {
  }
 }
 export function rememberResponseFailure(response:Response,message:string,data?:unknown){
- failures.set(response,new EntrySaveError(message,response.status,responseFailure(response.status,data).code));
+ const code = response.headers.get("x-deeplog-split") === "not-applied"
+   ? "DEEPLOG_CREATE_NOT_APPLIED" : responseFailure(response.status,data).code;
+ failures.set(response,new EntrySaveError(message,response.status,code));
 }
 /** Preserve the failure captured at the network boundary instead of generic handlers. */
 export function saveResponseError(response:Response,fallback="The change was not saved."){return failures.get(response)??new Error(responseFailure(response.status,null).message||fallback);}
