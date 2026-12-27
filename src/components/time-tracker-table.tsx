@@ -2833,7 +2833,7 @@ function OwnerController({
 
   // Track last selection direction for toggle behavior
   const lastSelectionDirectionRef = React.useRef<"up" | "down" | null>(null);
-  const pendingCreateEntryIdsRef = React.useRef<Set<number>>(new Set());
+  const pendingCreateEntryIdsRef = React.useRef(new Map<number,string>());
   const deletedEntryIdsRef = React.useRef(new Set<number>());
   const pendingEntryToastControllersRef = React.useRef<
     Map<number, { submit: () => boolean; cancel: () => boolean }>
@@ -3181,7 +3181,7 @@ function OwnerController({
     const wire=prior?.value?.description;
     if(wire && isEncryptedDescription(wire) && decryptDescription(wire,key,entry.id)===entry.description)return wire;
     return encryptDescription(entry.description,key,entry.id);
-  },releaseDeviceProtection,id=>syncQueueRef.current.hasPendingOperations(id));
+  },releaseDeviceProtection,id=>syncQueueRef.current.hasPendingOperations(id),id=>pendingCreateEntryIdsRef.current.get(id));
 
   const { cancelSplitPreview } = deviceProtections;
   const previewTimerRecovery=(row:ProtectedVersion,at:string,choice:"local"|"saved"="local")=>{
@@ -5779,7 +5779,7 @@ function OwnerController({
       focusDescription: boolean = true,
       startOverride?: string,
       onSaved?: () => void,
-      beforeQueue?: (entry:TimeEntry)=>(()=>void)|void,
+      beforeQueue?: (entry:TimeEntry,requestId:string)=>(()=>void)|void,
       sharePair?:string
     ) => {
       console.log("========== START NEW TIME ENTRY ==========");
@@ -5823,9 +5823,9 @@ function OwnerController({
       };
       // A caller can require a durable recovery copy before any optimistic
       // state, transition lease or delayed request is installed.
-      const releaseRecovery=beforeQueue?.(queuedEntry);
+      const releaseRecovery=beforeQueue?.(queuedEntry,saveRequestId);
       const clearSharePreview = sharePair ? previewSharedStart(sharePair, tempId) : undefined;
-      pendingCreateEntryIdsRef.current.add(tempId);
+      pendingCreateEntryIdsRef.current.set(tempId,saveRequestId);
       auditTimer("create-requested", tempId, { temporary: true, running: isRunning });
       recordSyncDiagnostic({event:"timeline.create-preview",entryId:tempId,fields:{running:isRunning,hasStartOverride:startOverride!==undefined}});
       const releaseTransition=protectEntryTransition([tempId,...runningEntries.map(entry=>entry.id)]);
@@ -9530,7 +9530,7 @@ function OwnerController({
             const stop = input.minutes === null ? undefined : new Date().toISOString();
             const start = stop ? new Date(Date.parse(stop) - input.minutes! * 60000).toISOString() : undefined;
             mobileToday();
-            const preserve=(queued:TimeEntry)=>{
+            const preserve=(queued:TimeEntry,requestId:string)=>{
               let protectedDescription=queued.description;
               if(encryption.isE2EEEnabled&&!isEncryptedDescription(protectedDescription)){
                 const secret=encryption.getSessionKey();
@@ -9538,7 +9538,7 @@ function OwnerController({
                 protectedDescription=encryptDescription(protectedDescription,secret,queued.id);
               }
               const namespace=`${browserTrackingBackend()}:${bulkAccount}`;
-              const protectedRow=captureProtection(namespace,queued.id,entryVersion({...queued,description:protectedDescription}),null);
+              const protectedRow=captureProtection(namespace,queued.id,entryVersion({...queued,description:protectedDescription}),null,undefined,requestId);
               return ()=>{const latest=localProtections(namespace).find(row=>row.id===protectedRow.id&&row.state==="active");if(latest)resolveLocal(namespace,latest);};
             };
             startNewTimeEntry(input.description, project?.name ?? "No Project", project?.color ?? "#6b7280", availableTags.filter(tag => input.tagIds.includes(tag.id)).map(tag => tag.name), stop, false, start,undefined,preserve,input.pair);

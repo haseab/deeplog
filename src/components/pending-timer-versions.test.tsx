@@ -516,3 +516,33 @@ it("keeps duplicate interrupted starts off the timeline and settles all copies w
  expect(localProtections(namespace).filter(r=>r.state==="active")).toHaveLength(0);
  expect(writes()).toHaveLength(0);
 });
+
+it.each([true,false])("retires a verified 59ms creation across reload without recreating it (still present: %s)",async present=>{
+ namespace="deeplog:17:31";localStorage.setItem("toggl_session_token","deeplog-storage");
+ const receipt={...saved,start:"2026-01-01T10:00:00.100Z",stop:"2026-01-01T10:00:00.159Z",duration:0};
+ const row={...draft({...receipt,id:-81,duration:-1},receipt),dispatched:true,creationUncertain:false,createRequestId:crypto.randomUUID()};
+ putProtection(namespace,row);
+ api.mockImplementation(async url=>url.includes("/requests?")?Response.json({entry:present?receipt:null,original:receipt}):
+   present?Response.json(receipt):Response.json({code:"DEEPLOG_ENTRY_MISSING"},{status:404}));
+ const {sync,render}=await mount([row]);
+ expect(sync.resolve).toHaveBeenCalledWith(row);
+ await act(async()=>render());
+ expect(desktop()).toHaveLength(0);
+ expect(writes()).toHaveLength(0);
+});
+
+it("allows explicit recovery of a later edit to a confirmed missing creation with a fresh key",async()=>{
+ namespace="deeplog:17:31";localStorage.setItem("toggl_session_token","deeplog-storage");
+ const row={...draft({...value,id:-81,duration:-1},saved),dispatched:true,creationUncertain:false,createRequestId:crypto.randomUUID()};
+ putProtection(namespace,row);
+ api.mockImplementation(async(url,init)=>init?.method?Response.json({...value,id:83}):url.includes("/requests?")?Response.json({entry:null}):Response.json({code:"DEEPLOG_ENTRY_MISSING"},{status:404}));
+ await mount([row]);
+ expect(document.body.textContent).toContain("The saved entry is missing");
+ expect(writes()).toHaveLength(0);
+ await choose();
+ expect(writes()).toHaveLength(1);
+ expect(writes()[0][0]).toBe("/api/time-entries");
+ expect(new Headers(writes()[0][1].headers).get("x-deeplog-request-id")).not.toBe(row.createRequestId);
+ expect(JSON.parse(writes()[0][1].body)).toMatchObject({description:value.description,duration:3600});
+ expect(desktop()).toHaveLength(0);
+});

@@ -57,6 +57,7 @@ export async function protectionStore(session: SessionApiSetup) {
           for (const row of batch) {
             const entry = row.entryId<0 && row.createRequestId?receipts[row.createRequestId]:saved.find(entry=>entry.id === row.entryId);
             if (!entry || !row.value) continue;
+            if (row.entryId < 0 && row.base && row.base.id > 0 && row.base.id !== entry.id) continue;
             const applied=row.entryId<0 && row.createRequestId
               ? matchesCreationReceipt(row.value,entryVersion(entry),receipts[row.createRequestId]?.boundedStart===true)
               : savedIntent(row.base,row.value,entryVersion(entry));

@@ -18,7 +18,8 @@ it.each(["toggl", "deeplog"])("reads queued desktop edits when the %s POST can s
   const timeEntriesRef = { current: [] as TimeEntry[] };
   const writes: Record<string, unknown>[] = [];
   const commits: (() => Promise<void>)[] = [];
-  const pendingCreates = { current: new Set<number>() };
+  const pendingCreates = { current: new Map<number,string>() };
+  const requestIds: (string|null)[] = [];
   const context = {
     protectEntryTransition: () => () => {},
     traceSaveStage: () => () => {},
@@ -48,6 +49,7 @@ it.each(["toggl", "deeplog"])("reads queued desktop edits when the %s POST can s
     queueEntryMutation: (_message: string, _id: number, _undo: unknown, commit: () => Promise<void>) => commits.push(commit),
     apiFetch: async (_url: string, init: RequestInit) => {
       const body = JSON.parse(init.body as string);
+      requestIds.push(new Headers(init.headers).get("x-deeplog-request-id"));
       writes.push(body);
       if (writes.length === 1) await gate;
       return Response.json({ id: writes.length, ...body, duration: body.stop ? 1 : -1 });
@@ -65,7 +67,8 @@ it.each(["toggl", "deeplog"])("reads queued desktop edits when the %s POST can s
     expect(context.setSelectedCell).toHaveBeenCalledWith({ rowIndex: 0, cellIndex: 1 });
     const secondId = timeEntriesRef.current[0].id;
     const second = commits[1]();
-    expect(pendingCreates.current.has(secondId)).toBe(true);
+    const secondKey = pendingCreates.current.get(secondId);
+    expect(secondKey).toBeTruthy();
     start("Third", undefined, undefined, undefined, undefined, false);
     const stoppedSecond = timeEntriesRef.current.find(entry => entry.id === secondId)!;
     timeEntriesRef.current = timeEntriesRef.current.map(entry => entry.id === secondId ? { ...entry, description: "Updated while queued" } : entry);
@@ -84,6 +87,8 @@ it.each(["toggl", "deeplog"])("reads queued desktop edits when the %s POST can s
     expect(context.updateMobileStart).toHaveBeenCalledExactlyOnceWith(
       "example-account", 1, expect.objectContaining({ description: "First" })
     );
+    expect(requestIds[1]).toBe(secondKey);
+    expect(requestIds[0]).not.toBe(secondKey);
     expect(writes[1]).toMatchObject({ stop: stoppedSecond.stop, description: "Updated while queued" });
     expect(timeEntriesRef.current.filter(entryState.isRunningTimeEntry)).toHaveLength(1);
   } finally { release(); vi.useRealTimers(); }

@@ -313,3 +313,25 @@ it("retires another browser's clock and rounded stop only against a confirmed st
  await synchronizeProtections();
  expect(discarded).toEqual([clock.id,stop.id]);
 });
+
+it("keeps the first start identity and zero duration when the next start follows 59ms later", async () => {
+  cloud();
+  const start = "2026-01-01T10:00:00.100Z", stop = "2026-01-01T10:00:00.159Z";
+  const requestId = crypto.randomUUID();
+  const first = captureProtection(namespace, -81, { ...value, id: -81, start }, null, undefined, requestId);
+  expect(first.createRequestId).toBe(requestId);
+  captureProtection(namespace, -82, { ...value, id: -82, start: stop }, null);
+  // The preview was retired before the delayed create reached the transport.
+  resolveLocal(namespace, first);
+  const op = reserveProtectedWrite("/api/time-entries", {
+    method: "POST", headers: { "x-deeplog-client-entry": "-81", "x-deeplog-request-id": requestId },
+    body: JSON.stringify({ start, stop, description: value.description }),
+  });
+  const request = await op.prepare();
+  expect(new Headers(request.headers).get("x-deeplog-request-id")).toBe(requestId);
+  const active = localProtections(namespace).filter(row => row.state === "active");
+  expect(active.find(row => row.createRequestId === requestId)).toMatchObject({
+    entryId: -81, value: { id: -81, start, stop, duration: 0 },
+  });
+  expect(active.find(row => row.entryId === -82)?.value?.stop).toBeNull();
+});

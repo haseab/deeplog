@@ -2,7 +2,7 @@ import { providerReceipt } from "@/lib/device-sync/provider-steps";
 import { togglFetch } from "@/lib/toggl-fetch";
 import { setupSessionApi } from "../session-utils";
 import type { NextRequest } from "next/server";
-import { trackingRoute, trackingStore } from "@/lib/tracking/runtime";
+import { trackingRoute, trackingSession, trackingStore } from "@/lib/tracking/runtime";
 import { uuidPattern } from "@/lib/device-sync/model";
 
 /** Resolve a lost creation response using the authenticated owner's durable receipt. */
@@ -35,10 +35,12 @@ export const GET=trackingRoute(async(request:NextRequest)=>{
   // A draft may have changed after its first send. Recover its actual initial
   // values separately from the current saved row, which may already be stopped.
   let original;
-  if(entry?.workspace_id){
-    const receipts=await store.rpc("tracking_creation_results",{p_workspace:entry.workspace_id,p_keys:[requestId]}) as Record<string,typeof entry & {boundedStart?:boolean}>;
+  // A deleted row still has a durable receipt. Never replay its original create.
+  const workspace = entry?.workspace_id ?? (!entry && receipt.entry_id ? (await trackingSession())?.workspaceId : undefined);
+  if(workspace){
+    const receipts=await store.rpc("tracking_creation_results",{p_workspace:workspace,p_keys:[requestId]}) as Record<string,typeof entry & {boundedStart?:boolean}>;
     const created=receipts[requestId.toLowerCase()];
-    if(created?.id===entry.id)original=created.boundedStart?{...created,stop:null,duration:-1}:created;
+    if(created && created.id===receipt.entry_id)original=created.boundedStart?{...created,stop:null,duration:-1}:created;
   }
   return Response.json({entry,original},{headers:{"Cache-Control":"no-store"}});
 });

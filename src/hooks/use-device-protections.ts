@@ -15,7 +15,7 @@ import { forgetFailedEdit, isFailedEdit, rememberFailedEdit, journalDamaged, bas
 import { entryVersion, type ProtectedVersion, type SharedProtection } from "@/lib/device-sync/model";
 import { choosePendingBatch, synchronizeProtections, sharedPendingVersions, claimPendingVersion, discardPendingVersion, PROTECTIONS_CHANGED, setProtectionAccount, sharedProtections, protectionLedger } from "@/lib/device-sync/transport";
 
-export function useDeviceProtections(account: string, entries: TimeEntry[], statuses: Map<number,SyncStatus>, encode: (entry: TimeEntry) => string, release?: (id:number) => void, hasDependents?: (id:number) => boolean) {
+export function useDeviceProtections(account: string, entries: TimeEntry[], statuses: Map<number,SyncStatus>, encode: (entry: TimeEntry) => string, release?: (id:number) => void, hasDependents?: (id:number) => boolean, creationKey?: (id:number) => string|undefined) {
   const [versions,setVersions]=React.useState<ProtectedVersion[]>([]);
   const [remoteVersions,setRemoteVersions]=React.useState<ProtectedVersion[]>([]);
   const [remote,setRemote]=React.useState<SharedProtection[]>([]);
@@ -27,7 +27,7 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
   const checkingRef=React.useRef(false);
   const seen=React.useRef(new Map<number,{signature:string;rendered?:ReturnType<typeof entryVersion>}>());
   const published=React.useRef(new Map<string,string>());
-  const live=React.useRef({account,encode,release,statuses,hasDependents});live.current={account,encode,release,statuses,hasDependents};
+  const live=React.useRef({account,encode,release,statuses,hasDependents,creationKey});live.current={account,encode,release,statuses,hasDependents,creationKey};
   const namespace=account?`${browserTrackingBackend()}:${account}`:"";
   React.useLayoutEffect(()=>{setUnavailable(true);setProtectionAccount(account);selectBaselineAccount(namespace);seen.current.clear();setRemoteVersions([]);setRemote([]);published.current.clear();},[account,namespace]);
   const refresh=React.useCallback(()=>{
@@ -71,7 +71,7 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
         if(seen.current.get(id)?.signature===signature)continue;
         const previous=localProtections(namespace).find(d=>d.state==="active"&&d.device===syncDevice()&&d.writer===syncWriter()&&d.entryId===id&&!d.queuedWrite);
         const rendered=entry?entryVersion({...entry,description:live.current.encode(entry)}):undefined;
-        if(rendered)captureProtection(namespace,id,rendered,previous?.base??baseline(id),seen.current.get(id)?.rendered);
+        if(rendered)captureProtection(namespace,id,rendered,previous?.base??baseline(id),seen.current.get(id)?.rendered,live.current.creationKey?.(id));
         else if(baseline(id))captureProtection(namespace,id,null,baseline(id));
         seen.current.set(id,{signature,rendered});
       }

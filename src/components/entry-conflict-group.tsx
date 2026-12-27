@@ -10,7 +10,7 @@ import { PendingTimerTableRow } from "./pending-timer-table-row";
 import { ConflictChoice } from "./conflict-choice";
 import { TableRow, TableCell } from "./ui/table";
 
-export type ConflictSnapshot = { saved: EntryVersion[]; current: EntryVersion | null };
+export type ConflictSnapshot = { missingIds?:number[]; saved: EntryVersion[]; current: EntryVersion | null };
 type Props = {
   rows: ProtectedVersion[]; projects: Project[]; tags: Tag[]; timeZone: string;
   competingStarts:boolean; comparisonKey:string; initialSnapshot?:ConflictSnapshot|null; fullscreen?: boolean; table?: boolean; busy: boolean; error?: string;
@@ -122,14 +122,15 @@ export function EntryConflictGroup({rows,competingStarts,comparisonKey,projects,
   }
   const onDiscard=!conflict&&!choosing?()=>void discardPending():undefined;
   const issue=loadError||error;
-  const notice=<>{!snapshot&&!loadError&&<p role="status">Loading entries…</p>}{issue&&<p role="alert">{issue}</p>}{loadError&&<button type="button" className="mt-1 underline" onClick={reload}>Try again</button>}</>;
+  const missing=!!snapshot?.missingIds?.length && !!rows[0]?.value && !conflict && !issue;
+  const notice=<>{missing&&<p role="status">The saved entry is missing. Choose Save entry to create a new copy or Discard to leave it deleted.</p>}{!snapshot&&!loadError&&<p role="status">Loading entries…</p>}{issue&&<p role="alert">{issue}</p>}{loadError&&<button type="button" className="mt-1 underline" onClick={reload}>Try again</button>}</>;
   const cards=<section aria-label={conflict?"Conflicting time entries":"Unsaved time entry"} data-entry-conflict-group className={`overflow-hidden rounded-xl border ${conflict?"border-amber-500/40":"border-border"} bg-card`}>
     {conflict&&<div className="border-b border-amber-500/15 px-4 py-3 text-xs">{heading}</div>}
     <div className="divide-y divide-amber-500/15">{candidates.map(candidate=><div key={candidate.key} className="conflict-entry" data-conflict-candidate={candidate.key}>
       <PendingTimerRow value={candidate.value} projects={projects} tags={tags} timeZone={timeZone} label={candidate.label} showSeconds={showSeconds}/>
       {!choosing&&<div className="flex justify-end px-3 pb-2" data-desktop-recovery-actions><ConflictChoice onDiscard={candidate.row?onDiscard:undefined} grouped conflict={conflict} busy={choosing||busy} disabled={disabled||!!candidate.row&&!candidate.row.value} onChoose={()=>void select(candidate.row,candidate.key)}/></div>}
     </div>)}</div>
-    {(!snapshot||issue)&&<div className="border-t px-4 py-3 text-sm text-muted-foreground">{notice}</div>}
+    {(!snapshot||issue||missing)&&<div className="border-t px-4 py-3 text-sm text-muted-foreground">{notice}</div>}
   </section>;
   if(!table)return cards;
   return <>
@@ -141,6 +142,6 @@ export function EntryConflictGroup({rows,competingStarts,comparisonKey,projects,
     {candidates.map((candidate,index)=><PendingTimerTableRow key={candidate.key} protectionId={candidate.row?.id} value={candidate.value} projects={projects} tags={tags} timeZone={timeZone} fullscreen={fullscreen} label={candidate.label} busy={false} conflict={conflict} grouped showSeconds={showSeconds} edge={conflict&&index===candidates.length-1?"last":undefined}
       onDiscard={candidate.row?onDiscard:undefined} onUse={choosing?undefined:()=>{if(!disabled)void select(candidate.row,candidate.key);}} choiceDisabled={disabled||!!candidate.row&&!candidate.row.value}/>) }
     {conflict&&<TableRow aria-hidden className="hidden md:table-row border-0 hover:bg-transparent"><TableCell colSpan={9} className="h-3 p-0"/></TableRow>}
-    {(!snapshot||issue)&&<TableRow className="hidden md:table-row"><TableCell colSpan={9} className="whitespace-normal px-4 py-2 text-sm text-muted-foreground">{notice}</TableCell></TableRow>}
+    {(!snapshot||issue||missing)&&<TableRow className="hidden md:table-row"><TableCell colSpan={9} className="whitespace-normal px-4 py-2 text-sm text-muted-foreground">{notice}</TableCell></TableRow>}
   </>;
 }
