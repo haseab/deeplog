@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { triggerToastSubmit, triggerUndo } from "./src/lib/toast";
+import { PairMonitor } from "./src/components/together";
 import { readVisiblePair } from "./src/lib/together";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -641,4 +642,28 @@ it("keeps a local review recoverable until its Undo window ends", async () => {
     expect(sharedReviews(pair)).toEqual([]);
     expect(fetcher).not.toHaveBeenCalled();
   } finally { cleanup(); setPair(null); }
+});
+
+it("keeps the sharing dialog open until the last entry is marked reviewed", async () => {
+  vi.useFakeTimers();
+  fetcher.mockResolvedValueOnce(Response.json({
+    connected: true, pair: "test-pair", entries: [],
+    expires: new Date(Date.now() + 60000),
+    reviews: [1, 2].map(source => ({
+      operation: String(source), source, kind: "save", fields: [], started: new Date(),
+    })),
+  }));
+  await act(async () => root.render(<PairMonitor />));
+  act(() => { window.dispatchEvent(new Event("deeplog-shared-session")); });
+  const dialog = () => document.querySelector('[role="dialog"]');
+  const buttons = () => Array.from(dialog()!.querySelectorAll("button"))
+    .filter(button => button.textContent === "Mark reviewed");
+  expect(buttons()).toHaveLength(2);
+  act(() => buttons()[0].click());
+  expect(dialog()?.textContent).toContain("Entry 2");
+  expect(dialog()?.textContent).not.toContain("Entry 1");
+  expect(buttons()).toHaveLength(1);
+  act(() => buttons()[0].click());
+  expect(dialog()).toBeNull();
+  act(() => { triggerUndo(); triggerUndo(); });
 });

@@ -114,7 +114,11 @@ function SharedReviewDialog({state}: {state:Pair}) {
             });
             if(success) await acknowledgeReview(state,item);
           })}>Send my current fields</Button>}
-          <Button size="sm" variant="outline" disabled={busy} onClick={()=>{ markReviewed(state,item); setKey(""); setError(""); setOpen(false); }}>Mark reviewed</Button>
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => {
+            markReviewed(state, item);
+            setError("");
+            if (reviews.length === 1 && !state.reauthenticate) setOpen(false);
+          }}>Mark reviewed</Button>
         </div>
       </div>)}
       {error && <p role="alert" className="text-destructive">{error}</p>}
