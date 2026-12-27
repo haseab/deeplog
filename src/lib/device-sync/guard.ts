@@ -3,8 +3,8 @@ import type { SessionApiSetup } from "@/app/api/time-entries/session-utils";
 import { TrackingError } from "@/lib/tracking/runtime";
 import { protectionStore } from "./server";
 import { conflictGroups, isInterruptedStart } from "./conflict-groups";
-import { changedFields, isRunningClockPreview, type EditField } from "./saved-version";
-import { uuidPattern } from "./model";
+import { matchesCreationReceipt, changedFields, isRunningClockPreview, type EditField } from "./saved-version";
+import { entryVersion, uuidPattern, type EntryVersion } from "./model";
 import { diagnosticIdentity, recordOperationDecision } from "../tracking/operation-diagnostics";
 const unknownDevice = "00000000-0000-4000-8000-000000000000";
 /** Legacy clients are also checked. Missing device headers do not bypass protection. */
@@ -63,7 +63,10 @@ export async function protectEntryWrite(request: NextRequest, session: SessionAp
     // the original for review and never replay its request or infer success.
     if (starting && entryId === null) {
       for (const draft of starts) {
-        if (draft.dispatched && draft.creationUncertain && draft.createRequestId &&
+        // A pre-dispatch rejection is also independent. Missing flags
+        // are a live publication, not proof of rejection.
+        const rejected = draft.dispatched === false && draft.creationUncertain === false;
+        if ((rejected || (draft.dispatched && draft.creationUncertain)) && draft.createRequestId &&
             draft.createRequestId !== request.headers.get("x-deeplog-request-id") &&
             !draft.base && draft.value?.id === draft.entryId && draft.value.stop === null &&
             draft.value.duration < 0 &&
@@ -98,7 +101,33 @@ export async function protectEntryWrite(request: NextRequest, session: SessionAp
   if (blockers.length) {
     throw new TrackingError("This timer has a pending version on another device. Review Pending timers before changing it.",409,"DEEPLOG_PENDING_VERSION");
   }
+  const requestId = request.headers.get("x-deeplog-request-id");
+  // Bind cleanup to the revision inspected BEFORE the upstream write.
+  // A later draft, even from the same device, must survive this response.
+  const settleCreation = store.isToggl && starting && selected && selected.entryId === null &&
+    requestId && uuidPattern.test(requestId) ? async (created: EntryVersion) => {
+      try {
+        const { versions } = await store.pending("list", device);
+        const row = versions.find(item => item.id === selected.id);
+        if (!row || row.device !== device || row.version !== selected.version ||
+            row.createRequestId !== requestId || row.entryId >= 0 || row.base ||
+            !row.value || row.value.id !== row.entryId || row.value.stop !== null ||
+            Date.parse(row.value.start) !== Date.parse(intent.start)) return;
+        // Toggl truncates the submitted instant to whole seconds.
+        const saved = entryVersion(created);
+        if (Date.parse(saved.start) === Math.floor(Date.parse(intent.start) / 1000) * 1000)
+          saved.start = intent.start;
+        if (!matchesCreationReceipt(row.value, saved, false)) return;
+        // The RPC checks both snapshot and ledger versions under lock.
+        await store.pending("discard", device, [], { id: row.id, version: row.version });
+        recordOperationDecision({ reason: "toggl-creation-settled" });
+      } catch {
+        // Never turn a confirmed creation into a retryable failure.
+        recordOperationDecision({ reason: "toggl-creation-cleanup-deferred" });
+      }
+    } : undefined;
   return {
+    ...(settleCreation ? { settleCreation } : {}),
     ...(verifyCurrent ? { verifyCurrent: true } : {}),
     _deeplog_device:device,
     ...(id && !unpublished ? {_deeplog_protection:id} : {}),

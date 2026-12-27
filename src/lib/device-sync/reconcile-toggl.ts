@@ -2,13 +2,13 @@ import type { SessionApiSetup } from "@/app/api/time-entries/session-utils";
 import { togglFetch } from "@/lib/toggl-fetch";
 import { TogglRateLimitError } from "@/lib/toggl-rate-limit";
 import { serializeTimerStart } from "@/lib/serialize-timer-start";
-import { entryVersion, validVersion } from "./model";
+import { entryVersion, validVersion, type EntryVersion } from "./model";
 import { expectedTiming } from "./guard";
 import { TrackingError } from "@/lib/tracking/runtime";
 
 /** Explicit session-key recovery. Toggl has no atomic stop-and-save or receipts.
  * Never replay either write, and retain the local version on any partial result. */
-export async function reconcileToggl(session:SessionApiSetup,body:Record<string,unknown>) {
+export async function reconcileToggl(session:SessionApiSetup,body:Record<string,unknown>,settleCreation?:(created:EntryVersion)=>Promise<void>) {
   return serializeTimerStart(session.userId,async()=>{
     let saveAttempted=false;
     const headers={Accept:"application/json",Authorization:`Bearer ${session.sessionToken}`,"Content-Type":"application/json"};
@@ -45,6 +45,7 @@ export async function reconcileToggl(session:SessionApiSetup,body:Record<string,
       saveAttempted=true;
       const createdEntry=await write(id,id===null?{...desired,workspace_id:session.workspaceId,user_id:session.userId,created_with:"DeepLog",duration:-Math.floor(Date.parse(body.start as string)/1000)}:desired);
       if(createdEntry.stop!==null)throw new TrackingError("Toggl did not confirm a running timer. Your local copy is retained.");
+      if (id === null) await settleCreation?.(createdEntry);
       return Response.json({createdEntry,stoppedEntry},{headers:{"Cache-Control":"no-store"}});
     }catch(error){
       if(error instanceof TogglRateLimitError)return error.response();
