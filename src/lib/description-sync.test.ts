@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { needsDescriptionUpload, compareDescription, acknowledgeDraft, refreshDescriptionConflict, resolveEditedDescription, type DescriptionDraft } from "./description-sync";
+import { sameDescription, needsDescriptionUpload, compareDescription, acknowledgeDraft, refreshDescriptionConflict, resolveEditedDescription, type DescriptionDraft } from "./description-sync";
 
 test("three-way comparison never overwrites a changed remote description", () => {
   assert.equal(compareDescription("original", "mine", "original"), "upload");
@@ -167,8 +167,30 @@ test("equal decoded descriptions adopt the saved representation without losing a
   assert.equal(acknowledgeDraft(shown, shown, check.remote, decode).status, "synced");
   assert.equal(refreshDescriptionConflict(shown, shown, check, () => { throw Error("locked"); }).status, "conflict");
   assert.equal(refreshDescriptionConflict(shown, shown, { ...check, deleted: true }, decode).status, "conflict");
-  assert.equal(refreshDescriptionConflict(shown, shown, { ...check, remote: "b:notes " }, decode).status, "conflict");
+  assert.equal(refreshDescriptionConflict(shown, shown, { ...check, remote: "b:notes " }, decode).status, "synced");
   const newer = { ...shown, revision: 2, local: "c:changed" };
   assert.equal(refreshDescriptionConflict(newer, shown, check, decode), newer);
   assert.equal(acknowledgeDraft(newer, shown, check.remote, decode).local, newer.local);
+});
+
+test("only trailing ordinary spaces are insignificant after decoding", () => {
+  const decode = (value: string) => value;
+  const text = "first\nsecond";
+  assert.equal(sameDescription(text + " ", text, 3, decode), true);
+  assert.equal(sameDescription(text, text + "  ", 3, decode), true);
+  for (const other of [" " + text, "first \nsecond", text + "\n", text + "\t", text + "!", undefined]) {
+    assert.equal(sameDescription(text, other, 3, decode), false);
+  }
+  assert.equal(sameDescription("locked ", "locked", 3, () => { throw new Error("locked"); }), false);
+  assert.equal(compareDescription("base", "edit", "base "), "conflict");
+});
+
+test("a save can confirm stripped spaces without consuming newer typing", () => {
+  const sent = { ...draft, local: "notes " };
+  const decode = (value: string) => value;
+  const saved = acknowledgeDraft(sent, sent, "notes", decode);
+  assert.equal(saved.status, "synced");
+  assert.equal(saved.local, "notes");
+  const newer = { ...sent, local: "notes  ", revision: 2 };
+  assert.equal(acknowledgeDraft(newer, sent, "notes", decode).status, "local");
 });

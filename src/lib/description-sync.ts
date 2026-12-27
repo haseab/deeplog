@@ -80,7 +80,10 @@ export function acknowledgeDraft(current: DescriptionDraft, sent: DescriptionDra
   if (current.key !== sent.key) return current;
   // A conflict can appear in another tab while this request is in flight.
   // The returned value is evidence of success only for text it actually matches.
-  const matched = current.local === remote || !!decode && sameDescription(current.local, remote, current.entryId, decode);
+  // A space typed during an earlier save may be the start of another word.
+  const sameEdit = current.revision === sent.revision && current.local === sent.local;
+  const matched = current.local === remote ||
+    !!decode && sameDescription(current.local, remote, current.entryId, decode, sameEdit);
   return {
     ...current,
     local: matched ? remote : current.local,
@@ -107,12 +110,15 @@ export function prepareDescriptionUpload(draft: DescriptionDraft): DescriptionDr
   };
 }
 
-// Compare only within this entry, after authenticated decryption. Never trim,
-// case-fold, compare placeholders or infer equality from a failed unlock.
+// Compare only within this entry, after authenticated decryption. Ignore only
+// ordinary spaces at the very end. Keep the server's write precondition exact.
 export function sameDescription(local: string, remote: string | undefined, id: number,
-  decode: (value: string, id: number) => string) {
+  decode: (value: string, id: number) => string, ignoreTrailingSpaces = true) {
   if (remote === undefined) return false;
   if (remote === local) return true;
-  try { return decode(local, id) === decode(remote, id); }
-  catch { return false; }
+  try {
+    const left = decode(local, id);
+    const right = decode(remote, id);
+    return left === right || (ignoreTrailingSpaces && left.replace(/ +$/, "") === right.replace(/ +$/, ""));
+  } catch { return false; }
 }
