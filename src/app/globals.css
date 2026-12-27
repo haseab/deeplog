@@ -62,6 +62,7 @@
 }
 
 :root {
+  --shared-entry-accent: linear-gradient(to right, rgb(20 184 166 / 45%) 2px, rgb(20 184 166 / 8%) 2px);
   --radius: 0.75rem;
   --background: oklch(0.99 0.003 90);
   --foreground: oklch(0.25 0.01 20);
@@ -98,6 +99,7 @@
 }
 
 .dark {
+  --shared-entry-accent: linear-gradient(to right, rgb(20 184 166 / 22%) 2px, rgb(20 184 166 / 3%) 2px);
   --background: oklch(0.16 0.01 240);
   --foreground: oklch(0.94 0.005 80);
   --card: oklch(0.24 0.01 240);
@@ -351,9 +353,6 @@
 }
 
 /* The mobile swipe surface covers its row. Keep hover and selection colors underneath. */
-tr[data-shared-entry], [data-mobile-current-entry-id][data-shared-entry] {
-  --shared-entry-accent: linear-gradient(to right, rgb(20 184 166 / 22%) 2px, rgb(20 184 166 / 3%) 2px);
-}
 @media (min-width: 768px) {
   tr[data-shared-entry] { background-image: var(--shared-entry-accent); }
 }
