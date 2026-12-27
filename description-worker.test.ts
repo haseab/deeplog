@@ -160,6 +160,15 @@ it("clears a persisted false conflict automatically without opening review or wr
   expect(host.querySelector('[role="dialog"]')).toBeNull();
 });
 
+it("clears trailing spaces on a persisted conflict after a fresh read without writing", async () => {
+  memory.drafts.set(key, { ...draft(), local: remote + "  " });
+  await mount();
+  await waitForUI(() => expect(memory.drafts.get(key)?.status).toBe("synced"), { timeout: 4000 });
+  expect(memory.drafts.get(key)).toMatchObject({ local: remote, base: remote });
+  expect(reads).toBe(1);
+  expect(writes).toBe(0);
+});
+
 it("preserves a real conflict, then clears it read-only after reconnect when Toggl matches", async () => {
   remote = "different remote edit";
   memory.drafts.set(key, draft());
