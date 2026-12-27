@@ -1,4 +1,5 @@
 "use client";
+import { onAppBackground } from "@/lib/app-background";
 import { recoverOperations } from "@/lib/device-sync/recover-operations";
 import * as React from "react";
 import { connectionLost } from "@/lib/offline-writes";
@@ -13,7 +14,7 @@ import { changedFields, savedIntent } from "@/lib/device-sync/saved-version";
 import { browserTrackingBackend } from "@/lib/tracking-backend";
 import { forgetFailedEdit, isFailedEdit, rememberFailedEdit, journalDamaged, baseline, captureProtection, localProtections, resolveLocal, syncDevice, syncWriter, selectBaselineAccount, PROTECTIONS_DIRTY } from "@/lib/device-sync/local";
 import { entryVersion, type ProtectedVersion, type SharedProtection } from "@/lib/device-sync/model";
-import { choosePendingBatch, synchronizeProtections, sharedPendingVersions, claimPendingVersion, discardPendingVersion, PROTECTIONS_CHANGED, setProtectionAccount, sharedProtections, protectionLedger } from "@/lib/device-sync/transport";
+import { choosePendingBatch, flushPendingProtections, synchronizeProtections, sharedPendingVersions, claimPendingVersion, discardPendingVersion, PROTECTIONS_CHANGED, setProtectionAccount, sharedProtections, protectionLedger } from "@/lib/device-sync/transport";
 
 export function useDeviceProtections(account: string, entries: TimeEntry[], statuses: Map<number,SyncStatus>, encode: (entry: TimeEntry) => string, release?: (id:number) => void, hasDependents?: (id:number) => boolean, creationKey?: (id:number) => string|undefined) {
   const [versions,setVersions]=React.useState<ProtectedVersion[]>([]);
@@ -218,12 +219,24 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
     };
     const settled=(event:Event)=>{const {entryId,queuedWrite}=(event as CustomEvent<{entryId:number;queuedWrite?:boolean}>).detail;if(!queuedWrite){seen.current.delete(entryId);live.current.release?.(entryId);}refresh();};
     const visible=()=>{if(document.visibilityState==="visible")void run();};
-    const localChanged=()=>{refresh();visible();};
+    const flush = () => {
+      if (disposed || !navigator.onLine) return;
+      // Failures leave the journal intact for the next foreground sync.
+      void flushPendingProtections(namespace).catch(() => {
+        if (!disposed) setUnavailable(true);
+      });
+    };
+    const stopBackground = onAppBackground(flush);
+    const localChanged=()=>{
+      refresh();
+      if (document.visibilityState === "hidden") flush();
+      else visible();
+    };
     const timer=setInterval(()=>void run(),10000);
     window.addEventListener("deeplog-protection-settled",settled);window.addEventListener(PROTECTIONS_CHANGED,changed);window.addEventListener(PROTECTIONS_DIRTY,localChanged);
     window.addEventListener("online",visible);window.addEventListener("focus",visible);window.addEventListener("storage",storageChanged);
     document.addEventListener("visibilitychange",visible);refresh();void run();
-    return()=>{ auditTimer("lifecycle", undefined, { reason: "disposed" }); for (const event of ["online","offline","focus"]) window.removeEventListener(event,lifecycle); document.removeEventListener("visibilitychange",lifecycle); disposed=true;controller.abort();clearInterval(timer);window.removeEventListener("deeplog-protection-settled",settled);window.removeEventListener(PROTECTIONS_CHANGED,changed);window.removeEventListener(PROTECTIONS_DIRTY,localChanged);window.removeEventListener("online",visible);window.removeEventListener("focus",visible);window.removeEventListener("storage",storageChanged);document.removeEventListener("visibilitychange",visible);};
+    return()=>{ stopBackground(); auditTimer("lifecycle", undefined, { reason: "disposed" }); for (const event of ["online","offline","focus"]) window.removeEventListener(event,lifecycle); document.removeEventListener("visibilitychange",lifecycle); disposed=true;controller.abort();clearInterval(timer);window.removeEventListener("deeplog-protection-settled",settled);window.removeEventListener(PROTECTIONS_CHANGED,changed);window.removeEventListener(PROTECTIONS_DIRTY,localChanged);window.removeEventListener("online",visible);window.removeEventListener("focus",visible);window.removeEventListener("storage",storageChanged);document.removeEventListener("visibilitychange",visible);};
   },[account,namespace,refresh]);
   React.useEffect(() => {
     if (checkKey) window.dispatchEvent(new Event(PROTECTIONS_DIRTY));

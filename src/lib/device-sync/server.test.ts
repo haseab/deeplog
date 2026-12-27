@@ -306,6 +306,16 @@ describe("Toggl timer boundaries with another browser's pending edit", () => {
     return pending;
   }
 
+  it("allows a later verified switch past a rejected creation without deleting or replaying it", async () => {
+    const pending = publishUnconfirmedStart();
+    pending.dispatched = false;
+    pending.creationUncertain = false;
+    expect((await switchTimer()).status).toBe(201);
+    expect(mock.upstream.mock.calls[0][0]).toMatch(/\/current$/);
+    expect(mock.upstream.mock.calls.filter(([,init])=>init.method==="POST")).toHaveLength(1);
+    expect(mock.rpc.mock.calls.every(([,args])=>["inspect","list"].includes(args.p_operation))).toBe(true);
+  });
+
   it("creates only the later timer on an idle account and preserves the uncertain draft", async () => {
     publishUnconfirmedStart();
     mock.upstream.mockResolvedValueOnce(Response.json(null));
@@ -393,4 +403,48 @@ it("retires only proven stopped creations with a legacy running duration",async(
  mock.native.mockResolvedValue({config:{ownerId:"00000000-0000-4000-8000-000000000096"},client:{rpc:mock.rpc},rpc:async()=>({[row.createRequestId]:entry})});
  const response=await pendingList(request("tracking/pending-versions",laptop));
  expect((await response.json()).versions).toEqual([edited,distinct,differentStop,differentId,durationEdit]);
+});
+
+describe("Toggl start confirmed after departure", () => {
+  const key = crypto.randomUUID();
+  const start = "2026-01-01T10:00:00.713Z";
+  const snapshot = {
+    id, device:phone, version:1, state:"active" as const, entryId:-1, base:null,
+    value:{...value,id:-1,start}, createRequestId:key, updatedAt:1,
+  };
+  function setup(latest = snapshot, failCleanup = false) {
+    let active = true;
+    mock.rpc.mockImplementation(async (name, args) => {
+      if (name === "tracking_provider_step") return {data:{phase:args.p_phase}};
+      if (name === "tracking_pending_versions") {
+        if (args.p_operation === "discard") {
+          if (failCleanup) return {error:{code:"P0001"}};
+          active = false;
+        }
+        return {data:{versions:active ? [latest] : [],claimed:null}};
+      }
+      return {data:{ledger:id,sequence:1,devices:[],versions:active ? [sharedMetadata(snapshot)] : []}};
+    });
+    mock.upstream.mockImplementation(async (_url, init) => Response.json(init.method==="POST" ? value : null));
+    return startTimer(request("time-entries", phone, undefined, {start,description:value.description},
+      {"x-deeplog-request-id":key,"x-deeplog-protection-id":id}));
+  }
+  it("releases only the confirmed revision without waiting for the browser, allowing another device to start",async()=>{
+    expect((await setup()).status).toBe(201);
+    expect(mock.rpc).toHaveBeenCalledWith("tracking_pending_versions",expect.objectContaining({
+      p_operation:"discard",p_id:id,p_device:phone,p_version:1,
+    }));
+    expect((await startTimer(request("time-entries", laptop, undefined, {start:"2026-01-01T11:00:00Z"}))).status).toBe(201);
+  });
+  it("preserves newer, edited or unrelated drafts",async()=>{
+    for(const change of [{version:2},{createRequestId:crypto.randomUUID()},{value:{...snapshot.value,description:"Later"}}]){
+      expect((await setup({...snapshot,...change})).status).toBe(201);
+    }
+    expect(mock.rpc.mock.calls.some(([,args])=>args.p_operation==="discard")).toBe(false);
+  });
+  it("does not replay a successful write on a cleanup race",async()=>{
+    expect((await setup(snapshot,true)).status).toBe(201);
+    expect(mock.upstream.mock.calls.filter(([,init])=>init.method==="POST")).toHaveLength(1);
+    expect(mock.rpc.mock.calls.some(([,args])=>args.p_operation==="discard")).toBe(true);
+  });
 });

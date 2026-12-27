@@ -10,7 +10,9 @@ const created={...current,id:43,description:body.description,start:body.start};
 const writes=()=>upstream.mock.calls.filter(([,init])=>init.method);
 beforeEach(()=>{upstream.mockReset();upstream.mockImplementation(async(url,init)=>Response.json(!init.method?current:init.method==="POST"?created:{...current,stop:body.stopped_at,duration:3600}));});
 it("checks the running timer, stops it at the decision time and creates once with Bearer session auth",async()=>{
- const response=await reconcileToggl(session,body);expect(response.status).toBe(200);
+ const settle = vi.fn();
+ const response=await reconcileToggl(session,body,settle);expect(response.status).toBe(200);
+ expect(settle).toHaveBeenCalledExactlyOnceWith(created);
  expect(await response.json()).toMatchObject({createdEntry:created,stoppedEntry:{id:41,stop:body.stopped_at}});
  expect(writes()).toHaveLength(2);
  expect(JSON.parse(writes()[0][1].body)).toEqual({stop:body.stopped_at});

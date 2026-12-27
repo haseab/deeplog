@@ -23,7 +23,7 @@ export const POST=trackingRoute(async(request:NextRequest)=>{
     const guarded=await protectEntryWrite(request,session,id,!store && id===null ? { start: body.start } : !store);
     const expected=expectedTiming(body);
     if(id!==null&&!expected)return Response.json({code:"DEEPLOG_CREATE_NOT_APPLIED",error:"Read the saved timer before choosing a local version."},{status:400});
-    if(!store)return reconcileToggl(session,{...body,entry_id:id});
+    if(!store)return reconcileToggl(session,{...body,entry_id:id},guarded.settleCreation);
     const desired={description:body.description,start:body.start,stop:null,project_id:body.project_id,tag_ids:body.tag_ids,...(expected?{_deeplog_expected:expected}:{})};
     const result=await store.rpc("tracking_reconcile_timer",{p_id:id,p_workspace:session.workspaceId,p_body:desired,p_key:trackingRequest.getStore()!.key,p_device:guarded._deeplog_device,p_protection:protection,p_current:current,p_stopped_at:body.stopped_at});
     return Response.json(result,{headers:{"Cache-Control":"no-store"}});

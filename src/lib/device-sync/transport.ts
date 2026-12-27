@@ -1,3 +1,4 @@
+import { timerKeepalive } from "./keepalive";
 import { redundantTogglPreview, stoppedCreation } from "./saved-version";
 import { ownsRestoredCopy } from "./edit-owner";
 import { rememberAction,forgetAction } from "./action-journal";
@@ -5,7 +6,7 @@ import { auditTimer } from "../timer-audit";
 import { traceSaveStage } from "../save-trace";
 import {pendingSnapshot,validSnapshot,snapshotContent} from "./snapshot";
 import { browserTrackingBackend, TRACKING_BACKEND_HEADER } from "@/lib/tracking-backend";
-import { isFailedEdit, rebaseProtection, journalDamaged, baseline, captureProtection, localProtections, putProtection, removeLocalProtection, syncDevice, syncWriter, baselineReadVersion, observeEntries, observeCurrent, resolveLocal } from "./local";
+import { PROTECTIONS_DIRTY, isFailedEdit, rebaseProtection, journalDamaged, baseline, captureProtection, localProtections, putProtection, removeLocalProtection, syncDevice, syncWriter, baselineReadVersion, observeEntries, observeCurrent, resolveLocal } from "./local";
 import { entryVersion, sharedMetadata, validLedger, type ProtectionLedger, type SharedProtection, type ProtectedVersion, validVersion } from "./model";
 import { readTimerResponse } from "./response";
 import { selectDeviceAcknowledgements } from "./acknowledged-writes";
@@ -54,8 +55,9 @@ async function performExchange(operation: "list" | "publish" | "resolve" | "ack"
   }
   const headers=new Headers({"x-toggl-session-token":selected.token??"",[TRACKING_BACKEND_HEADER]:selected.backend,"x-deeplog-device-id":syncDevice()});
   if(operation!=="list")headers.set("Content-Type","application/json");
+  const body = operation === "list" ? undefined : JSON.stringify({operation:operation==="publish"?"publish-pending":operation,rows:wire,...(operation==="publish"?{snapshots}:{}),sequence:nextSequence(namespace),...(acknowledgedLedger?{ledger:acknowledgedLedger}:{})});
   const response=await fetch("/api/tracking/protections",{method:operation==="list"?"GET":"POST",headers,
-    ...(operation!=="list"?{body:JSON.stringify({operation:operation==="publish"?"publish-pending":operation,rows:wire,...(operation==="publish"?{snapshots}:{}),sequence:nextSequence(namespace),...(acknowledgedLedger?{ledger:acknowledgedLedger}:{})})}:{}),cache:"no-store",signal:AbortSignal.timeout(20000)});
+    ...(body ? {body, keepalive:timerKeepalive(body)} : {}), cache:"no-store",signal:AbortSignal.timeout(20000)});
   if(selected!==context||selected.token!==localStorage.getItem("toggl_session_token")||selected.backend!==browserTrackingBackend())throw new Error("The timer account changed. Reopen this view.");
   if(operation==="publish" && response.status>=500 && selected.backend==="deeplog")
     throw new BackupUnavailable("Remote draft backup is temporarily unavailable.");
@@ -242,6 +244,29 @@ export async function claimPendingVersion(row:ProtectedVersion):Promise<Protecte
 }
 export async function discardPendingVersion(row:ProtectedVersion) {
  const selected=context;await queueProtectionWork(selected,()=>pendingExchange("discard",{id:row.id,version:row.version}));await exchangeProtections("list");
+}
+// One write-only pass. Never replay a timer action or start a reconciliation
+// cycle on page exit. Re-read after queued work so pagehide and visibility
+// changes cannot re-publish a settled copy or send another account's data.
+export function flushPendingProtections(namespace: string) {
+  const selected = context;
+  if (!selected || namespace !== protectionNamespace()) return Promise.resolve();
+  return queueProtectionWork(selected, async () => {
+    const current = () => context === selected && navigator.onLine &&
+      selected.token === localStorage.getItem("toggl_session_token") &&
+      selected.backend === browserTrackingBackend();
+    const own = () => localProtections(namespace).filter(row => row.device === syncDevice());
+    if (!current()) return;
+    const releases = own().filter(row => row.state === "resolved");
+    for (let i = 0; i < releases.length && current(); i += 100)
+      await performExchange("resolve", releases.slice(i, i + 100));
+    if (!current()) return;
+    const drafts = own().filter(row => row.state === "active" && !row.protectionInvalid &&
+      (row.sharedContent !== snapshotContent(row) ||
+        (row.dispatched === false && row.creationUncertain === false &&
+          !shared.some(record => record.id === row.id && record.version === row.version))));
+    if (drafts.length) await performExchange("publish", drafts);
+  });
 }
 export async function synchronizeProtections(resume?: (confirmed:(row:ProtectedVersion)=>boolean)=>Promise<void>) {
   if(!context)return;
@@ -462,7 +487,11 @@ export function reserveProtectedWrite(url: string, init: RequestInit) {
       const rejected=await response.clone().json().catch(()=>null);
       if(!entryId&&rejected?.code==="DEEPLOG_CREATE_NOT_APPLIED") {
         const latest=localProtections(namespace).find(d=>d.id===submitted.id);
-        if(latest?.state==="active"&&!latest.creationUncertain&&!latest.base)putProtection(namespace,{...latest,dispatched:false,version:latest.version+1});
+        if(latest?.state==="active"&&!latest.creationUncertain&&!latest.base) {
+          putProtection(namespace,{...latest,dispatched:false,version:latest.version+1});
+          if (document.visibilityState === "hidden")
+            window.dispatchEvent(new Event(PROTECTIONS_DIRTY));
+        }
       }
       if(!entryId&&rejected?.code!=="DEEPLOG_CREATE_NOT_APPLIED") {
         const latest=localProtections(namespace).find(d=>d.id===submitted.id);

@@ -48,6 +48,7 @@ it("records a definite rejected creation at the actual fetch boundary",async()=>
     return Response.json({error:"Pending version on another device",code:"DEEPLOG_CREATE_NOT_APPLIED"},{status:409});
   }));
   const response=await apiFetch("/api/time-entries",{method:"POST",body:JSON.stringify({start:value.start})});
+  expect(fetch).toHaveBeenCalledWith("/api/time-entries",expect.objectContaining({keepalive:true}));
   expect(response.status).toBe(409);expect(localProtections("toggl:17:31")[0].dispatched).toBe(false);
 });
 

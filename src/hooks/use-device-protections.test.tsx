@@ -3,7 +3,7 @@ import React,{act} from "react";
 import {createRoot,type Root} from "react-dom/client";
 import {afterEach,beforeEach,expect,it,vi} from "vitest";
 import {useDeviceProtections} from "./use-device-protections";
-import {isFailedEdit,rememberFailedEdit,putProtection,captureProtection,localProtections,observeEntries,selectBaselineAccount,syncDevice} from "@/lib/device-sync/local";
+import {resolveLocal,isFailedEdit,rememberFailedEdit,putProtection,captureProtection,localProtections,observeEntries,selectBaselineAccount,syncDevice} from "@/lib/device-sync/local";
 import {entryVersion,sharedMetadata,type SharedProtection} from "@/lib/device-sync/model";
 import {snapshotContent,pendingSnapshot} from "@/lib/device-sync/snapshot";
 import {exchangeProtections} from "@/lib/device-sync/transport";
@@ -55,7 +55,10 @@ it("suppresses settled shared echoes before and after local tombstone removal, w
  }));
  await act(async()=>{await output.checkSync();});
  expect(output.remoteVersions).toEqual([]);
+ // Keep the release local until the explicit sync, even with hidden flushing.
+ const online = vi.spyOn(navigator,"onLine","get").mockReturnValue(false);
  await act(async()=>{await output.resolve(row);});
+ online.mockRestore();
  expect(output.remoteVersions).toEqual([]);
  expect(localProtections(namespace).find(copy=>copy.id===row.id)?.state).toBe("resolved");
  await act(async()=>{await output.checkSync();});
@@ -320,4 +323,35 @@ it("does not journal the temporary start or predecessor stop during recovery", a
     await act(async()=>root.render(<Host entries={preview} statuses={new Map([[41,status],[-51,status]])}/>));
   await act(async()=>root.render(<Host entries={[value]} statuses={new Map()}/>));
   expect(localProtections(namespace).filter(row=>row.state==="active").map(row=>row.id)).toEqual([original.id]);
+});
+
+it("backs up on departure and releases a late confirmation while hidden without polling", async () => {
+  await act(async () => root.render(<Host entries={[value]} statuses={new Map()} />));
+  const fetcher = vi.mocked(fetch);
+  fetcher.mockClear();
+  const draft = captureProtection(namespace, -31, entryVersion({...value,id:-31}), null, undefined, crypto.randomUUID());
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+  await act(async () => {
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(new Event("pagehide"));
+  });
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(fetcher.mock.calls[0][1]).toMatchObject({method:"POST",keepalive:true});
+  expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body)).operation).toBe("publish-pending");
+  await act(async () => resolveLocal(namespace, draft));
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(fetcher.mock.calls[1][1]).toMatchObject({method:"POST",keepalive:true});
+  expect(JSON.parse(String(fetcher.mock.calls[1][1]?.body)).operation).toBe("resolve");
+  expect(localProtections(namespace)).toHaveLength(0);
+});
+
+it("retains a failed background release for later sync", async () => {
+  await act(async () => root.render(<Host entries={[value]} statuses={new Map()} />));
+  const draft = captureProtection(namespace, -32, entryVersion({...value,id:-32}), null);
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+  vi.mocked(fetch).mockRejectedValueOnce(new TypeError("Offline"));
+  await act(async () => resolveLocal(namespace, draft));
+  expect(localProtections(namespace)[0]).toMatchObject({id:draft.id,state:"resolved"});
+  await act(async () => window.dispatchEvent(new Event("pagehide")));
+  expect(localProtections(namespace)).toHaveLength(0);
 });

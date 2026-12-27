@@ -1,3 +1,4 @@
+import { timerKeepalive } from "./device-sync/keepalive";
 import { command, stageOperation, retireOperation } from "./device-sync/operation-store";
 import { readPair,mirrorSavedEntries,trackSharedWrite,setPair,refreshPair } from "./together";
 import { TRACKING_PUSH_ENABLED } from "./cross-device-sync";
@@ -87,7 +88,10 @@ async function performApiFetch(input: string | URL | Request, init?: RequestInit
       // A paired transform also verifies and writes the counterpart before replying.
       const paired = /\/time-entries\/(split|combine)$/.test(url) &&
         typeof protectedInit?.body === "string" && !!JSON.parse(protectedInit.body)._deeplog_pair;
-      protectedInit = { ...protectedInit, signal: writeSignal(caller, paired ? 45000 : undefined) };
+      // A request already in flight cannot opt into keepalive at pagehide.
+      protectedInit = { ...protectedInit,
+        keepalive: protectedInit?.keepalive ?? timerKeepalive(protectedInit?.body),
+        signal: writeSignal(caller, paired ? 45000 : undefined) };
     }
     try { result = await fetch(input instanceof Request ? input.clone() : input, protectedInit); finishNetwork?.("response", result.status); }
     catch(error) {

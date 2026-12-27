@@ -455,7 +455,7 @@ async function handlePOST(request: NextRequest) {
     const requireIdle = body._deeplog_require_idle === true;
     if (requireIdle && (nativeAction || previous_entry_id !== undefined))
       return rejectCreation("An independent start cannot replace another timer.", 400);
-    const { verifyCurrent, ...protection } = await protectEntryWrite(request, session, null,
+    const { verifyCurrent, settleCreation, ...protection } = await protectEntryWrite(request, session, null,
       (!hasStop || previous_entry_id !== undefined || requireIdle) ? { start } : false, nativeAction);
     if (typeof start !== "string" || !Number.isFinite(Date.parse(start)))
       return rejectCreation("A valid start time is required", 400);
@@ -643,6 +643,7 @@ async function handlePOST(request: NextRequest) {
       const createdEntry = await createResponse.json();
       if (!Number.isSafeInteger(createdEntry?.id) || createdEntry.id <= 0) throw new Error("Unconfirmed creation");
       await step("confirmed", createdEntry.id);
+      await settleCreation?.(createdEntry);
 
       return new Response(JSON.stringify({ createdEntry, stoppedEntry }), {
         status: 201,
