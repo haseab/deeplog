@@ -738,3 +738,65 @@ it("yields the description lock to a manual choice before scanning more conflict
   expect(sent.slice(0, 2)).toEqual(["/api/time-entries/4/description", "/api/time-entries/3/description"]);
   expect(memory.drafts.get(key)?.status).toBe("synced");
 });
+
+const reviewButton = (text: string) =>
+  [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === text)!;
+
+async function openLocalReview() {
+  memory.drafts.set(key, { ...draft(), status: "local", remote: undefined, updatedAt: 2 });
+  memory.drafts.set("1:2:4", { ...draft(), key: "1:2:4", entryId: 4, status: "local", remote: undefined });
+  await mount();
+  await waitForUI(() => expect(reviewButton("Review 2 descriptions")).toBeTruthy());
+  await React.act(async () => reviewButton("Review 2 descriptions").click());
+  expect(host.textContent).toContain("Not fetched yet");
+}
+
+it("retries only the selected local draft and advances after confirmation", async () => {
+  await openLocalReview();
+  const lock = vi.spyOn(navigator.locks, "request");
+  await React.act(async () => reviewButton("Retry sync").click());
+  expect(lock).toHaveBeenCalledWith(expect.any(String), { ifAvailable: false }, expect.any(Function));
+  expect(writes).toBe(1);
+  expect(memory.drafts.get(key)?.status).toBe("synced");
+  expect(memory.drafts.get("1:2:4")?.status).toBe("local");
+  expect(host.textContent).toContain("Entry 4");
+});
+
+it("offers both choices when retry finds a different description", async () => {
+  await openLocalReview();
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ description: "changed" }, { status: 409 })));
+  await React.act(async () => reviewButton("Retry sync").click());
+  expect(memory.drafts.get(key)).toMatchObject({ status: "conflict", remote: "changed", local: draft().local });
+  expect(host.querySelectorAll("[data-description-choice]")).toHaveLength(2);
+});
+
+it("explains offline retry and lets the user archive the draft without writing", async () => {
+  await openLocalReview();
+  Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+  await React.act(async () => reviewButton("Retry sync").click());
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("offline");
+  expect(memory.drafts.has(key)).toBe(true);
+  await React.act(async () => reviewButton("Move to recovery history").click());
+  expect(memory.history).toMatchObject([{ entryId: 3, local: draft().local }]);
+  expect(memory.drafts.has(key)).toBe(false);
+  expect(host.textContent).toContain("Entry 4");
+  expect(writes).toBe(0);
+});
+
+it("never retries a replacement revision that was not shown", async () => {
+  await openLocalReview();
+  memory.drafts.set(key, { ...memory.drafts.get(key)!, revision: 2, local: "later" });
+  await React.act(async () => reviewButton("Retry sync").click());
+  expect(writes).toBe(0);
+  expect(memory.drafts.get(key)).toMatchObject({ local: "later", status: "local" });
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("changed");
+});
+
+it("retains the draft and displays the server failure inside review", async () => {
+  await openLocalReview();
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ error: "Reconnect to sync" }, { status: 401 })));
+  await React.act(async () => reviewButton("Retry sync").click());
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("Reconnect to sync");
+  expect(memory.drafts.get(key)).toMatchObject({ status: "error", local: draft().local });
+  expect(reviewButton("Retry sync").disabled).toBe(false);
+});

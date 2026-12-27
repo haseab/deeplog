@@ -65,6 +65,7 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
   const choiceRefs = React.useRef<Partial<Record<"mine" | "toggl", HTMLButtonElement | null>>>({});
   const [selectedChoice, setSelectedChoice] = React.useState<"mine" | "toggl">("mine");
   const [merge, setMerge] = React.useState<string | null>(null);
+  const [reviewError, setReviewError] = React.useState("");
   const [busy, setBusy] = React.useState(false);
   const [historyIndex, setHistoryIndex] = React.useState(0);
   const navigationRevision = React.useRef(0);
@@ -318,6 +319,56 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
     void operation.run().catch(error => toast.error(error instanceof Error ? error.message : "Description sync failed"));
   }, [request, publish, decode]);
 
+  const uploadDraft = async (draft: DescriptionDraft, manual = false) => {
+    const active = draft.account;
+    const id = draft.entryId;
+    setSyncing(old => new Set(old).add(id));
+    try {
+      // The API reconciles an uncertain prior upload with its one fresh
+      // conflict read, instead of doing a separate review request first.
+      const snapshot = await changeDraft(draft.key, current => {
+        if (!current || current.status === "synced" || current.status === "conflict") return current;
+        if (manual) {
+          if (current.revision !== draft.revision || current.local !== draft.local) return current;
+          return prepareDescriptionUpload({ ...current, retryAt: undefined });
+        }
+        return needsDescriptionUpload(current) ? prepareDescriptionUpload(current) : current;
+      });
+      if (manual && snapshot && snapshot.status !== "synced" && (snapshot.revision !== draft.revision || snapshot.local !== draft.local))
+        throw new Error("This draft changed. Review the latest edit.");
+      if (!snapshot || !needsDescriptionUpload(snapshot)) return;
+      const result = await request(snapshot);
+      if (!result.deleted && typeof result.remote !== "string") throw new Error("The server did not confirm the description. Your draft is still here.");
+      if (result.conflict) {
+        await changeDraft(snapshot.key, current => {
+          if (!current || current.revision !== snapshot.revision || current.local !== snapshot.local ||
+              current.status === "synced") return current;
+          return {
+            ...current, status: "conflict", remote: result.remote, deleted: result.deleted,
+            deletionConfirmed: result.deletionConfirmed, matchingEntry: result.matchingEntry,
+            start: result.start ?? current.start, sent: undefined, uncertainUploads: undefined, error: undefined,
+          };
+        });
+      } else {
+        const acknowledged = await changeDraft(snapshot.key, current => current && acknowledgeDraft(current, snapshot, result.remote!, decode));
+        recordSyncDiagnostic({ event: "upload.acknowledged", account: active, entryId: id, requestId: result.requestId, ...draftDiagnostic(acknowledged),
+          fields: { ...draftDiagnostic(acknowledged).fields, uploadedRevision: snapshot.revision, newerEditPresent: acknowledged?.revision !== snapshot.revision,
+            remoteMatchesCurrentLocal: result.remote === acknowledged?.local }, texts: { ...draftDiagnostic(acknowledged).texts, uploaded: snapshot.local, returned: result.remote } });
+        notifySynced(id, result.remote!);
+      }
+    } catch (error) {
+      await changeDraft(draft.key, current => current && current.status !== "conflict" && current.status !== "synced" && (!manual || current.revision === draft.revision) ? { ...current, status: "error", connectionLost: connectionLost(error),
+        attempts: (current.attempts ?? 0) + 1, retryAt: error instanceof TogglRateLimitError ? error.retryAt : Date.now() + Math.min(300000, 30000 * 2 ** (current.attempts ?? 0)), error: connectionLost(error) ? "Waiting for a connection" : error instanceof Error ? error.message : "Waiting to retry" } : current);
+      if (manual || error instanceof TogglRateLimitError) throw error;
+    } finally {
+      setSyncing(old => { const next = new Set(old); next.delete(id); return next; });
+      await publish();
+      // An edit can arrive while this upload owns the lock; its timer may
+      // already have fired. Explicitly drain that newer revision next.
+      if ((await listDrafts(active)).some(d => d.status === "local")) schedule();
+    }
+  };
+
   work.current = async () => {
     const active = accountRef.current;
     if (!active || !timelineReady.current || !navigator.onLine || (!navigator.locks && browserTrackingBackend()!=="deeplog") || togglRetryAt(tokenRef.current) > Date.now()) return;
@@ -347,34 +398,7 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
             return;
           }
           if (!needsDescriptionUpload(draft) || failedDrafts.current.has(draft.entryId) || active !== accountRef.current) return;
-          const id = draft.entryId;
-          setSyncing(old => new Set(old).add(id));
-          try {
-            // The API reconciles an uncertain prior upload with its one fresh
-            // conflict read, instead of doing a separate review request first.
-            const snapshot = await changeDraft(draft.key, current => current && needsDescriptionUpload(current) ? prepareDescriptionUpload(current) : current);
-            if (!snapshot || !needsDescriptionUpload(snapshot)) return;
-            const result = await request(snapshot);
-            if (result.conflict) {
-              await changeDraft(snapshot.key, current => current && ({ ...current, status: "conflict", remote: result.remote, deleted: result.deleted, deletionConfirmed: result.deletionConfirmed, start: result.start ?? current.start, sent: undefined, uncertainUploads: undefined, error: undefined }));
-            } else {
-              const acknowledged = await changeDraft(snapshot.key, current => current && acknowledgeDraft(current, snapshot, result.remote!, decode));
-              recordSyncDiagnostic({ event: "upload.acknowledged", account: active, entryId: id, requestId: result.requestId, ...draftDiagnostic(acknowledged),
-                fields: { ...draftDiagnostic(acknowledged).fields, uploadedRevision: snapshot.revision, newerEditPresent: acknowledged?.revision !== snapshot.revision,
-                  remoteMatchesCurrentLocal: result.remote === acknowledged?.local }, texts: { ...draftDiagnostic(acknowledged).texts, uploaded: snapshot.local, returned: result.remote } });
-              notifySynced(id, result.remote!);
-            }
-          } catch (error) {
-            await changeDraft(draft.key, current => current && current.status !== "conflict" ? { ...current, status: "error", connectionLost: connectionLost(error),
-              attempts: (current.attempts ?? 0) + 1, retryAt: error instanceof TogglRateLimitError ? error.retryAt : Date.now() + Math.min(300000, 30000 * 2 ** (current.attempts ?? 0)), error: connectionLost(error) ? "Waiting for a connection" : error instanceof Error ? error.message : "Waiting to retry" } : current);
-            if (error instanceof TogglRateLimitError) throw error;
-          } finally {
-            setSyncing(old => { const next = new Set(old); next.delete(id); return next; });
-            await publish();
-            // An edit can arrive while this upload owns the lock; its timer may
-            // already have fired. Explicitly drain that newer revision next.
-            if ((await listDrafts(active)).some(d => d.status === "local")) schedule();
-          }
+          await uploadDraft(draft);
         });
         if (!acquired) return;
       }
@@ -519,6 +543,7 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
   };
   const openDraft = React.useCallback(async (id: number, mode: "single" | "queue" = "single") => {
     recordSyncDiagnostic({ event: "review.opened", account: accountRef.current, entryId: id, fields: { mode, tabId: owner.current } });
+    setReviewError("");
     setReviewMode(mode); setSelectedChoice("mine"); setSelected(id); setHistory(null); setMerge(null); void navigateToEntry(id);
     const draft = drafts.get(id);
     if (draft?.status === "conflict" && navigator.onLine) {
@@ -557,25 +582,69 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
     document.addEventListener("keydown", handle, true);
     return () => document.removeEventListener("keydown", handle, true);
   }, [busy, pending, selected, openDraft]);
+  const advanceReview = (id: number) => {
+    const next = pending.find(d => {
+      const current = draftsRef.current.get(d.entryId);
+      return d.entryId !== id && current && current.status !== "synced";
+    });
+    if (reviewMode === "queue" && next) void openDraft(next.entryId, "queue");
+    else { setSelected(null); setMerge(null); }
+  };
   const retry = async (draft: DescriptionDraft) => {
-    if (failedDrafts.current.has(draft.entryId)) {
-      await save(draft.entryId, draft.base, draft.local);
-    } else {
-      await changeDraft(draft.key, current => current && ({ ...current, retryAt: undefined }));
-      await work.current();
+    if (reviewing.current) return;
+    reviewing.current = true;
+    setBusy(true);
+    setReviewError("");
+    try {
+      if (failedDrafts.current.has(draft.entryId)) {
+        await save(draft.entryId, draft.base, draft.local, false, undefined, draft.start);
+        if (failedDrafts.current.has(draft.entryId)) return;
+        draft = draftsRef.current.get(draft.entryId) ?? draft;
+      }
+      if (!navigator.locks && browserTrackingBackend() !== "deeplog")
+        throw new Error("This browser cannot coordinate saves. Copy your draft before switching browsers.");
+      // Wait for the current upload, then check only the selected revision.
+      // The timeline may still be loading or paused on a mobile resume.
+      await withDraftLock(draft.account, false, async () => {
+        if (draft.account !== accountRef.current) throw new Error("Account changed. Reopen the draft.");
+        if (!navigator.onLine) throw new Error("You’re offline. Reconnect and retry. Your draft is still here.");
+        const wait = togglRetryAt(tokenRef.current) - Date.now();
+        if (wait > 0) throw new Error(`Toggl paused sync. Try again in ${Math.ceil(wait / 1000)} seconds.`);
+        if (draft.status === "conflict") {
+          const check = await request(draft, true);
+          const updated = await changeDraft(draft.key, current => current && refreshDescriptionConflict(current, draft, check, decode));
+          if (updated?.status === "synced") notifySynced(draft.entryId, updated.local);
+          await publish();
+        } else await uploadDraft(draft, true);
+      });
+      if (draft.account !== accountRef.current) return;
+      const current = draftsRef.current.get(draft.entryId);
+      if (!current || current.status === "synced") advanceReview(draft.entryId);
+      else if (current.status !== "conflict") setReviewError("A newer edit is waiting to sync. Review it and retry.");
+    } catch (error) {
+      setReviewError(error instanceof Error ? error.message : "Sync failed. Your draft is still here.");
+    } finally {
+      reviewing.current = false;
+      setBusy(false);
     }
   };
   const selectedDraft = selected === null ? undefined : drafts.get(selected);
   React.useEffect(() => {
     if (selected === null || busy) return;
+    if (!selectedDraft?.status || selectedDraft.status === "synced") {
+      setSelected(null);
+      setMerge(null);
+      return;
+    }
     // Editors can have a focus request queued for the current frame.
     const frame = requestAnimationFrame(() => (selectedDraft?.deleted ? reviewRef.current : choiceRefs.current.mine ?? reviewRef.current)?.focus());
     return () => cancelAnimationFrame(frame);
   }, [selected, selectedDraft?.status, selectedDraft?.deleted, selectedDraft?.remote, busy]);
   const safeDecode = (text: string | undefined, id: number) => { try { return decode(text ?? "", id); } catch { return "Unlock encryption to view this description."; } };
-  const resolve = async (choice: "mine" | "toggl" | "complete",shownDraft=selectedDraft,inline=false) => {
+  const resolve = async (choice: "mine" | "toggl" | "complete" | "archive",shownDraft=selectedDraft,inline=false) => {
     if (!shownDraft || reviewing.current || busy || (!navigator.locks && browserTrackingBackend()!=="deeplog")) {if(inline)throw new Error(!navigator.locks?"This browser cannot coordinate the review. Keep your draft open and try again in a supported browser.":"Another description review is in progress. Try again when it finishes.");return;}
-    if (choice !== "complete") setSelectedChoice(choice);
+    if (choice === "mine" || choice === "toggl") setSelectedChoice(choice);
+    setReviewError("");
     reviewing.current = true;
     setBusy(true);
     recordSyncDiagnostic({ event: "review.choice", account: shownDraft.account, entryId: shownDraft.entryId,
@@ -588,7 +657,14 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
         if (shown.account !== accountRef.current || localStorage.getItem("toggl_session_token") !== tokenRef.current) throw new Error("Account changed; reopen the app before resolving drafts.");
         const latest = (await listDrafts(shown.account)).find(d => d.key === shown.key);
         if (!latest || latest.revision !== shown.revision) throw new Error("Your local draft changed. Review the updated comparison.");
-        if (choice === "complete") {
+        if (choice === "archive") {
+          await changeDraft(shown.key, current => {
+            if (!current || current.revision !== shown.revision || current.local !== shown.local ||
+                current.status !== shown.status || current.remote !== shown.remote || current.status === "synced")
+              throw new Error("Draft changed. Reopen it before archiving.");
+            return undefined;
+          }, { key: crypto.randomUUID(), account: shown.account, entryId: shown.entryId, local: shown.local, remote: shown.remote, at: Date.now() });
+        } else if (choice === "complete") {
           if (navigator.onLine) {
             const check = await request(shown, true, false);
             if (!check.deleted) {
@@ -628,11 +704,11 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
           if (updated?.status === "synced") notifySynced(shown.entryId, saved);
         }
       }));
+      if (choice === "archive") toast("Draft moved to recovery history in this browser.");
       if (choice === "complete") toast("Mismatch dismissed. Saved description kept in recovery history in this browser.");
-      const remaining = pending.filter(d => d.entryId !== shownDraft.entryId);
-      if (!inline && reviewMode === "queue" && remaining.length) void openDraft(remaining[0].entryId, "queue");
+      if (!inline) advanceReview(shownDraft.entryId);
       else { setSelected(null); setMerge(null); }
-    } catch (error) { if(inline)throw error;toast.error(error instanceof Error ? error.message : "Could not resolve conflict"); }
+    } catch (error) { if(inline)throw error;setReviewError(error instanceof Error ? error.message : "Could not resolve conflict");toast.error(error instanceof Error ? error.message : "Could not resolve conflict"); }
     finally {
       try { await publish(); }
       finally { reviewing.current = false; setBusy(false); schedule(); }
@@ -641,7 +717,7 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
   return <Context.Provider value={{ acknowledgeEntryDescription, resolveInline:async(id,choice)=>{const draft=drafts.get(id);if(!draft)throw new Error("This draft changed. Check the latest entry.");await resolve(choice,draft,true);}, account, drafts, syncing, save, decode, getDescription, hasPendingDescriptionToast, commit, open: id => { void openDraft(id); }, ready: !!account }}>
     <ReviewControlsContext.Provider value={reviewControls}>
     {children}
-    {overlayRoot && createPortal(<div role="group" aria-label="Local changes and recovery" className="fixed bottom-[calc(max(0.5rem,env(safe-area-inset-bottom))+7rem)] md:bottom-16 right-4 z-40 flex max-w-[calc(100vw-2rem)] max-h-32 flex-wrap items-center gap-2 overflow-auto rounded-md border bg-background p-2 shadow-sm">
+    {overlayRoot && createPortal(<div role="group" aria-label="Local changes and recovery" hidden={selected !== null || history !== null} className="fixed bottom-[calc(max(0.5rem,env(safe-area-inset-bottom))+7rem)] md:bottom-16 right-4 z-40 flex max-w-[calc(100vw-2rem)] max-h-32 flex-wrap items-center gap-2 overflow-auto rounded-md border bg-background p-2 shadow-sm">
       <div ref={setReviewControls} className="contents" />
       {storageError && <span role="alert" className="max-w-xs text-xs text-destructive">Not saved: {storageError}</span>}
       {pending.length > 0 && <Button variant="outline" size="sm" disabled={busy} onClick={() => void openDraft(pending[0].entryId, "queue")}>
@@ -668,7 +744,7 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
       }
     }}>
         <button aria-label="Close review" disabled={busy} className="absolute right-4 top-4" onClick={() => { setSelected(null); navigationRevision.current++; }}><X className="h-4 w-4" /></button>
-        <h2 id="description-review-title" className="pr-6 text-lg font-semibold">{selectedDraft?.matchingEntry && selectedDraft.deleted ? "Found a matching entry" : selectedDraft?.deleted ? "Time entry not found" : selectedDraft?.status === "conflict" ? "Which description should Toggl keep?" : "Description saved on this device"}</h2>
+        <h2 id="description-review-title" className="pr-6 text-lg font-semibold">{selectedDraft?.matchingEntry && selectedDraft.deleted ? "Found a matching entry" : selectedDraft?.deleted ? "Time entry not found" : selectedDraft?.status === "conflict" && selectedDraft.remote !== undefined ? "Which description should Toggl keep?" : "Description saved on this device"}</h2>
         <p className="my-2 text-sm text-muted-foreground">{selectedDraft?.start && <>{new Date(selectedDraft.start).toLocaleString()} · </>}Entry {selected}</p>
         <Button variant="outline" size="sm" className="mb-3" disabled={busy} onClick={() => {
           void navigateToEntry(selected, true).then(located => {
@@ -681,7 +757,7 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
           <Button variant="outline" size="sm" disabled={busy || pending.findIndex(d => d.entryId === selected) < 0 || pending.findIndex(d => d.entryId === selected) >= pending.length - 1} onClick={() => void openDraft(pending[pending.findIndex(d => d.entryId === selected) + 1].entryId, "queue")}>Skip for now</Button>
         </div>}
         {selectedDraft && <>
-          {selectedDraft.error && <p role="alert" className="text-sm text-destructive">{selectedDraft.error}</p>}
+          {!busy && (reviewError || selectedDraft.error) && <p role="alert" className="text-sm text-destructive">{reviewError || selectedDraft.error}</p>}
           <p id="description-review-explanation" className="mb-4 text-sm text-muted-foreground">
             {selectedDraft.deleted
               ? selectedDraft.matchingEntry
@@ -689,9 +765,9 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
                 : selectedDraft.deletionConfirmed
                 ? "Toggl says this time entry was deleted. Your saved description is still here, but it cannot be synced to that entry."
                 : "Toggl cannot find this time entry. It may have been deleted or combined into another entry. Your saved description is still here, but there is no Toggl description to compare."
-              : selectedDraft.status === "conflict"
+              : selectedDraft.status === "conflict" && selectedDraft.remote !== undefined
                 ? "The same time entry has different descriptions on this device and in Toggl. Choose the text you want to keep. The other copy stays in recovery history in this browser."
-                : "Your description is saved in this browser. It will sync to Toggl when the entry is available and you are connected."}
+                : "Retry sync checks this entry and saves your draft if the description hasn’t changed. If it has, you can choose which version to keep."}
           </p>
           {selectedDraft.deleted ? <div className="space-y-4" aria-busy={busy}>
             <div className="rounded-lg border bg-muted/20 p-4">
@@ -733,9 +809,13 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
             })}
           </div>}
           {merge !== null && <div><label htmlFor="merged-description" className="text-sm font-medium">Merged description (Markdown)</label><textarea id="merged-description" autoFocus disabled={busy} value={merge} onChange={e => setMerge(e.target.value)} className="mt-2 min-h-32 w-full rounded-lg border bg-background p-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40" /></div>}
-          {selectedDraft.status !== "conflict" && !selectedDraft.deleted && <div className="flex justify-end gap-2">
-            <Button variant="ghost" size="sm" onClick={() => { try { setMerge(decode(selectedDraft.local, selectedDraft.entryId)); } catch (e) { toast.error((e as Error).message); } }}>Edit draft</Button>
-            {merge !== null ? <Button size="sm" onClick={() => void save(selectedDraft.entryId, selectedDraft.base, merge).then(() => setMerge(null))}>Save draft</Button> : <Button size="sm" disabled={busy || !account} onClick={() => void retry(selectedDraft)}>Retry sync</Button>}
+          {(selectedDraft.status !== "conflict" || selectedDraft.remote === undefined) && !selectedDraft.deleted && selectedDraft.status !== "synced" && <div className="flex flex-wrap justify-end gap-2">
+            <Button variant="ghost" size="sm" disabled={busy} onClick={() => { try { setMerge(decode(selectedDraft.local, selectedDraft.entryId)); } catch (e) { toast.error((e as Error).message); } }}>Edit draft</Button>
+            {merge !== null ? <Button size="sm" onClick={() => void save(selectedDraft.entryId, selectedDraft.base, merge).then(() => setMerge(null))}>Save draft</Button> : <Button size="sm" disabled={busy || !account} onClick={() => void retry(selectedDraft)}>{busy ? "Checking…" : "Retry sync"}</Button>}
+            {merge === null && !failedDrafts.current.has(selectedDraft.entryId) && <div className="w-full border-t pt-2 text-sm text-muted-foreground">
+              <Button variant="outline" size="sm" disabled={busy || (!navigator.locks && browserTrackingBackend() !== "deeplog")} onClick={() => void resolve("archive")}>Move to recovery history</Button>
+              <p className="mt-1">Stop syncing this draft and keep a copy in this browser. This won’t send a change to Toggl.</p>
+            </div>}
           </div>}
         </>}
     </section>}
