@@ -648,6 +648,11 @@ it("lightly marks changed time digits and Reset restores only the times", async 
  expect(start.parentElement!.getAttribute("data-time-changed")).toBe("true");expect(start.getAttribute("aria-description")).toBe("Changed from 00");
  expect(document.querySelector('[aria-label="End minutes"]')!.parentElement!.hasAttribute("data-time-changed")).toBe(false);
  expect(document.querySelector('[aria-label="Duration minutes"]')!.parentElement!.getAttribute("data-time-changed")).toBe("true");
+ await React.act(async () => start.focus());
+ for (const label of ["Move time block earlier by one minute", "Move time block later by one minute", "Edit dates", "Reset times"]) {
+   const button = document.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!;
+   expect(button.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))).toBe(false);
+ }
  await click("Reset times");
  expect(start.value).toBe("00");expect(document.querySelectorAll('[data-time-changed="true"]')).toHaveLength(0);
  expect(document.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("Keep this draft");expect(document.querySelector<HTMLButtonElement>('[aria-label="Reset times"]')!.disabled).toBe(true);
@@ -726,6 +731,12 @@ it("undoes description edits locally and leaves the saved entry untouched until 
   await React.act(async () => root.render(<MobileEntryCard {...p} />));
   await click("Edit entry");
   await change("Activity description", "Edited example notes");
+  const input = document.querySelector<HTMLTextAreaElement>("textarea")!;
+  await React.act(async () => input.focus());
+  for (const label of ["Clear description", "Undo description edit"]) {
+    const button = document.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!;
+    expect(button.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))).toBe(false);
+  }
   await click("Clear description");
   expect(document.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("");
   await click("Undo description edit");

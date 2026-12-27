@@ -1,5 +1,7 @@
 "use client";
 
+import { preserveInputFocus } from "./preserve-input-focus";
+
 import { MobileDescriptionCounter } from "./mobile-description-counter";
 import * as React from "react";
 import { ChevronDown, Tags, X, Undo2, Redo2 } from "lucide-react";
@@ -19,6 +21,7 @@ type DescriptionProps = Omit<React.ComponentProps<"textarea">, "ref" | "value" |
 /** One compact, growing description field for creating and editing entries. */
 export function MobileEntryDescription({ inputRef, value, onClear, onValueChange, onChange, onSelect, onClick, onPointerDown, onPointerUp, onPointerCancel, ...props }: DescriptionProps) {
   useMobileInputScroll(inputRef, value, true);
+  const keepFocus = preserveInputFocus(inputRef);
   const history = useTextHistory(value, onValueChange, inputRef);
   const taps = React.useRef({ time: 0, x: 0, y: 0, count: 0, pending: 0 });
   const down = React.useRef<{ time: number; x: number; y: number } | null>(null);
@@ -67,11 +70,11 @@ export function MobileEntryDescription({ inputRef, value, onClear, onValueChange
       className="block min-h-11 max-h-24 w-full resize-none overflow-y-auto rounded-xl border bg-background pl-3 pr-12 py-2.5 text-base leading-5 outline-none focus:ring-1 focus:ring-inset focus:ring-foreground/80" />
     {value && <button type="button" aria-label="Clear description" title="Clear description"
       className="absolute right-0 top-0 flex size-11 items-center justify-center rounded-xl text-muted-foreground hover:text-foreground"
-      onPointerDown={event => event.preventDefault()}
+      {...keepFocus}
       onClick={() => { history.rememberSelection(); onClear(); inputRef.current?.focus({ preventScroll: true }); }}><X aria-hidden="true" className="size-4"/></button>}
     {(history.canUndo || history.canRedo) && <div className="mt-1 flex justify-end gap-1" role="group" aria-label="Description edit history">
-      <button type="button" aria-label="Undo description edit" title="Undo (⌘Z / Ctrl+Z)" disabled={!history.canUndo} onPointerDown={event => event.preventDefault()} onClick={history.undo} className="flex min-h-11 items-center gap-1.5 rounded-lg px-3 text-sm text-foreground hover:bg-foreground/5 disabled:opacity-35"><Undo2 aria-hidden="true" className="size-4"/>Undo</button>
-      <button type="button" aria-label="Redo description edit" title="Redo (⌘⇧Z / Ctrl+Shift+Z)" disabled={!history.canRedo} onPointerDown={event => event.preventDefault()} onClick={history.redo} className="flex min-h-11 items-center gap-1.5 rounded-lg px-3 text-sm text-foreground hover:bg-foreground/5 disabled:opacity-35"><Redo2 aria-hidden="true" className="size-4"/>Redo</button>
+      <button type="button" aria-label="Undo description edit" title="Undo (⌘Z / Ctrl+Z)" disabled={!history.canUndo} {...keepFocus} onClick={history.undo} className="flex min-h-11 items-center gap-1.5 rounded-lg px-3 text-sm text-foreground hover:bg-foreground/5 disabled:opacity-35"><Undo2 aria-hidden="true" className="size-4"/>Undo</button>
+      <button type="button" aria-label="Redo description edit" title="Redo (⌘⇧Z / Ctrl+Shift+Z)" disabled={!history.canRedo} {...keepFocus} onClick={history.redo} className="flex min-h-11 items-center gap-1.5 rounded-lg px-3 text-sm text-foreground hover:bg-foreground/5 disabled:opacity-35"><Redo2 aria-hidden="true" className="size-4"/>Redo</button>
     </div>}
   </div>;
 }
