@@ -1,3 +1,4 @@
+import { providerSteps } from "@/lib/device-sync/provider-steps";
 import { serializeTimerStart } from "@/lib/serialize-timer-start";
 import { TRACKING_PUSH_ENABLED } from "@/lib/cross-device-sync";
 import { applyTimerAction } from "@/lib/device-sync/timer-action";
@@ -475,7 +476,28 @@ async function handlePOST(request: NextRequest) {
     if (previous_entry_id !== undefined && (!Number.isSafeInteger(previous_entry_id) || previous_entry_id <= 0))
       return rejectCreation("Invalid previous entry ID", 400);
 
+    const step = providerSteps(request, session, "start");
     return await serializeTimerStart(userId, async () => {
+      // If project_name is provided, find the project_id
+      let project_id: number | null | undefined = body.project_id;
+      if (project_id === undefined && project_name && project_name !== "No Project") {
+        const projectsResponse = await togglFetch(
+          `https://track.toggl.com/api/v9/workspaces/${workspaceId}/projects?page=1&per_page=200&active=true&only_me=true&sort_field=client_name&pinned=false`,
+          {
+            headers: {
+              Accept: "application/json",
+              Authorization: `Bearer ${sessionToken}`,
+            },
+          },
+        );
+
+        if (!projectsResponse.ok) return rejectCreation("Could not check the selected project.", projectsResponse.status);
+        const projects: Project[] = await projectsResponse.json();
+        const matchedProject = projects.find((p) => p.name === project_name);
+        if (!matchedProject) return rejectCreation("The selected project is unavailable.", 422);
+        project_id = matchedProject.id;
+      }
+
       let stoppedEntry: Record<string, unknown> | null = null;
 
       if (!nativeAction && (!hasStop || previous_entry_id !== undefined || requireIdle)) {
@@ -524,6 +546,8 @@ async function handlePOST(request: NextRequest) {
         if (currentEntry?.id) {
           if (!Number.isFinite(Date.parse(currentEntry.start)) || Date.parse(start) < Date.parse(currentEntry.start))
             return rejectCreation("The new timer cannot start before the previous timer", 409);
+          creationAttempted = true;
+          await step("begin", currentEntry.id);
           const stopResponse = await togglFetch(
             `https://track.toggl.com/api/v9/workspaces/${workspaceId}/time_entries/${currentEntry.id}`,
             {
@@ -541,33 +565,14 @@ async function handlePOST(request: NextRequest) {
             if (stopResponse.status === 401) {
               return createErrorResponse("Session expired - please reauthenticate", 401);
             }
-            const errorText = await stopResponse.text();
-            console.error("Stop entry error:", stopResponse.status, errorText);
+            console.error("Stop entry error:", stopResponse.status);
             throw new Error("Failed to stop current time entry");
           }
           stoppedEntry = await stopResponse.json().catch(() => null);
-        }
-      }
-
-      // If project_name is provided, find the project_id
-      let project_id: number | null | undefined = body.project_id;
-      if (project_id === undefined && project_name && project_name !== "No Project") {
-        const projectsResponse = await togglFetch(
-          `https://track.toggl.com/api/v9/workspaces/${workspaceId}/projects?page=1&per_page=200&active=true&only_me=true&sort_field=client_name&pinned=false`,
-          {
-            headers: {
-              Accept: "application/json",
-              Authorization: `Bearer ${sessionToken}`,
-            },
-          },
-        );
-
-        if (projectsResponse.ok) {
-          const projects: Project[] = await projectsResponse.json();
-          const matchedProject = projects.find((p) => p.name === project_name);
-          if (matchedProject) {
-            project_id = matchedProject.id;
-          }
+          if (!stoppedEntry || stoppedEntry.id !== currentEntry.id || typeof stoppedEntry.stop !== "string" ||
+              Math.floor(Date.parse(stoppedEntry.stop)/1000) !== Math.floor(Date.parse(start)/1000))
+            throw new Error("Unconfirmed predecessor stop");
+          await step("updated", currentEntry.id);
         }
       }
 
@@ -613,6 +618,7 @@ async function handlePOST(request: NextRequest) {
 
       // Create the new time entry using Toggl API
       creationAttempted = true;
+      await step("creating");
       const createResponse = await togglFetch(
         `https://track.toggl.com/api/v9/workspaces/${workspaceId}/time_entries`,
         {
@@ -630,12 +636,13 @@ async function handlePOST(request: NextRequest) {
         if (createResponse.status === 401) {
           return createErrorResponse("Session expired - please reauthenticate", 401);
         }
-        const errorText = await createResponse.text();
-        console.error("Create API error:", createResponse.status, errorText);
+        console.error("Create API error:", createResponse.status);
         throw new Error("Failed to create time entry in Toggl");
       }
 
       const createdEntry = await createResponse.json();
+      if (!Number.isSafeInteger(createdEntry?.id) || createdEntry.id <= 0) throw new Error("Unconfirmed creation");
+      await step("confirmed", createdEntry.id);
 
       return new Response(JSON.stringify({ createdEntry, stoppedEntry }), {
         status: 201,
@@ -643,7 +650,7 @@ async function handlePOST(request: NextRequest) {
       });
     });
   } catch (error) {
-    if (error instanceof TrackingError) return creationAttempted
+    if (error instanceof TrackingError) return creationAttempted || error.code === "DEEPLOG_CHECK_RECEIPT"
       ? createErrorResponse(error.message,error.status)
       : rejectCreation(error.message,error.status);
     if (error instanceof TogglRateLimitError) return error.response();

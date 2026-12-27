@@ -26,6 +26,7 @@ export interface QueuedOperation {
   retryCount: number;
   timestamp: number;
   execute: (realId: number) => Promise<void>;
+  onBlocked?: (error: unknown) => void;
 }
 
 export interface OperationResult {
@@ -54,9 +55,7 @@ export class SyncQueueManager {
   // Map of entry ID -> sync status
   private syncStatusMap: Map<number, SyncStatus> = new Map();
 
-  // Retry configuration
-  private maxRetries = 3;
-  private baseRetryDelay = 1000; // 1 second
+  private readonly flushing = new Map<number, Promise<OperationResult[]>>();
 
   /**
    * Check if an ID is a temporary ID (negative number)
@@ -80,6 +79,7 @@ export class SyncQueueManager {
    * This also moves all queued operations from temp ID to real ID
    */
   registerIdMapping(tempId: number, realId: number): void {
+    if (tempId === realId) return;
     this.idMap.set(tempId, realId);
     if (this.isTempId(tempId) && realId > 0) this.createdKeys.set(realId, tempId);
 
@@ -91,7 +91,9 @@ export class SyncQueueManager {
         op.tempId = realId;
       });
       // Re-key the queue map to use real ID instead of temp ID
-      this.queue.set(realId, [...queuedOps,...(this.queue.get(realId)??[])]);
+      const destination = this.queue.get(realId);
+      if (destination && this.flushing.has(realId)) destination.push(...queuedOps);
+      else this.queue.set(realId, [...queuedOps,...(destination??[])]);
       this.queue.delete(tempId);
     }
 
@@ -109,149 +111,46 @@ export class SyncQueueManager {
    * Add an operation to the queue for a temp ID
    */
   queueOperation(operation: QueuedOperation): void {
-    const { tempId } = operation;
-
-    if (!this.queue.has(tempId)) {
-      this.queue.set(tempId, []);
-    }
-
-    const operations = this.queue.get(tempId)!;
-
-    // Merge/deduplicate operations where possible
-    const mergedOperations = this.mergeOperations(operations, operation);
-    this.queue.set(tempId, mergedOperations);
-
-    // Update sync status to pending
-    this.setSyncStatus(tempId, 'pending');
+    // Each callback owns its captured input. Merging payload objects without
+    // merging callbacks silently lost fields and commit notifications.
+    const id = this.getRealId(operation.tempId) ?? operation.tempId;
+    const operations = this.queue.get(id) ?? [];
+    operations.push(operation);
+    this.queue.set(id, operations);
+    this.setSyncStatus(id, "pending");
   }
 
-  /**
-   * Merge new operation with existing operations to avoid redundant API calls
-   */
-  private mergeOperations(
-    existing: QueuedOperation[],
-    newOp: QueuedOperation
-  ): QueuedOperation[] {
-    // For UPDATE_BULK, check if we can merge with previous bulk update
-    if (newOp.type === 'UPDATE_BULK') {
-      const lastBulkIndex = existing.findLastIndex(op => op.type === 'UPDATE_BULK');
-
-      if (lastBulkIndex !== -1) {
-        // Merge payloads
-        const merged = {
-          ...existing[lastBulkIndex],
-          payload: {
-            ...existing[lastBulkIndex].payload,
-            ...newOp.payload,
-          },
-          timestamp: newOp.timestamp,
-          execute: newOp.execute,
-        };
-
-        const result = [...existing];
-        result[lastBulkIndex] = merged;
-        return result;
-      }
-    }
-
-    // For individual field updates, merge with existing UPDATE_BULK if present
-    if (
-      newOp.type === 'UPDATE_DESCRIPTION' ||
-      newOp.type === 'UPDATE_PROJECT' ||
-      newOp.type === 'UPDATE_TAGS'
-    ) {
-      const lastBulkIndex = existing.findLastIndex(op => op.type === 'UPDATE_BULK');
-
-      if (lastBulkIndex !== -1) {
-        // Merge into bulk update
-        const fieldName =
-          newOp.type === 'UPDATE_DESCRIPTION' ? 'description' :
-          newOp.type === 'UPDATE_PROJECT' ? 'projectName' :
-          'tags';
-
-        const merged = {
-          ...existing[lastBulkIndex],
-          payload: {
-            ...existing[lastBulkIndex].payload,
-            [fieldName]: newOp.payload[fieldName],
-          },
-          timestamp: newOp.timestamp,
-          execute: existing[lastBulkIndex].execute, // Keep the bulk execute function
-        };
-
-        const result = [...existing];
-        result[lastBulkIndex] = merged;
-        return result;
-      }
-    }
-
-    // No merge possible, append
-    return [...existing, newOp];
-  }
-
-  /**
-   * Flush all queued operations for a temp ID using its real ID
-   * Note: registerIdMapping should be called first, which moves operations to realId key
-   */
-  async flushOperations(tempId: number, realId: number): Promise<OperationResult[]> {
-    // After registerIdMapping, operations are under the real ID key
-    const operations = this.queue.get(realId) || this.queue.get(tempId);
-
-    if (!operations || operations.length === 0) {
-      this.setSyncStatus(realId, 'synced');
-      return [];
-    }
-
-    this.setSyncStatus(realId, 'syncing');
-
-    const results: OperationResult[] = [];
-
-    for (const operation of operations) {
-      try {
-        await operation.execute(realId);
-        results.push({ success: true });
-      } catch (error) {
-        console.error(`[SyncQueue] Failed to execute ${operation.type} for ID ${realId}:`, error);
-
-        // Retry logic
-        if (operation.retryCount < this.maxRetries) {
-          const delay = this.baseRetryDelay * Math.pow(2, operation.retryCount);
-
-          await new Promise(resolve => setTimeout(resolve, delay));
-
-          try {
-            operation.retryCount++;
-            await operation.execute(realId);
-            results.push({ success: true });
-          } catch (retryError) {
-            console.error(`[SyncQueue] Retry failed for ${operation.type}:`, retryError);
-            results.push({
-              success: false,
-              error: retryError instanceof Error ? retryError.message : 'Unknown error'
-            });
-            this.setSyncStatus(realId, 'error');
-          }
-        } else {
-          results.push({
-            success: false,
-            error: error instanceof Error ? error.message : 'Unknown error'
-          });
-          this.setSyncStatus(realId, 'error');
+  flushOperations(tempId: number, realId: number): Promise<OperationResult[]> {
+    const running = this.flushing.get(realId);
+    if (running) return running;
+    const work = Promise.resolve().then(async () => {
+      const results: OperationResult[] = [];
+      const key = this.queue.has(realId) ? realId : tempId;
+      const operations = this.queue.get(key);
+      this.setSyncStatus(realId, "syncing");
+      while (operations?.length && this.queue.get(key) === operations) {
+        const operation = operations[0];
+        try {
+          await operation.execute(realId);
+          operations.shift();
+          results.push({ success: true });
+        } catch (error) {
+          // Transport owns retry policy and request identity. Never replay a
+          // provider write here or let later changes overtake an unknown save.
+          if (this.queue.get(key) !== operations) return [{ success: false }];
+          this.setSyncStatus(realId, "error");
+          results.push({ success: false, error: error instanceof Error ? error.message : "Save failed" });
+          for (const blocked of operations.slice(1)) blocked.onBlocked?.(error);
+          this.queue.set(key, operations.filter(item => !item.onBlocked));
+          return results;
         }
       }
-    }
-
-    // Check if all operations succeeded
-    const allSucceeded = results.every(r => r.success);
-
-    if (allSucceeded) {
-      this.setSyncStatus(realId, 'synced');
-      // Clean up queue - operations might be under real ID or temp ID
-      this.queue.delete(realId);
-      this.queue.delete(tempId);
-    }
-
-    return results;
+      if (this.queue.get(key) === operations) this.queue.delete(key);
+      this.setSyncStatus(realId, "synced");
+      return results;
+    }).finally(() => this.flushing.delete(realId));
+    this.flushing.set(realId, work);
+    return work;
   }
 
   /**
@@ -312,13 +211,13 @@ export class SyncQueueManager {
    */
   async retryFailedOperations(id: number): Promise<OperationResult[]> {
     // Operations are now stored under the real ID after registerIdMapping
-    // Reset retry counts
+
     const operations = this.queue.get(id);
     if (!operations || operations.length === 0) {
       return [];
     }
 
-    operations.forEach(op => op.retryCount = 0);
+
 
     // Find the temp ID that maps to this real ID (for logging purposes)
     let tempId: number = id;

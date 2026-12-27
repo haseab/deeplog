@@ -3,13 +3,13 @@ import type { SessionApiSetup } from "@/app/api/time-entries/session-utils";
 import { TrackingError } from "@/lib/tracking/runtime";
 import { protectionStore } from "./server";
 import { conflictGroups, isInterruptedStart } from "./conflict-groups";
-import { changedFields, isRunningClockPreview } from "./saved-version";
+import { changedFields, isRunningClockPreview, type EditField } from "./saved-version";
 import { uuidPattern } from "./model";
 import { diagnosticIdentity, recordOperationDecision } from "../tracking/operation-diagnostics";
 const unknownDevice = "00000000-0000-4000-8000-000000000000";
 /** Legacy clients are also checked. Missing device headers do not bypass protection. */
 export async function protectEntryWrite(request: NextRequest, session: SessionApiSetup, entryId: number | null,
-  intent: boolean | { start: string } | "stop" = false, timerAction = false, guardedMetadata = false) {
+  intent: boolean | { start: string } | "stop" = false, timerAction = false, guardedMetadata = false, touched?: EditField[]) {
   const starting = typeof intent === "object";
   const runningCreate = intent === true || starting;
   let verifyCurrent = false;
@@ -20,7 +20,9 @@ export async function protectEntryWrite(request: NextRequest, session: SessionAp
   const store = await protectionStore(session);
   const versions = await store.call("inspect",device);
   const selected = versions.versions.find(d=>d.id===id);
-  if (id && (!selected || selected.state!=="active" || selected.device!==device)) {
+  const unpublished = !store.isToggl && !selected && (timerAction || guardedMetadata) &&
+    request.headers.get("x-deeplog-backup")==="unpublished";
+  if (id && !unpublished && (!selected || selected.state!=="active" || selected.device!==device)) {
     recordOperationDecision({ reason: "selected-protection-invalid", targetEntryId: entryId,
       selectedPresent: !!selected, selectedState: selected?.state ?? null,
       selectedDevice: diagnosticIdentity(selected?.device), selectedVersion: selected?.version ?? null });
@@ -30,6 +32,19 @@ export async function protectEntryWrite(request: NextRequest, session: SessionAp
   // not a shared identity. Ordinary historical activations share timer scope.
   // Native tap actions preserve drafts and record their own boundary atomically.
   let blockers = timerAction || guardedMetadata ? [] : versions.versions.filter(d=>d.state==="active" && d.id !== id && d.device !== device && ((entryId!==null && d.entryId===entryId) || (runningCreate && d.scope==="timer")));
+  // Only the exact published snapshot can establish that another edit is
+  // independent. The route also verifies the touched fields against Toggl.
+  if (store.isToggl && touched?.length && entryId && blockers.length) {
+    const { versions } = await store.pending("list", device);
+    blockers = blockers.filter(blocker => {
+      const row = versions.find(item => item.id === blocker.id);
+      if (!row?.base || !row.value || row.device !== blocker.device || row.version !== blocker.version ||
+          row.entryId !== entryId || row.base.id !== entryId || row.value.id !== entryId ||
+          row.creationUncertain || row.state !== "active") return true;
+      const fields = changedFields(row.base,row.value);
+      return !fields.length || fields.some(field=>touched.includes(field));
+    });
+  }
   // A Toggl switch writes only the predecessor's stop. Check each competing
   // snapshot against its ledger revision without resolving anyone else's draft.
   if (store.isToggl && (starting || intent === "stop") &&
@@ -86,7 +101,7 @@ export async function protectEntryWrite(request: NextRequest, session: SessionAp
   return {
     ...(verifyCurrent ? { verifyCurrent: true } : {}),
     _deeplog_device:device,
-    ...(id ? {_deeplog_protection:id} : {}),
+    ...(id && !unpublished ? {_deeplog_protection:id} : {}),
   };
 }
 export function expectedTiming(body: Record<string,unknown>) {

@@ -92,7 +92,8 @@ export function EntryConflictGroup({rows,competingStarts,comparisonKey,projects,
     const left=candidate.value![field],right=other.value![field];
     return left&&right&&Date.parse(left)!==Date.parse(right)&&Math.floor(Date.parse(left)/60000)===Math.floor(Date.parse(right)/60000);
   })));
-  const heading=<><span className="font-medium text-amber-700 dark:text-amber-400">Conflict</span><span className="ml-3 text-muted-foreground">Choose one entry to keep</span></>;
+  const unconfirmed=rows.some(row=>row.creationUncertain);
+  const heading=<><span className="font-medium text-amber-700 dark:text-amber-400">{unconfirmed?"Unconfirmed save":"Conflict"}</span><span className="ml-3 text-muted-foreground">{unconfirmed?"Check the saved timer before choosing a version":"Choose one entry to keep"}</span></>;
   const disabled=busy||choosing||!snapshot;
   const select=async(row:ProtectedVersion|null,key:string)=>{
     if(disabled||!snapshot)return;

@@ -1,4 +1,5 @@
 "use client";
+import { recoverOperations } from "@/lib/device-sync/recover-operations";
 import * as React from "react";
 import { connectionLost } from "@/lib/offline-writes";
 import { observeDeviceAcknowledgements } from "@/lib/device-sync/acknowledged-writes";
@@ -14,7 +15,7 @@ import { forgetFailedEdit, isFailedEdit, rememberFailedEdit, journalDamaged, bas
 import { entryVersion, type ProtectedVersion, type SharedProtection } from "@/lib/device-sync/model";
 import { choosePendingBatch, synchronizeProtections, sharedPendingVersions, claimPendingVersion, discardPendingVersion, PROTECTIONS_CHANGED, setProtectionAccount, sharedProtections, protectionLedger } from "@/lib/device-sync/transport";
 
-export function useDeviceProtections(account: string, entries: TimeEntry[], statuses: Map<number,SyncStatus>, encode: (entry: TimeEntry) => string, release?: (id:number) => void) {
+export function useDeviceProtections(account: string, entries: TimeEntry[], statuses: Map<number,SyncStatus>, encode: (entry: TimeEntry) => string, release?: (id:number) => void, hasDependents?: (id:number) => boolean) {
   const [versions,setVersions]=React.useState<ProtectedVersion[]>([]);
   const [remoteVersions,setRemoteVersions]=React.useState<ProtectedVersion[]>([]);
   const [remote,setRemote]=React.useState<SharedProtection[]>([]);
@@ -26,7 +27,7 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
   const checkingRef=React.useRef(false);
   const seen=React.useRef(new Map<number,{signature:string;rendered?:ReturnType<typeof entryVersion>}>());
   const published=React.useRef(new Map<string,string>());
-  const live=React.useRef({account,encode,release,statuses});live.current={account,encode,release,statuses};
+  const live=React.useRef({account,encode,release,statuses,hasDependents});live.current={account,encode,release,statuses,hasDependents};
   const namespace=account?`${browserTrackingBackend()}:${account}`:"";
   React.useLayoutEffect(()=>{setUnavailable(true);setProtectionAccount(account);selectBaselineAccount(namespace);seen.current.clear();setRemoteVersions([]);setRemote([]);published.current.clear();},[account,namespace]);
   const refresh=React.useCallback(()=>{
@@ -108,8 +109,13 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
   // Keep the row in its ordinary saving state until the first comparison
   // finishes. A later edit has a different version and needs a new decision.
   const [reviewed, setReviewed] = React.useState("");
-  const candidates = React.useMemo(() => namespace.startsWith("deeplog:") ? versions.filter(row =>
-    (statuses.get(row.entryId) === "error" || (!statuses.has(row.entryId) && isFailedEdit(namespace, row))) && canCheckEdit(namespace, row)) : [], [namespace, versions, statuses]);
+  const candidates = React.useMemo(() => versions.filter(row => {
+    const status = statuses.get(row.entryId);
+    if (status && status !== "error") return false;
+    if (row.device === syncDevice() && row.dispatched && row.createRequestId && !row.protectionInvalid) return true;
+    return namespace.startsWith("deeplog:") && (status === "error" || isFailedEdit(namespace,row)) &&
+      canCheckEdit(namespace,row);
+  }), [namespace,versions,statuses]);
   const checkKey = candidates.map(row => row.id + ":" + row.version).join(",");
   const checkingEdits = React.useRef(checkKey);
   checkingEdits.current = checkKey;
@@ -127,6 +133,7 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
     for (const event of ["online","offline","focus"]) window.addEventListener(event,lifecycle);
     document.addEventListener("visibilitychange",lifecycle);
     const controller = new AbortController();
+    const submittedEdits = new Map<string,string>();
     let restored = new Map<string, ProtectedVersion>();
     if (namespace.startsWith("deeplog:")) {
       observeEditOwner(controller.signal);
@@ -140,8 +147,21 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
       inflight=true;
       const checkingKey = checkingEdits.current;
       try{
-        await synchronizeProtections(confirmed=>resumeActions(namespace,
-          ()=>!disposed && live.current.account===account,confirmed));
+        await synchronizeProtections(async confirmed=>{
+          try {
+            await recoverOperations(namespace,()=>!disposed && live.current.account===account,
+            controller.signal,id=>{
+              seen.current.delete(id);
+              clearSaveFeedback(id);
+              live.current.release?.(id);
+            },confirmed,(row,request)=>{
+              restored.set(row.id,row);
+              submittedEdits.set(row.id,request);
+            },id=>live.current.hasDependents?.(id) ?? false);
+          } finally {
+            await resumeActions(namespace,()=>!disposed && live.current.account===account,confirmed);
+          }
+        });
         if (!disposed && namespace.startsWith("deeplog:") && !journalDamaged(namespace)) {
           for (const row of localProtections(namespace)) {
             const original = restored.get(row.id);
@@ -160,7 +180,7 @@ export function useDeviceProtections(account: string, entries: TimeEntry[], stat
             const delay = Math.min(60000, previous ? previous.delay * 2 : 9000);
             checked.set(key, { until: Date.now() + delay, delay });
             const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]);
-            const runCheck = () => reconcileEdit(namespace, row, stillFailed, signal);
+            const runCheck = () => reconcileEdit(namespace, row, stillFailed, signal,legacy?submittedEdits.get(row.id):undefined);
             const settled = legacy
               ? await recoverWithOwnerLock(namespace, original, runCheck)
               : await runCheck();

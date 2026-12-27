@@ -147,3 +147,11 @@ it("never stops an unconfirmed predecessor or replays its creation",async()=>{
  expect(upstream).toHaveBeenCalledTimes(1);
  expect(upstream.mock.calls[0][0]).toMatch(/current$/);
 });
+
+it("verifies a selected project before stopping the previous timer", async () => {
+  upstream.mockResolvedValueOnce(Response.json([]));
+  const result = await POST(request({start:"2026-01-01T10:10:00Z",project_name:"Missing project"}));
+  expect(result.status).toBe(422);
+  expect(upstream).toHaveBeenCalledTimes(1);
+  expect(upstream.mock.calls[0][0]).toContain("/projects?");
+});

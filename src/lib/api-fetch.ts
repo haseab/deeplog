@@ -1,3 +1,4 @@
+import { command, stageOperation, retireOperation } from "./device-sync/operation-store";
 import { readPair,mirrorSavedEntries,trackSharedWrite,setPair,refreshPair } from "./together";
 import { TRACKING_PUSH_ENABLED } from "./cross-device-sync";
 import { traceSaveStage } from "./save-trace";
@@ -37,9 +38,12 @@ async function performApiFetch(input: string | URL | Request, init?: RequestInit
   const backend = browserTrackingBackend();
   const queuedToken = typeof localStorage === "undefined" ? null : localStorage.getItem("toggl_session_token");
   const prepared = isEntryWrite && typeof window !== "undefined" ? reserveProtectedWrite(url, init ?? {}) : null;
+  const operation = prepared && init ? command(protectionNamespace(), url, init) : undefined;
+  if (operation) await stageOperation(operation,"queued");
   const traceDetails = { requestId: writeHeaders.get("x-deeplog-request-id") ?? undefined,
     entryId: Number(url.match(/\/time-entries\/(\d+)/)?.[1]) || undefined };
   let saveAttempt = 0;
+  let acknowledged = false;
   let lostStartResponse = false;
   const send = async () => {
     saveAttempt++;
@@ -55,6 +59,7 @@ async function performApiFetch(input: string | URL | Request, init?: RequestInit
         if (Number.isSafeInteger(entry?.id) && entry.id > 0 && entry.start) {
           const recovered = Response.json({ createdEntry: entry });
           await prepared?.complete(recovered.clone()).catch(() => undefined);
+          acknowledged=true;
           return recovered;
         }
       }
@@ -63,6 +68,11 @@ async function performApiFetch(input: string | URL | Request, init?: RequestInit
     let protectedInit: RequestInit | undefined;
     try { protectedInit = prepared ? await prepared.prepare() : init; finishPrepare?.(); }
     catch (error) { finishPrepare?.("failed"); throw error; }
+    if (operation) {
+      await stageOperation(operation, "sending", protectedInit);
+      if (browserTrackingBackend() !== backend || localStorage.getItem("toggl_session_token") !== queuedToken ||
+          protectionNamespace() !== operation.account) throw new Error("The tracking account changed.");
+    }
     let result: Response;
     progress?.("sending");
     const finishNetwork = isEntryWrite ? traceSaveStage("write.network", {...traceDetails, count: saveAttempt}) : undefined;
@@ -80,7 +90,11 @@ async function performApiFetch(input: string | URL | Request, init?: RequestInit
       finishNetwork?.("failed"); prepared?.uncertain();progress?.("waiting"); throw error; }
     if (prepared) {
       const finishAck = traceSaveStage("write.local-ack", traceDetails);
-      try { await prepared.complete(result); finishAck(); }
+      try {
+        await prepared.complete(result);
+        acknowledged=true;
+        finishAck();
+      }
       catch { finishAck("failed"); /* Retain recovery data if local acknowledgement fails. */ }
     }
     return result;
@@ -93,7 +107,22 @@ async function performApiFetch(input: string | URL | Request, init?: RequestInit
     } })
     : await send();
     finishWrite?.("response", response.status);
-  } catch(error) { finishWrite?.("failed"); throw error; }
+  } catch(error) {
+    if (operation?.phase === "sending") await stageOperation(operation,"checking").catch(()=>undefined);
+    else if(operation && init?.signal?.aborted) await retireOperation(operation).catch(()=>undefined);
+    finishWrite?.("failed"); throw error;
+  }
+  if (operation) {
+    // A local cleanup failure must never turn an accepted write into a retry.
+    if(response.ok && ["start","edit","stop","split","combine"].includes(operation.kind)){
+      const data=await response.clone().json().catch(()=>null);
+      const saved=operation.kind==="split"?data?.createdEntry:data?.createdEntry??data?.updatedEntry??data;
+      acknowledged=acknowledged && Number.isSafeInteger(saved?.id) && saved.id>0 && !!saved.start;
+    }
+    if ((response.ok && acknowledged) || response.headers.get("x-deeplog-split")==="not-applied" ||
+        [400,403,404,422].includes(response.status)) await retireOperation(operation).catch(()=>undefined);
+    else await stageOperation(operation,"checking").catch(()=>undefined);
+  }
   if (TRACKING_PUSH_ENABLED && isEntryWrite && response.ok && (backend === "deeplog" || response.headers.get("x-deeplog-storage") === "supabase") && typeof window !== "undefined" && browserTrackingBackend() === backend && localStorage.getItem("toggl_session_token") === queuedToken) window.dispatchEvent(new Event("deeplog-tracking-saved"));
   if(response.status===401){
     const data=await response.clone().json().catch(()=>null);
@@ -207,6 +236,9 @@ export function apiFetch(input:string|URL|Request,init?:RequestInit, sharingNext
  if(!write)return observedApiFetch(input,init);
  const namespace=protectionNamespace();
  const token=typeof localStorage==="undefined"?null:localStorage.getItem("toggl_session_token");
+ const identity=new Headers(init?.headers??(input instanceof Request?input.headers:undefined));
+ if(!identity.has("x-deeplog-request-id"))identity.set("x-deeplog-request-id",identity.get("x-deeplog-sync-request-id")??crypto.randomUUID());
+ init={...init,headers:identity};
  const pair=readPair();
  return entryWriteOrder.run(namespace,async()=>{
   if(protectionNamespace()!==namespace||(typeof localStorage!=="undefined"&&localStorage.getItem("toggl_session_token")!==token))throw new Error("Your tracking account changed before the operation started. Your draft is retained.");

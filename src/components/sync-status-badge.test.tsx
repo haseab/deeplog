@@ -26,6 +26,10 @@ it("retries failed entry writes and restores the regular sync status", async () 
     expect(refresh).not.toHaveBeenCalled();
     await React.act(async () => render("pending"));
     expect(host.textContent).toContain("Pending changes");
+    await React.act(async () => render("checking"));
+    expect(host.textContent).toContain("Checking save");
+    await React.act(async () => render("review"));
+    expect(host.textContent).toContain("Needs review");
     await React.act(async () => render("pending", true));
     expect(host.textContent).toBe("Pending");
     await React.act(async () => render(null));

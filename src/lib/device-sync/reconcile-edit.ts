@@ -21,7 +21,7 @@ export function canCheckEdit(namespace: string, row: ProtectedVersion) {
   return eligible(row) && (row.writer === syncWriter() || isFailedEdit(namespace, row) || ownsRestoredCopy(namespace, row));
 }
 
-export async function reconcileEdit(namespace: string, row: ProtectedVersion, stillFailed: () => boolean, signal: AbortSignal) {
+export async function reconcileEdit(namespace: string, row: ProtectedVersion, stillFailed: () => boolean, signal: AbortSignal, requestId?:string) {
   if (!namespace.startsWith("deeplog:") || !canCheckEdit(namespace, row) || !row.base || !row.value) return false;
   const { base, value, entryId } = row;
   const token = localStorage.getItem("toggl_session_token");
@@ -61,7 +61,7 @@ export async function reconcileEdit(namespace: string, row: ProtectedVersion, st
     if (!unchanged()) return false;
     const result = await apiFetch(url, {
       method: "PATCH", signal,
-      headers: { ...headers, "Content-Type": "application/json", "x-deeplog-protection-id": row.id,
+      headers: { ...headers, ...(requestId?{"x-deeplog-request-id":requestId}:{}), "Content-Type": "application/json", "x-deeplog-protection-id": row.id,
         "x-deeplog-protection-version": String(row.version) },
       body: JSON.stringify(patch),
     });
