@@ -1,12 +1,12 @@
 "use client";
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { Check, Copy, Ellipsis, Users } from "lucide-react";
+import { Check, Copy, Ellipsis, Unlink, Users } from "lucide-react";
 import { browserTrackingBackend } from "@/lib/tracking-backend";
 import { Pair, sharedReviews, markReviewed, acknowledgeReview, saveForBoth, pairRequest, readVisiblePair, refreshPair, setPair, subscribePair } from "@/lib/together";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "./ui/dialog";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
-import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from "./ui/dropdown-menu";
+import { Popover, PopoverTrigger, PopoverContent } from "./ui/popover";
 
 export function usePair() {
   return useSyncExternalStore(subscribePair, readVisiblePair, () => null);
@@ -122,45 +122,67 @@ function SharedReviewDialog({state}: {state:Pair}) {
   </Dialog>;
 }
 
-export function SharedSaveMenu({
-  label = "Save for both",
-  onSave,
-  snap,
-  disabled,
-}: {
+type SaveOptions = {
   label?: string;
   onSave: (pair: string, snap: boolean) => void;
   snap?: boolean;
-  disabled?: boolean;
-}) {
+} | { onUnlink: () => void };
+
+export function SharedSaveMenu(props: SaveOptions & { disabled?: boolean }) {
   const state = usePair();
-  if (!state?.connected || localStorage.getItem("e2ee_enabled") === "true") return null;
+  const [open, setOpen] = useState(false);
+  const linked = "onUnlink" in props;
+  if (!state?.connected || (!linked && localStorage.getItem("e2ee_enabled") === "true")) return null;
+
+  // Touch should leave the keyboard and caret in place. Keyboard navigation
+  // from the trigger still uses the popover's normal focus management.
+  const keepEditorFocus = (event: Event) => {
+    if (document.activeElement?.matches("input, textarea")) event.preventDefault();
+  };
+  const options = linked
+    ? [{ label: "Unlink entry", action: props.onUnlink }]
+    : [
+        { label: props.label ?? "Save and link", action: () => props.onSave(state.pair, false) },
+        ...(props.snap ? [{ label: "Save & snap for both", action: () => props.onSave(state.pair, true) }] : []),
+      ];
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
         <Button
           type="button"
           aria-label="More save options"
           variant="outline"
-          disabled={disabled}
+          disabled={props.disabled}
+          onPointerDown={event => event.preventDefault()}
           className="size-11 shrink-0 rounded-lg"
         >
           <Ellipsis />
         </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" side="top" className="z-[80] min-w-48 rounded-xl p-1.5 shadow-lg">
-        <DropdownMenuItem className="min-h-11" onSelect={() => onSave(state.pair, false)}>
-          <Users />
-          {label}
-        </DropdownMenuItem>
-        {snap && (
-          <DropdownMenuItem className="min-h-11" onSelect={() => onSave(state.pair, true)}>
-            <Users />
-            Save &amp; snap for both
-          </DropdownMenuItem>
-        )}
-      </DropdownMenuContent>
-    </DropdownMenu>
+      </PopoverTrigger>
+      <PopoverContent
+        aria-label="Save options"
+        align="end"
+        side="top"
+        className="z-[80] w-auto min-w-48 rounded-xl p-1.5 shadow-lg"
+        onOpenAutoFocus={keepEditorFocus}
+        onCloseAutoFocus={keepEditorFocus}
+      >
+        {linked && <p className="px-2 py-1 text-xs text-muted-foreground">Shared · Saves update both</p>}
+        {options.map(({ label, action }) => (
+          <Button
+            key={label}
+            type="button"
+            variant="ghost"
+            className="min-h-11 w-full justify-start"
+            disabled={props.disabled}
+            onClick={() => { setOpen(false); action(); }}
+          >
+            {linked ? <Unlink /> : <Users />}
+            {label}
+          </Button>
+        ))}
+      </PopoverContent>
+    </Popover>
   );
 }
 

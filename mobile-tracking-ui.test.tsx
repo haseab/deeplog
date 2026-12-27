@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MobileProjectChoices } from "./src/components/mobile-entry-pickers";
 import { type MobileTimerInput, MobileTimeTracker } from "./src/components/mobile-time-tracker";
 import { mobileHistoryKey, refreshMobileStarts, updateMobileStart } from "./src/lib/mobile-recent-timers";
+import { setPair } from "./src/lib/together";
 import type { TimeEntry } from "./src/types";
 let host: HTMLDivElement, root: ReturnType<typeof createRoot>;
 const entry: TimeEntry = {
@@ -102,6 +103,36 @@ it("adds past time without invoking Stop", async () => {
   );
   expect(p.onStop).not.toHaveBeenCalled();
 });
+it("covers both dock controls with the shared accent and keeps the new timer focused when opening options", async () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  const expires = new Date(Date.now() + 60000).toISOString();
+  const p = { ...props(), current: { ...entry, stop: "", duration: -1 } };
+  try {
+    setPair({ pair: "example", connected: true, expires, until: expires, entries: [entry.id] });
+    await React.act(async () => root.render(<MobileTimeTracker {...p} />));
+    const surface = button("Edit running timer").closest("[data-shared-entry]");
+    expect(surface?.contains(button("New timer"))).toBe(true);
+    await click(button("New timer"));
+    const input = document.querySelector("textarea")!;
+    await setInput(input, "Working draft");
+    input.setSelectionRange(3, 3);
+    expect(document.activeElement).toBe(input);
+    const more = button("More save options");
+    const press = new MouseEvent("pointerdown", { bubbles: true, cancelable: true });
+    await React.act(async () => { more.dispatchEvent(press); });
+    expect(press.defaultPrevented).toBe(true);
+    await click(more);
+    expect(button("Save and link")).toBeTruthy();
+    expect(document.activeElement).toBe(input);
+    expect(input.selectionStart).toBe(3);
+    await click(more);
+    expect(document.activeElement).toBe(input);
+    expect(p.onStart).not.toHaveBeenCalled();
+  } finally {
+    await React.act(async () => setPair(null));
+  }
+});
+
 it("shows one prominent New action in the live dock and opens a draft without stopping", async () => {
   const p = { ...props(), current: { ...entry, stop: "", duration: -1 } };
   await React.act(async () => root.render(<MobileTimeTracker {...p} />));

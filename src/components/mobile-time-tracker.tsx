@@ -334,8 +334,8 @@ export function MobileTimerDock({ current, projects, locked, account, checking, 
   const currentProjectName = current?.project_name || currentProject?.name || (current?.project_id != null ? "Project" : "No Project");
   const currentProjectColor = current?.project_color || currentProject?.color || "#6b7280";
   const dockControls = (
-            <div className="mx-auto flex min-h-20 max-w-2xl items-center gap-3">
-              {current && <button type="button" disabled={!editable} data-shared-entry={shared || undefined} aria-label={editable ? "Edit running timer" : "Running timer"} data-mobile-current-entry-id={current.id} aria-keyshortcuts="0 Enter s d x c Alt+c Alt+s p" onKeyDown={event => {
+            <div data-shared-entry={shared || undefined} className="mx-auto flex min-h-24 max-w-2xl items-center gap-3 px-3 py-2">
+              {current && <button type="button" disabled={!editable} aria-label={editable ? "Edit running timer" : "Running timer"} data-mobile-current-entry-id={current.id} aria-keyshortcuts="0 Enter s d x c Alt+c Alt+s p" onKeyDown={event => {
                 if (event.key === "Enter" && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
                   event.preventDefault(); event.stopPropagation(); onEditCurrent?.();
                 }
@@ -366,7 +366,7 @@ export function MobileTimerDock({ current, projects, locked, account, checking, 
   return typeof document === "undefined" ? null :
         createPortal(
           <div
-            className="mobile-timer-focus-surface fixed inset-x-2 bottom-[max(0.5rem,env(safe-area-inset-bottom))] z-30 mx-auto max-w-2xl rounded-2xl border border-border/70 bg-background dark:bg-black px-3 py-2 shadow-lg backdrop-blur-xl"
+            className="mobile-timer-focus-surface fixed inset-x-2 bottom-[max(0.5rem,env(safe-area-inset-bottom))] z-30 mx-auto max-w-2xl rounded-2xl border border-border/70 bg-background dark:bg-black overflow-hidden shadow-lg backdrop-blur-xl"
             data-testid="mobile-timer-dock"
           >
             {current && editable ? <MobileEntrySwipe surfaceClassName="bg-background dark:bg-black" key={current.tempId ?? current.id} disabled={locked || !account || !!current.bulkLocked || !onContinueCurrent} onStart={minutes => onContinueCurrent?.(minutes)} onSplit={onSplitCurrent} onCombine={onCombineCurrent}>{dockControls}</MobileEntrySwipe> : dockControls}
