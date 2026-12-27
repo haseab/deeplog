@@ -49,3 +49,12 @@ it("distinguishes another editing session from another device in stale-save feed
  expect(responseFailure(409,{code:"DEEPLOG_STALE_ENTRY",source:"other-device"}).message).toContain("Another device changed");
  expect(responseFailure(409,{code:"DEEPLOG_STALE_ENTRY",source:"unknown"}).message).toContain("could not be determined");
 });
+
+it("does not announce a mismatched description response as saved", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ description: "different" })));
+  const response = await apiFetch("/api/time-entries/41/description", {
+    method: "POST", body: JSON.stringify({ local: "requested" }),
+  });
+  expect(await response.json()).toEqual({ description: "different" });
+  expect(entrySaveFeedback(41)?.phase).toBe("conflict");
+});
