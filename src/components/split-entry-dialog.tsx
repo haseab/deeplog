@@ -53,6 +53,19 @@ export function SplitEntryDialog({
     if (document.activeElement === minutesInput.current) event.preventDefault();
   };
 
+  const negative = offsetMinutes.startsWith("-");
+  const toggleSign = () => {
+    const next = negative ? offsetMinutes.slice(1) : "-" + offsetMinutes;
+    setOffsetMinutes(next);
+    setError("");
+    // Typing after toggling replaces the default minutes but keeps the sign.
+    minutesInput.current?.focus({ preventScroll: true });
+    requestAnimationFrame(() => {
+      const input = minutesInput.current;
+      if (input && input.value === next) input.setSelectionRange(negative ? 0 : 1, next.length);
+    });
+  };
+
   const handleConfirm = (splitFromStart = fromStart) => {
     // Closing animations leave the input mounted and focused. Lock this
     // opening synchronously so repeated keys/clicks cannot create another split.
@@ -60,7 +73,11 @@ export function SplitEntryDialog({
 
     const minutes = Number(offsetMinutes);
 
-    if (!offsetMinutes.trim() || !Number.isFinite(minutes) || minutes === 0 || (minutes > 0 && entryDuration !== undefined && minutes >= entryDuration)) {
+    if (!/^-?(?:\d+\.?\d*|\.\d+)$/.test(offsetMinutes) || !Number.isFinite(minutes) || minutes === 0) {
+      setError("Enter a positive or negative number of minutes");
+      return;
+    }
+    if (minutes > 0 && entryDuration !== undefined && minutes >= entryDuration) {
       setError("Enter minutes within the entry’s duration");
       return;
     }
@@ -100,7 +117,9 @@ export function SplitEntryDialog({
         <DialogHeader className="pr-10 text-left">
           <DialogTitle>Split Time Entry</DialogTitle>
           <DialogDescription>
-            Split this entry without starting a timer. Choose an offset from its beginning or end.
+            {negative
+              ? "Negative minutes create a new entry after this one, leaving the original unchanged."
+              : "Split this entry without starting a timer. Choose an offset from its beginning or end."}
           </DialogDescription>
         </DialogHeader>
         
@@ -138,28 +157,39 @@ export function SplitEntryDialog({
             <Label htmlFor="offsetMinutes" className="text-right">
               Minutes
             </Label>
-            <Input
-              ref={minutesInput}
-              id="offsetMinutes"
-              type="number"
-              inputMode="numeric"
-              step="any"
-              value={offsetMinutes}
-              onChange={(e) => {
-                setOffsetMinutes(e.target.value);
-                setError("");
-              }}
-              onFocus={handleInputFocus}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  if (!e.repeat) handleConfirm(e.altKey ? !fromStart : fromStart);
-                }
-              }}
-              className="col-span-3"
-              autoFocus
-            />
+            <div className="relative col-span-3">
+              <Input
+                ref={minutesInput}
+                id="offsetMinutes"
+                type="text"
+                inputMode="numeric"
+                value={offsetMinutes}
+                onChange={(e) => {
+                  setOffsetMinutes(e.target.value.replace(/^−/, "-"));
+                  setError("");
+                }}
+                onFocus={handleInputFocus}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (!e.repeat) handleConfirm(e.altKey ? !fromStart : fromStart);
+                  }
+                }}
+                className="pr-12"
+                autoFocus
+              />
+              <button
+                type="button"
+                aria-label="Negative minutes"
+                aria-pressed={negative}
+                className="absolute inset-y-0 right-0 w-11 rounded-r-md border-l text-lg text-muted-foreground hover:bg-muted aria-pressed:bg-muted aria-pressed:text-foreground"
+                onPointerDown={preserveMinutesFocus}
+                onClick={toggleSign}
+              >
+                ±
+              </button>
+            </div>
           </div>
           {error && (
             <p className="text-sm text-destructive text-center">{error}</p>
