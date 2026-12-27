@@ -870,3 +870,55 @@ it("preserves typing during verification and identifies the changed revision", a
   expect(memory.drafts.get(key)).toMatchObject({ status: "local", local: "later text", base: draft().local });
   expect(host.querySelector('[role="alert"]')?.textContent).toContain("changed during sync");
 });
+
+it.each(["html", "json"])("keeps a %s gateway failure pending and reconciles the same draft after recovery", async format => {
+  memory.drafts.set(key, { ...draft(), status: "local", remote: undefined });
+  const original = globalThis.fetch;
+  const attempts: Array<{ base: string; local: string; uncertainUploads: string[] }> = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
+    if (url.endsWith("validate-session-token")) return original(url, init);
+    attempts.push(JSON.parse(String(init.body)));
+    if (attempts.length === 1) return format === "json"
+      ? Response.json({ code: 502, message: "Gateway unavailable" }, { status: 502 })
+      : new Response("<html>Bad gateway</html>", { status: 502 });
+    return original(url, init);
+  }));
+  await mount();
+  await waitForUI(() => expect(memory.drafts.get(key)?.attempts).toBe(1), { timeout: 4000 });
+  const pending = memory.drafts.get(key)!;
+  expect(pending).toMatchObject({ status: "local", local: draft().local, sent: draft().local });
+  expect(pending.retryAt).toBeGreaterThan(Date.now());
+  expect(pending.error).toBeUndefined();
+  expect(attempts).toHaveLength(1);
+  memory.drafts.set(key, { ...pending, retryAt: Date.now() - 1 });
+  document.dispatchEvent(new Event("visibilitychange"));
+  await waitForUI(() => expect(memory.drafts.get(key)?.status).toBe("synced"), { timeout: 4000 });
+  expect(attempts).toHaveLength(2);
+  expect(attempts[1]).toMatchObject({ base: draft().base, local: draft().local, uncertainUploads: [draft().local] });
+});
+
+it("reports a prolonged outage without exposing the gateway response", async () => {
+  memory.drafts.set(key, { ...draft(), attempts: 1, status: "local", remote: undefined });
+  const original = globalThis.fetch;
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) =>
+    url.endsWith("validate-session-token") ? original(url, init) : new Response("internal details", { status: 503 })));
+  await mount();
+  await waitForUI(() => expect(memory.drafts.get(key)?.status).toBe("error"), { timeout: 4000 });
+  expect(memory.drafts.get(key)?.error).toMatch(/HTTP 503.*saved locally/);
+  expect(memory.drafts.get(key)?.error).not.toContain("internal details");
+});
+
+it("checks an empty success with a read before acknowledging the description", async () => {
+  memory.drafts.set(key, { ...draft(), status: "local", remote: undefined });
+  const original = globalThis.fetch;
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
+    if (url.endsWith("validate-session-token") || JSON.parse(String(init.body)).reviewOnly)
+      return original(url, init);
+    writes++;
+    return new Response(null, { status: 204 });
+  }));
+  await mount();
+  await waitForUI(() => expect(memory.drafts.get(key)?.status).toBe("synced"), { timeout: 4000 });
+  expect(writes).toBe(1);
+  expect(reads).toBe(1);
+});
