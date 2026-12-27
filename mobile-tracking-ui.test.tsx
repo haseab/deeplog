@@ -122,7 +122,7 @@ it("covers both dock controls with the shared accent and keeps the new timer foc
     await React.act(async () => { more.dispatchEvent(press); });
     expect(press.defaultPrevented).toBe(true);
     await click(more);
-    expect(button("Save for both")).toBeTruthy();
+    expect(button("Save and link")).toBeTruthy();
     expect(document.activeElement).toBe(input);
     expect(input.selectionStart).toBe(3);
     await click(more);

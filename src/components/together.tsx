@@ -142,7 +142,7 @@ export function SharedSaveMenu(props: SaveOptions & { disabled?: boolean }) {
   const options = linked
     ? [{ label: "Unlink entry", action: props.onUnlink }]
     : [
-        { label: props.label ?? "Save for both", action: () => props.onSave(state.pair, false) },
+        { label: props.label ?? "Save and link", action: () => props.onSave(state.pair, false) },
         ...(props.snap ? [{ label: "Save & snap for both", action: () => props.onSave(state.pair, true) }] : []),
       ];
   return (
