@@ -13,6 +13,12 @@ import { browserTrackingBackend, DEEPLOG_SIGN_IN_REQUIRED_EVENT, TRACKING_BACKEN
 import { toast } from "./toast";
 import { TOGGL_RATE_LIMIT_CODE, TOGGL_QUOTA_LIMIT_CODE, TogglRateLimitError, retryAfterSeconds } from "./toggl-rate-limit";
 
+// Keep the original response available to the draft worker for a read-only check.
+const unconfirmedDescriptions = new WeakSet<Response>();
+function descriptionReview(url: string, init?: RequestInit) {
+  if (!/\/time-entries\/\d+\/description(?:\?|$)/.test(url) || typeof init?.body !== "string") return false;
+  try { return JSON.parse(init.body).reviewOnly === true; } catch { return false; }
+}
 const cooldowns = new Map<string, number>();
 let notifiedUntil = 0;
 export function togglRetryAt(sessionToken: string) { return cooldowns.get(sessionToken) ?? 0; }
@@ -32,7 +38,7 @@ async function performApiFetch(input: string | URL | Request, init?: RequestInit
     if(!headers.has("x-deeplog-request-id"))headers.set("x-deeplog-request-id",headers.get("x-deeplog-sync-request-id")??crypto.randomUUID());
     init={...init,headers};
   }
-  const isEntryWrite = !["GET", "HEAD", "OPTIONS"].includes(method) && /^(?:https?:\/\/[^/]+)?\/api\/time-entries(?:[/?]|$)/.test(url);
+  const isEntryWrite = !descriptionReview(url, init) && !["GET", "HEAD", "OPTIONS"].includes(method) && /^(?:https?:\/\/[^/]+)?\/api\/time-entries(?:[/?]|$)/.test(url);
   const writeHeaders = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
   const readVersion = baselineReadVersion();
   const backend = browserTrackingBackend();
@@ -153,7 +159,12 @@ async function performApiFetch(input: string | URL | Request, init?: RequestInit
     }
     const descriptionId = method !== "GET" && url.match(/\/time-entries\/(\d+)\/description(?:\?|$)/)?.[1];
     const saved = descriptionId ? baseline(Number(descriptionId)) : null;
-    if (saved && typeof data?.description === "string" && !(typeof init?.body==="string" && JSON.parse(init.body).reviewOnly)) {
+    if (descriptionId && typeof init?.body === "string") {
+      const body = JSON.parse(init.body);
+      if (!body.reviewOnly && typeof body.local === "string" && data?.description !== body.local)
+        unconfirmedDescriptions.add(response);
+    }
+    if (saved && typeof data?.description === "string" && !descriptionReview(url, init) && !unconfirmedDescriptions.has(response)) {
       const acknowledged = { ...saved, description: data.description };
       acknowledgeEntries([acknowledged]); publishDeviceAcknowledgements(protectionNamespace(), [acknowledged]);
     }
@@ -210,7 +221,8 @@ async function observedApiFetch(input:string|URL|Request,init?:RequestInit):Prom
  update(typeof navigator!=="undefined"&&!navigator.onLine?"waiting":"preparing",typeof navigator!=="undefined"&&!navigator.onLine?"Offline. Your local edit is kept; waiting for a connection.":"Checking pending versions before saving…");
  try{
   const response=await performApiFetch(input,init,phase=>update(phase,phase==="sending"?"Saving your changes…":"Connection interrupted. Waiting to confirm the save; your local edit is kept."));
-  if(response.ok)update("saved",browserTrackingBackend()==="deeplog"?"Saved to DeepLog.":"Saved to Toggl.",{status:response.status});
+  if(unconfirmedDescriptions.has(response))update("conflict","Checking the saved description. Your draft is kept.",{status:response.status,code:"DEEPLOG_DESCRIPTION_CONFLICT"});
+  else if(response.ok)update("saved",browserTrackingBackend()==="deeplog"?"Saved to DeepLog.":"Saved to Toggl.",{status:response.status});
   else{
    const data=await response.clone().json().catch(()=>null);
    const conflict=response.status===409&&url.includes("/description")&&(typeof data?.description==="string"||data?.deleted===true);
@@ -274,14 +286,14 @@ export function apiFetch(input:string|URL|Request,init?:RequestInit, sharingNext
   const body = typeof init.body === "string" && pair?.connected ? JSON.parse(init.body) : {};
   const candidates = [Number(url.match(/\/time-entries\/(\d+)/)?.[1]), body.entryId, body.currentEntryId, body.olderEntryId,
     ...(Array.isArray(body.entryIds) ? body.entryIds : []), ...(Array.isArray(body.rows) ? body.rows.map((row:{id:number}) => row.id) : [])];
-  const source = pair?.connected && candidates.find(id => pair.entries.includes(id));
+  const source = !descriptionReview(url, init) && pair?.connected && candidates.find(id => pair.entries.includes(id));
   const original = source ? baseline(source) : null;
   const operation = headers.get("x-deeplog-request-id") ?? headers.get("x-deeplog-sync-request-id") ?? crypto.randomUUID();
   if (source) headers.set("x-deeplog-request-id",operation);
   const finish = source && pair ? trackSharedWrite(pair, source, action ?? (method === "DELETE" ? "delete" : "save"), [],
     operation, original ? { start:original.start,stop:original.stop } : undefined) : undefined;
   const response=await observedApiFetch(input,init);
-  if(response.ok && pair?.connected && readPair()?.pair===pair.pair){
+  if(response.ok && !descriptionReview(url, init) && !unconfirmedDescriptions.has(response) && pair?.connected && readPair()?.pair===pair.pair){
     try {
       if (method !== "DELETE") await mirrorSavedEntries(pair,url,response,init?.body,original,sharingNextWith);
       const uncertain = (action || method === "DELETE") && response.status !== 204 &&
