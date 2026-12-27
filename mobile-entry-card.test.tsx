@@ -733,13 +733,16 @@ it("undoes description edits locally and leaves the saved entry untouched until 
   await change("Activity description", "Edited example notes");
   const input = document.querySelector<HTMLTextAreaElement>("textarea")!;
   await React.act(async () => input.focus());
-  for (const label of ["Clear description", "Undo description edit"]) {
-    const button = document.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!;
-    expect(button.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))).toBe(false);
-  }
+  expect(document.querySelector('[aria-label="Description edit history"]')).toBeNull();
+  const clear = document.querySelector<HTMLButtonElement>('[aria-label="Clear description"]')!;
+  expect(clear.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))).toBe(false);
   await click("Clear description");
   expect(document.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("");
-  await click("Undo description edit");
+  await React.act(async () => {
+    input.dispatchEvent(new InputEvent("beforeinput", { inputType: "historyUndo", bubbles: true, cancelable: true }));
+  });
+  expect(document.querySelector('[aria-label="Undo description edit"]')).toBeNull();
+  expect(document.querySelector('[aria-label="Redo description edit"]')).toBeNull();
   expect(document.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("Edited example notes");
   expect(p.onDescription).not.toHaveBeenCalled(); expect(p.onStart).not.toHaveBeenCalled(); expect(p.onTime).not.toHaveBeenCalled();
   await save();

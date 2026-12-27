@@ -4,7 +4,7 @@ import { preserveInputFocus } from "./preserve-input-focus";
 
 import { MobileDescriptionCounter } from "./mobile-description-counter";
 import * as React from "react";
-import { ChevronDown, Tags, X, Undo2, Redo2 } from "lucide-react";
+import { ChevronDown, Tags, X } from "lucide-react";
 import { useTextHistory } from "@/hooks/use-text-history";
 import { useMobileInputScroll } from "@/hooks/use-mobile-input-scroll";
 import { Button } from "./ui/button";
@@ -72,10 +72,6 @@ export function MobileEntryDescription({ inputRef, value, onClear, onValueChange
       className="absolute right-0 top-0 flex size-11 items-center justify-center rounded-xl text-muted-foreground hover:text-foreground"
       {...keepFocus}
       onClick={() => { history.rememberSelection(); onClear(); inputRef.current?.focus({ preventScroll: true }); }}><X aria-hidden="true" className="size-4"/></button>}
-    {(history.canUndo || history.canRedo) && <div className="mt-1 flex justify-end gap-1" role="group" aria-label="Description edit history">
-      <button type="button" aria-label="Undo description edit" title="Undo (⌘Z / Ctrl+Z)" disabled={!history.canUndo} {...keepFocus} onClick={history.undo} className="flex min-h-11 items-center gap-1.5 rounded-lg px-3 text-sm text-foreground hover:bg-foreground/5 disabled:opacity-35"><Undo2 aria-hidden="true" className="size-4"/>Undo</button>
-      <button type="button" aria-label="Redo description edit" title="Redo (⌘⇧Z / Ctrl+Shift+Z)" disabled={!history.canRedo} {...keepFocus} onClick={history.redo} className="flex min-h-11 items-center gap-1.5 rounded-lg px-3 text-sm text-foreground hover:bg-foreground/5 disabled:opacity-35"><Redo2 aria-hidden="true" className="size-4"/>Redo</button>
-    </div>}
   </div>;
 }
 

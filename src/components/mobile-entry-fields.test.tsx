@@ -34,10 +34,10 @@ it("keeps undo scoped to description edits and restores Clear, including an empt
   await React.act(async () => root.render(<Editor/>));
   expect(button("Undo description edit")).toBeNull();
   await type("Edited notes"); await click(button("Clear description")); expect(input().value).toBe("");
-  await click(button("Undo description edit")); expect(input().value).toBe("Edited notes"); expect(document.activeElement).toBe(input());
-  await key("z"); expect(input().value).toBe("Example activity"); expect(button("Undo description edit").disabled).toBe(true);
+  await key("z"); expect(input().value).toBe("Edited notes"); expect(document.activeElement).toBe(input());
+  await key("z"); expect(input().value).toBe("Example activity"); expect(button("Redo description edit")).toBeNull();
   await key("z", { shiftKey: true }); expect(input().value).toBe("Edited notes");
-  await click(button("Redo description edit")); expect(input().value).toBe("");
+  await key("z", { shiftKey: true }); expect(input().value).toBe("");
 });
 it("undoes suggestion replacement and restores its previous selection", async () => {
   await React.act(async () => root.render(<Editor/>));
@@ -50,7 +50,8 @@ it("undoes suggestion replacement and restores its previous selection", async ()
 it("clears redo after a new edit and never reverts to another mounted editor's text", async () => {
   await React.act(async () => root.render(<Editor/>));
   await type("First edit"); await type("Second edit"); await key("z");
-  await type("Different edit"); expect(button("Redo description edit").disabled).toBe(true);
+  await type("Different edit"); await key("z", { shiftKey: true });
+  expect(input().value).toBe("Different edit");
   await React.act(async () => root.render(<Editor key="another-entry" initial="Another entry"/>));
   expect(input().value).toBe("Another entry"); expect(button("Undo description edit")).toBeNull();
 });

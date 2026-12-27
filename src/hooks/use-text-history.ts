@@ -9,7 +9,6 @@ const read = (input: HTMLTextAreaElement): Snapshot => ({ value: input.value, st
 export function useTextHistory(value: string, onChange: (value: string) => void, inputRef: React.RefObject<HTMLTextAreaElement | null>) {
   const history = React.useRef({ past: [] as Snapshot[], current: snapshot(value), future: [] as Snapshot[] });
   const pending = React.useRef<Snapshot | null>(null);
-  const [, update] = React.useReducer((n: number) => n + 1, 0);
   const onChangeRef = React.useRef(onChange);
   onChangeRef.current = onChange;
   const record = React.useCallback((next: Snapshot) => {
@@ -31,7 +30,6 @@ export function useTextHistory(value: string, onChange: (value: string) => void,
     if (value !== history.current.current.value) {
       pending.current = null;
       record(snapshot(value));
-      update();
     }
   }, [value, record, inputRef]);
   const travel = React.useCallback((redo: boolean) => {
@@ -45,7 +43,6 @@ export function useTextHistory(value: string, onChange: (value: string) => void,
     pending.current = next;
     onChangeRef.current(next.value);
     input?.focus({ preventScroll: true });
-    update();
   }, [inputRef]);
   // iOS editing menus emit beforeinput rather than a keydown.
   React.useEffect(() => {
@@ -69,14 +66,11 @@ export function useTextHistory(value: string, onChange: (value: string) => void,
     return () => { input.removeEventListener("beforeinput", before); input.removeEventListener("select", select); };
   }, [inputRef, travel]);
   return {
-    canUndo: history.current.past.length > 0,
-    canRedo: history.current.future.length > 0,
-    undo: () => travel(false), redo: () => travel(true),
     rememberSelection: () => {
       const input = inputRef.current;
       if (input?.value === history.current.current.value) history.current.current = read(input);
     },
-    change: (input: HTMLTextAreaElement) => { record(read(input)); update(); },
+    change: (input: HTMLTextAreaElement) => record(read(input)),
     onKeyDown: (event: React.KeyboardEvent) => {
       if (event.defaultPrevented || event.nativeEvent.isComposing || event.altKey || !(event.metaKey || event.ctrlKey)) return;
       const key = event.key.toLowerCase();
