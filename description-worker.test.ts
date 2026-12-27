@@ -659,3 +659,82 @@ it("keeps a draft eligible for upload when its notification channel closes durin
   expect(remote).toBe("edited");
   expect(document.body.textContent).not.toContain("Not saved");
 });
+
+it.each(["saved", "changed", "lost", "newer edit"])(
+  "submits the reviewed description once without a preliminary read or debounce (%s)",
+  async outcome => {
+    const shown = { ...draft(), remote: "", uncertainUploads: ["older upload"] };
+    memory.drafts.set(key, shown);
+    let context: ReturnType<typeof useDescriptionDrafts>;
+    function Probe() { context = useDescriptionDrafts(); return null; }
+    host = document.createElement("div");
+    root = createRoot(host);
+    await React.act(async () => {
+      root.render(React.createElement(DescriptionDraftsProvider, null, React.createElement(Probe)));
+    });
+    await waitForUI(() => expect(context?.ready).toBe(true));
+    const send = vi.fn(async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body));
+      expect(body).toMatchObject({ base: "", local: shown.local, reviewOnly: false });
+      expect(body).not.toHaveProperty("uncertainUploads");
+      if (outcome === "lost") throw new Error("Lost acknowledgement");
+      if (outcome === "changed") return Response.json({ description: "other edit" }, { status: 409 });
+      if (outcome === "newer edit")
+        memory.drafts.set(key, { ...shown, local: "later", revision: 2 });
+      return Response.json({ description: shown.local });
+    });
+    vi.stubGlobal("fetch", send);
+    await React.act(async () => {
+      const choice = context!.resolveInline!(3, "mine");
+      if (outcome === "saved") await choice;
+      else await expect(choice).rejects.toThrow(/description changed|Lost acknowledgement|Draft changed/);
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+    const saved = memory.drafts.get(key)!;
+    expect(saved.status).toBe(outcome === "saved" ? "synced" : "conflict");
+    expect(saved.local).toBe(outcome === "newer edit" ? "later" : shown.local);
+    if (outcome === "changed") expect(saved.remote).toBe("other edit");
+    expect(memory.history).toHaveLength(outcome === "saved" ? 1 : 0);
+  },
+);
+
+it("yields the description lock to a manual choice before scanning more conflicts", async () => {
+  let context: ReturnType<typeof useDescriptionDrafts>;
+  function Probe() { context = useDescriptionDrafts(); return null; }
+  for (const entryId of [4, 5, 3]) {
+    const id = "1:2:" + entryId;
+    memory.drafts.set(id, { ...draft(), key: id, entryId });
+  }
+  host = document.createElement("div");
+  root = createRoot(host);
+  await React.act(async () => {
+    root.render(React.createElement(DescriptionDraftsProvider, null, React.createElement(Probe)));
+  });
+  await waitForUI(() => expect(context?.ready).toBe(true));
+  let held: Promise<void> | undefined;
+  Object.defineProperty(navigator, "locks", { configurable: true, value: {
+    request: async (_name: string, options: LockOptions, run: (lock: object | null) => Promise<void>) => {
+      if (held && options.ifAvailable) return run(null);
+      await held;
+      held = run({}).finally(() => { held = undefined; });
+      await held;
+    },
+  } });
+  let resume!: () => void;
+  const blocked = new Promise<void>(resolve => { resume = resolve; });
+  const sent: string[] = [];
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    sent.push(url);
+    if (sent.length === 1) await blocked;
+    return Response.json({ description: JSON.parse(String(init.body)).reviewOnly ? draft().remote : draft().local });
+  });
+  window.dispatchEvent(new Event("deeplog-timeline-ready"));
+  await waitForUI(() => expect(sent).toHaveLength(1), { timeout: 3500 });
+  await React.act(async () => {
+    const manual = context!.resolveInline!(3, "mine");
+    resume();
+    await manual;
+  });
+  expect(sent.slice(0, 2)).toEqual(["/api/time-entries/4/description", "/api/time-entries/3/description"]);
+  expect(memory.drafts.get(key)?.status).toBe("synced");
+});
