@@ -493,7 +493,7 @@ export const MobileEntryCard = React.forwardRef<MobileEntryCardHandle, Props>(
                 </p>
               )}
               </div>
-              {displayedField !== "project" && <div className="grid shrink-0 grid-cols-3 gap-2 border-t bg-background px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]" data-mobile-entry-footer style={{ paddingBottom: "var(--mobile-editor-footer-padding, 8px)", ...(pair?.connected&&!pair.entries.includes(entry.id)?{gridTemplateColumns:"1fr 1fr auto auto"}:{}) }}>
+              {displayedField !== "project" && <div className="grid shrink-0 grid-cols-3 gap-2 border-t bg-background px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]" data-mobile-entry-footer style={{ paddingBottom: "var(--mobile-editor-footer-padding, 8px)", ...(pair?.connected && !pair.detached?.includes(entry.id) ? {gridTemplateColumns:"1fr 1fr auto auto"}:{}) }}>
                 <Button
                   type="button"
                   onPointerDown={event => event.preventDefault()}
@@ -514,11 +514,9 @@ export const MobileEntryCard = React.forwardRef<MobileEntryCardHandle, Props>(
                   Save
                 </Button>
                 <Button type="submit" onPointerDown={event => event.preventDefault()} name="saveMode" value="snap" variant="outline" disabled={!!entry.bulkLocked || ((displayedField === "entry" || displayedField === "description") && descriptionLocked)} className="h-11 rounded-lg px-2 text-xs">Save &amp; snap</Button>
-                {pair?.entries.includes(entry.id)?<div className="col-span-3 flex items-center justify-center gap-2 text-xs text-muted-foreground">
-                  Shared · Saves update both
-                  <Button type="button" variant="link" className="h-11 px-2 text-xs"
-                    disabled={!!entry.bulkLocked} onClick={() => toggleEntrySharing(pair, entry.id)}>Unlink entry</Button>
-                </div>:pair?.connected && pair.detached?.includes(entry.id) ?
+                {pair?.entries.includes(entry.id) ?
+                  <SharedSaveMenu disabled={!!entry.bulkLocked} onUnlink={() => toggleEntrySharing(pair, entry.id)} />
+                :pair?.connected && pair.detached?.includes(entry.id) ?
                   <Button type="button" variant="link" className="col-span-full h-11 text-xs"
                     disabled={!!entry.bulkLocked} onClick={() => toggleEntrySharing(pair, entry.id)}>Reconnect · Keep both versions</Button>
                 : <SharedSaveMenu

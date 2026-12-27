@@ -953,9 +953,9 @@ it("offers shared saves beside snap only during a connection and submits the sel
     await React.act(async () => setPair({pair:"example",connected:true,expires,until:expires,entries:[]}));
     expect(more()?.closest("[data-mobile-entry-footer]")?.textContent).toContain("Save & snap");
     await React.act(async () => {
-      more()!.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}));
+      more()!.click();
     });
-    const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    const items = [...document.querySelectorAll<HTMLElement>('[aria-label="Save options"] button')];
     expect(items.map(item=>item.textContent)).toEqual(["Share it","Save & snap for both"]);
     await React.act(async () => items[1].click());
     expect(onTimeSnap).toHaveBeenCalledOnce();
@@ -969,6 +969,7 @@ it("offers shared saves beside snap only during a connection and submits the sel
 });
 
 it("unlinks from the mobile editor without submitting or losing a private draft", async () => {
+  vi.stubGlobal("ResizeObserver", class {observe(){} unobserve(){} disconnect(){}});
   const p = props();
   const expires = new Date(Date.now()+60000).toISOString();
   const send = vi.fn().mockResolvedValue(Response.json(true));
@@ -978,10 +979,13 @@ it("unlinks from the mobile editor without submitting or losing a private draft"
     await React.act(async () => root.render(<MobileEntryCard {...p} />));
     await click("Edit entry");
     await change("Activity description", "Private note");
+    expect(document.querySelector("[data-mobile-entry-footer]")?.textContent).not.toContain("Unlink entry");
+    await click("More save options");
     await click("Unlink entry");
     expect(document.querySelector("[data-mobile-entry-footer]")?.textContent).toContain("Reconnect");
     await React.act(async () => { expect(triggerUndo()).toBeTruthy(); });
-    expect(document.querySelector("[data-mobile-entry-footer]")?.textContent).toContain("Unlink entry");
+    expect(document.querySelector("[data-mobile-entry-footer]")?.textContent).not.toContain("Unlink entry");
+    await click("More save options");
     await click("Unlink entry");
     expect(send).not.toHaveBeenCalled();
     await React.act(async () => { expect(triggerToastSubmit()).toBe(true); });
@@ -1009,9 +1013,9 @@ it("shares the edited draft through the menu without an extra footer row", async
     const more = document.querySelector<HTMLButtonElement>('[aria-label="More save options"]')!;
     expect(more.closest("[data-mobile-entry-footer]")!.textContent).not.toContain("Share it");
     await React.act(async () => {
-      more.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}));
+      more.click();
     });
-    const share = document.querySelector<HTMLElement>('[role="menuitem"]')!;
+    const share = document.querySelector<HTMLElement>('[aria-label="Save options"] button')!;
     expect(share.textContent).toBe("Share it");
     await React.act(async () => share.click());
     expect(p.onDescription).toHaveBeenCalledExactlyOnceWith("Shared draft", true, entry.description);
