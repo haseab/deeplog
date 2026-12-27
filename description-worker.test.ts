@@ -800,3 +800,64 @@ it("retains the draft and displays the server failure inside review", async () =
   expect(memory.drafts.get(key)).toMatchObject({ status: "error", local: draft().local });
   expect(reviewButton("Retry sync").disabled).toBe(false);
 });
+
+it.each(["matches", "differs", "unavailable", "deleted"])(
+  "verifies a mismatched save once without repeating the write when the read %s",
+  async outcome => {
+    await openLocalReview();
+    const calls: boolean[] = [];
+    const synced = vi.fn();
+    window.addEventListener("deeplog-description-synced", synced);
+    try {
+      vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
+        const { reviewOnly } = JSON.parse(String(init.body));
+        calls.push(reviewOnly);
+        if (!reviewOnly) return Response.json({ description: "stale response" });
+        if (outcome === "unavailable") return Response.json({ error: "Check unavailable" }, { status: 503 });
+        if (outcome === "deleted") return Response.json({ deleted: true }, { status: 409 });
+        return Response.json({ description: outcome === "matches" ? draft().local : "verified text" });
+      }));
+      await React.act(async () => reviewButton("Retry sync").click());
+      expect(host.textContent).not.toContain("A newer edit");
+      expect(calls).toEqual([false, true]);
+      expect(synced).toHaveBeenCalledTimes(outcome === "matches" ? 1 : 0);
+      const row = memory.drafts.get(key)!;
+      expect(row.local).toBe(draft().local);
+      if (outcome === "matches") {
+        expect(row.status).toBe("synced");
+        expect(host.textContent).toContain("Entry 4");
+      } else if (outcome === "differs") {
+        expect(row).toMatchObject({ status: "conflict", remote: "verified text", base: "original" });
+        expect(host.querySelectorAll("[data-description-choice]")).toHaveLength(2);
+        expect(host.textContent).toContain("verified text");
+        await React.act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Use Toggl’s description"]')!.click());
+        expect(calls).toEqual([false, true, true]);
+        expect(memory.drafts.get(key)).toMatchObject({ status: "synced", local: "verified text" });
+        expect(memory.history).toMatchObject([{ local: draft().local, remote: "verified text" }]);
+      } else if (outcome === "deleted") {
+        expect(row).toMatchObject({ status: "conflict", deleted: true });
+        expect(host.textContent).toContain("Time entry not found");
+      } else {
+        expect(host.querySelector('[role="alert"]')?.textContent).toContain("Check unavailable");
+        expect(row.status).toBe("conflict");
+        expect(row.remote).toBeUndefined();
+        await React.act(async () => reviewButton("Retry sync").click());
+        expect(calls).toEqual([false, true, true]);
+      }
+    } finally {
+      window.removeEventListener("deeplog-description-synced", synced);
+    }
+  },
+);
+
+it("preserves typing during verification and identifies the changed revision", async () => {
+  await openLocalReview();
+  vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
+    if (!JSON.parse(String(init.body)).reviewOnly) return Response.json({ description: "" });
+    memory.drafts.set(key, { ...memory.drafts.get(key)!, revision: 2, local: "later text" });
+    return Response.json({ description: draft().local });
+  }));
+  await React.act(async () => reviewButton("Retry sync").click());
+  expect(memory.drafts.get(key)).toMatchObject({ status: "local", local: "later text", base: draft().local });
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("changed during sync");
+});

@@ -57,7 +57,8 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
   const pendingDescriptionToasts = React.useRef(new Map<number, symbol>());
   const hasPendingDescriptionToast = React.useCallback((id: number) => pendingDescriptionToasts.current.has(id), []);
   const draftsRef = React.useRef(drafts);
-  draftsRef.current = drafts;
+  // Only storage refreshes and explicit local changes advance this ref. A
+  // render with older state can run before a pending setDrafts commits.
   const [syncing, setSyncing] = React.useState(new Set<number>());
   const [selected, setSelected] = React.useState<number | null>(null);
   const [reviewMode, setReviewMode] = React.useState<"single" | "queue">("single");
@@ -101,11 +102,13 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
     .filter(d => d.status !== "synced")
     .sort((a, b) => b.updatedAt - a.updatedAt || b.entryId - a.entryId), [drafts]);
 
+  const refreshSequence = React.useRef(0);
   const refresh = React.useCallback(async () => {
     const active = accountRef.current;
     if (!active) return;
+    const sequence = ++refreshSequence.current;
     const items = await listDrafts(active);
-    if (active === accountRef.current) {
+    if (sequence === refreshSequence.current && active === accountRef.current) {
       const next = new Map(items.map(d => [d.entryId, d]));
       for (const [id, draft] of failedDrafts.current) if (draft.account === active) next.set(id, draft);
       draftsRef.current = next;
@@ -248,7 +251,7 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
     const queuedAt = Date.now();
     recordSyncDiagnostic({ event: "request.queued", account: draft.account, entryId: draft.entryId, requestId,
       ...draftDiagnostic(draft), fields: { ...draftDiagnostic(draft).fields, tabId: owner.current, reviewOnly } });
-    const send = async () => {
+    const send = async (reviewOnly: boolean, requestId: string) => {
       if (draft.account !== accountRef.current || localStorage.getItem("toggl_session_token") !== tokenRef.current) throw new Error("Account changed; reopen the app before syncing.");
       const started = Date.now();
       let responseStatus: number | undefined;
@@ -263,13 +266,17 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
         });
         responseStatus = response.status;
         const data = await response.json();
+        if (draft.account !== accountRef.current || localStorage.getItem("toggl_session_token") !== tokenRef.current)
+          throw new Error("Account changed. Reopen the draft to check the save.");
         recordSyncDiagnostic({ event: "request.finished", account: draft.account, entryId: draft.entryId, requestId,
           fields: { status: response.status, reviewOnly, durationMs: Date.now() - started, deleted: !!data.deleted,
             remoteMatchesBase: data.description === draft.base, remoteMatchesLocal: data.description === draft.local, remoteMatchesSent: typeof data.description === "string" && data.description === draft.sent },
           texts: { base: draft.base, local: draft.local, remote: typeof data.description === "string" ? data.description : undefined, sent: draft.sent } });
-        if (!response.ok && !(response.status===409&&(typeof data.description==="string"||data.deleted===true))) throw new Error(entrySaveFeedback(draft.entryId)?.message ?? data.error ?? `Sync failed (${response.status})`);
+        if (!response.ok && !(response.status===409&&(typeof data.description==="string"||data.deleted===true))) throw new Error((reviewOnly ? undefined : entrySaveFeedback(draft.entryId)?.message) ?? data.error ?? `Sync failed (${response.status})`);
         const matches = !data.deleted && typeof data.description === "string" &&
           sameDescription(draft.local, data.description, draft.entryId, decode);
+        if (reviewOnly && !data.deleted && typeof data.description !== "string")
+          throw new Error("Could not verify the saved description. Your draft is still here.");
         // Advance queued edits before releasing the per-entry write slot.
         // A review read must never authorize an overwrite.
         if (matches && !reviewOnly && draft.account === accountRef.current) {
@@ -278,14 +285,35 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
         }
         if (matches && entrySaveFeedback(draft.entryId)?.code === "DEEPLOG_DESCRIPTION_CONFLICT")
           clearSaveFeedback(draft.entryId);
-        return { requestId, conflict: response.status === 409 && !matches, remote: data.description as string | undefined, deleted: !!data.deleted, deletionConfirmed: !!data.deletionConfirmed, matchingEntry: data.matchingEntry as DescriptionDraft["matchingEntry"], start: data.start as string | undefined };
+        return { requestId, matches, conflict: response.status === 409 && !matches, remote: data.description as string | undefined, deleted: !!data.deleted, deletionConfirmed: !!data.deletionConfirmed, matchingEntry: data.matchingEntry as DescriptionDraft["matchingEntry"], start: data.start as string | undefined };
       } catch (error) {
         recordSyncDiagnostic({ event: "request.failed", account: draft.account, entryId: draft.entryId, requestId,
           fields: { status: error instanceof TogglRateLimitError ? error.status : responseStatus, durationMs: Date.now() - started, errorType: error instanceof Error ? error.name : "Unknown", reviewOnly } });
         throw error;
       }
     };
-    return queued ? entryMutations.run([draft.entryId], send) : send();
+    const run = async () => {
+      const result = await send(reviewOnly, requestId);
+      if (reviewOnly || result.matches || result.conflict) return result;
+
+      // A successful HTTP status with different text is not an acknowledgement.
+      // Keep the entry reservation and verify once without replaying the write.
+      try {
+        const checked = await send(true, crypto.randomUUID());
+        return { ...checked, conflict: !checked.matches };
+      } catch (error) {
+        // Leave an unverified save in read-only review, including after reload.
+        // Never replace a newer draft or a comparison the user already saw.
+        await changeDraft(draft.key, current => {
+          if (!current || current.revision !== draft.revision || current.local !== draft.local ||
+              current.status === "synced" || current.status === "conflict") return current;
+          return { ...current, status: "conflict", remote: undefined,
+            error: error instanceof Error ? error.message : "Could not verify the save. Retry to check it." };
+        });
+        throw error;
+      }
+    };
+    return queued ? entryMutations.run([draft.entryId], run) : run();
   }, [acknowledgedBase, decode, rememberDescription]);
   const notifySynced = (id: number, description: string) => window.dispatchEvent(new CustomEvent("deeplog-description-synced", { detail: { id, description } }));
 
@@ -307,7 +335,11 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
         if (!snapshot || snapshot.status === "conflict") throw new Error("Description changed; review it before continuing.");
         const result = await request(snapshot, false, false);
         if (result.conflict) {
-          await changeDraft(snapshot.key, current => current && ({ ...current, status: "conflict", remote: result.remote, deleted: result.deleted, deletionConfirmed: result.deletionConfirmed, sent: undefined }));
+          await changeDraft(snapshot.key, current => current && current.revision === snapshot.revision &&
+            current.local === snapshot.local && current.status !== "synced"
+            ? { ...current, status: "conflict", remote: result.remote, deleted: result.deleted,
+                deletionConfirmed: result.deletionConfirmed, sent: undefined, uncertainUploads: undefined }
+            : current);
           throw new Error("Resolve the description conflict before continuing.");
         }
         await changeDraft(snapshot.key, current => current && acknowledgeDraft(current, snapshot, result.remote!, decode));
@@ -618,9 +650,14 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
         } else await uploadDraft(draft, true);
       });
       if (draft.account !== accountRef.current) return;
-      const current = draftsRef.current.get(draft.entryId);
+      const current = (await listDrafts(draft.account)).find(item => item.key === draft.key);
+      if (draft.account !== accountRef.current) return;
       if (!current || current.status === "synced") advanceReview(draft.entryId);
-      else if (current.status !== "conflict") setReviewError("A newer edit is waiting to sync. Review it and retry.");
+      else if (current.status !== "conflict") {
+        setReviewError(current.revision > draft.revision && current.local !== draft.local
+          ? "This description changed during sync. Review the latest draft and retry."
+          : current.error ?? "This description is still saved locally. Retry to check it.");
+      }
     } catch (error) {
       setReviewError(error instanceof Error ? error.message : "Sync failed. Your draft is still here.");
     } finally {
@@ -767,6 +804,8 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
                 : "Toggl cannot find this time entry. It may have been deleted or combined into another entry. Your saved description is still here, but there is no Toggl description to compare."
               : selectedDraft.status === "conflict" && selectedDraft.remote !== undefined
                 ? "The same time entry has different descriptions on this device and in Toggl. Choose the text you want to keep. The other copy stays in recovery history in this browser."
+                : selectedDraft.status === "conflict"
+                ? "Retry sync will check the saved description without changing it. Your draft stays here until it matches or you choose a version."
                 : "Retry sync checks this entry and saves your draft if the description hasn’t changed. If it has, you can choose which version to keep."}
           </p>
           {selectedDraft.deleted ? <div className="space-y-4" aria-busy={busy}>
