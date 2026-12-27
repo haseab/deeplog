@@ -4,7 +4,7 @@ import { browserTrackingBackend } from "@/lib/tracking-backend";
 import { EntryWriteOrder } from "@/lib/entry-operation-order";
 import { prepareDescriptionUpload } from "@/lib/description-sync";
 
-import {clearSaveFeedback, entrySaveFeedback} from "@/lib/save-feedback";
+import {clearSaveFeedback, entrySaveFeedback, responseFailure} from "@/lib/save-feedback";
 import { apiFetch, togglRetryAt } from "@/lib/api-fetch";
 import { TogglRateLimitError } from "@/lib/toggl-rate-limit";
 
@@ -42,6 +42,12 @@ type DraftContext = {
 };
 const Context = React.createContext<DraftContext | null>(null);
 export const useDescriptionDrafts = () => React.useContext(Context);
+
+class DescriptionServiceUnavailable extends Error {
+  constructor(readonly requestId: string, status: number) {
+    super(`DeepLog is temporarily unavailable (HTTP ${status}). Your draft is saved locally and will sync automatically.`);
+  }
+}
 
 export function DescriptionDraftsProvider({ children }: { children: React.ReactNode }) {
   const encryption = useEncryptionContext();
@@ -265,13 +271,21 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
           body: JSON.stringify({ account: draft.account, base, local: draft.local, reviewOnly, start: draft.start, ...(reviewedBase === undefined && draft.uncertainUploads ? { uncertainUploads: draft.uncertainUploads } : {}) }), signal: AbortSignal.timeout(20000),
         });
         responseStatus = response.status;
-        const data = await response.json();
+        // A gateway can return HTML, plain text or no body during a deployment.
+        // An unreadable success still needs the read-only verification below.
+        const parsed = await response.json().catch(() => null);
+        const readable = parsed !== null && typeof parsed === "object" && !Array.isArray(parsed);
+        const data = readable ? parsed : {};
         if (draft.account !== accountRef.current || localStorage.getItem("toggl_session_token") !== tokenRef.current)
           throw new Error("Account changed. Reopen the draft to check the save.");
         recordSyncDiagnostic({ event: "request.finished", account: draft.account, entryId: draft.entryId, requestId,
           fields: { status: response.status, reviewOnly, durationMs: Date.now() - started, deleted: !!data.deleted,
             remoteMatchesBase: data.description === draft.base, remoteMatchesLocal: data.description === draft.local, remoteMatchesSent: typeof data.description === "string" && data.description === draft.sent },
           texts: { base: draft.base, local: draft.local, remote: typeof data.description === "string" ? data.description : undefined, sent: draft.sent } });
+        if (!reviewOnly && [502, 503, 504].includes(response.status) && typeof data.code !== "string") {
+          throw new DescriptionServiceUnavailable(requestId, response.status);
+        }
+        if (!response.ok && !readable) throw new Error(responseFailure(response.status, null).message);
         if (!response.ok && !(response.status===409&&(typeof data.description==="string"||data.deleted===true))) throw new Error((reviewOnly ? undefined : entrySaveFeedback(draft.entryId)?.message) ?? data.error ?? `Sync failed (${response.status})`);
         const matches = !data.deleted && typeof data.description === "string" &&
           sameDescription(draft.local, data.description, draft.entryId, decode);
@@ -389,15 +403,31 @@ export function DescriptionDraftsProvider({ children }: { children: React.ReactN
         notifySynced(id, result.remote!);
       }
     } catch (error) {
-      await changeDraft(draft.key, current => current && current.status !== "conflict" && current.status !== "synced" && (!manual || current.revision === draft.revision) ? { ...current, status: "error", connectionLost: connectionLost(error),
-        attempts: (current.attempts ?? 0) + 1, retryAt: error instanceof TogglRateLimitError ? error.retryAt : Date.now() + Math.min(300000, 30000 * 2 ** (current.attempts ?? 0)), error: connectionLost(error) ? "Waiting for a connection" : error instanceof Error ? error.message : "Waiting to retry" } : current);
+      // Give a short outage one normal sync cycle. Keep the sent value and
+      // causal base so the server checks the remote text before any write.
+      const defer = !manual && error instanceof DescriptionServiceUnavailable && !draft.attempts;
+      const updated = await changeDraft(draft.key, current => {
+        if (!current || current.status === "conflict" || current.status === "synced" ||
+            current.revision !== draft.revision || current.local !== draft.local) return current;
+        const attempts = current.attempts ?? 0;
+        const retryAt = error instanceof TogglRateLimitError ? error.retryAt :
+          Date.now() + Math.min(300000, 30000 * 2 ** attempts);
+        return {
+          ...current, status: defer ? "local" : "error", connectionLost: connectionLost(error),
+          attempts: attempts + 1, retryAt,
+          error: defer ? undefined : connectionLost(error) ? "Waiting for a connection" :
+            error instanceof Error ? error.message : "Waiting to retry",
+        };
+      });
+      if (defer && updated?.status === "local" && entrySaveFeedback(id)?.requestId === error.requestId)
+        clearSaveFeedback(id);
       if (manual || error instanceof TogglRateLimitError) throw error;
     } finally {
       setSyncing(old => { const next = new Set(old); next.delete(id); return next; });
       await publish();
       // An edit can arrive while this upload owns the lock; its timer may
       // already have fired. Explicitly drain that newer revision next.
-      if ((await listDrafts(active)).some(d => d.status === "local")) schedule();
+      if ((await listDrafts(active)).some(d => d.status === "local" && needsDescriptionUpload(d))) schedule();
     }
   };
 
