@@ -93,9 +93,16 @@ it("offers beginning and end offsets without starting a timer", async () => {
   const end=Array.from(document.querySelectorAll("button")).find(button=>button.textContent==="From end")!;
   const input = document.querySelector<HTMLInputElement>("input")!;
   await React.act(async()=>input.focus());
-  const press = new MouseEvent("pointerdown", { bubbles: true, cancelable: true });
-  await React.act(async()=>{end.dispatchEvent(press);end.click();});
-  expect(press.defaultPrevented).toBe(true);
+  input.setSelectionRange(1, 1);
+  const beginning = Array.from(document.querySelectorAll("button")).find(button => button.textContent === "From beginning")!;
+  for (const button of [end, beginning, end]) {
+    for (const type of ["pointerdown", "mousedown"]) {
+      expect(button.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true }))).toBe(false);
+    }
+    await React.act(async () => button.click());
+    expect(button.getAttribute("aria-pressed")).toBe("true");
+    expect([input.selectionStart, input.selectionEnd]).toEqual([1, 1]);
+  }
   expect(document.activeElement).toBe(input);
   expect(end.getAttribute("aria-pressed")).toBe("true");
   await React.act(async()=>document.querySelector("input")!.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true})));
@@ -150,7 +157,7 @@ it("keeps the numeric keyboard focused and accepts negative minutes before or af
     const enter = async () => React.act(async () => {
       input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     });
-    const press = new MouseEvent("pointerdown", { bubbles: true, cancelable: true });
+    const press = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
     await React.act(async () => { sign.dispatchEvent(press); sign.click(); });
     expect(press.defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(input);

@@ -1,5 +1,7 @@
 "use client";
 
+import { preserveInputFocus } from "./preserve-input-focus";
+
 import { EntryActionContent } from "./ui/entry-action-content";
 import { Button } from "@/components/ui/button";
 import {
@@ -47,11 +49,7 @@ export function SplitEntryDialog({
     e.target.select();
   };
 
-  const preserveMinutesFocus = (event: React.PointerEvent<HTMLButtonElement>) => {
-    // Keep the existing input session alive, so changing direction does not
-    // dismiss the mobile keyboard or reset the selection.
-    if (document.activeElement === minutesInput.current) event.preventDefault();
-  };
+  const keepFocus = preserveInputFocus(minutesInput);
 
   const negative = offsetMinutes.startsWith("-");
   const toggleSign = () => {
@@ -149,8 +147,8 @@ export function SplitEntryDialog({
           </div>
         )}
         <div role="group" aria-label="Split direction" className="flex gap-2">
-          <Button type="button" variant={fromStart ? "default" : "outline"} aria-pressed={fromStart} className="h-11 flex-1" onPointerDown={preserveMinutesFocus} onClick={() => setFromStart(true)}>From beginning</Button>
-          <Button type="button" variant={!fromStart ? "default" : "outline"} aria-pressed={!fromStart} className="h-11 flex-1" onPointerDown={preserveMinutesFocus} onClick={() => setFromStart(false)}>From end</Button>
+          <Button type="button" variant={fromStart ? "default" : "outline"} aria-pressed={fromStart} className="h-11 flex-1" {...keepFocus} onClick={() => setFromStart(true)}>From beginning</Button>
+          <Button type="button" variant={!fromStart ? "default" : "outline"} aria-pressed={!fromStart} className="h-11 flex-1" {...keepFocus} onClick={() => setFromStart(false)}>From end</Button>
         </div>
         <div className="grid gap-4 py-1">
           <div className="grid grid-cols-4 items-center gap-4">
@@ -184,7 +182,7 @@ export function SplitEntryDialog({
                 aria-label="Negative minutes"
                 aria-pressed={negative}
                 className="absolute inset-y-0 right-0 w-11 rounded-r-md border-l text-lg text-muted-foreground hover:bg-muted aria-pressed:bg-muted aria-pressed:text-foreground"
-                onPointerDown={preserveMinutesFocus}
+                {...keepFocus}
                 onClick={toggleSign}
               >
                 ±

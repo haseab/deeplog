@@ -1,5 +1,7 @@
 "use client";
 
+import { preserveInputFocus } from "./preserve-input-focus";
+
 import * as React from "react";
 import { ArrowLeft, ArrowRight, CalendarDays } from "lucide-react";
 import { Button } from "./ui/button";
@@ -59,6 +61,7 @@ export function MobileTimeControls({ start, end, running, duration, onStart, onE
   const [editDates, setEditDates] = React.useState(false);
   const separateDates = editDates || start.split("T")[0] !== end.split("T")[0];
   const controls = React.useRef<HTMLElement>(null);
+  const keepFocus = preserveInputFocus(controls);
   useTimeFieldScroll(controls);
   const live = React.useRef({ start, end, duration });
   React.useLayoutEffect(() => { live.current = { start, end, duration }; }, [start, end, duration]);
@@ -77,12 +80,12 @@ export function MobileTimeControls({ start, end, running, duration, onStart, onE
     {beforeStart}
     <div className="min-w-0 space-y-5">
       <div className="flex min-h-9 items-center justify-between gap-2">
-        <div className="flex items-center gap-1"><p className="text-xs font-medium text-muted-foreground">Time</p><button type="button" aria-label="Reset times" disabled={!changed} onPointerDown={event=>event.preventDefault()} onClick={onReset} className="h-11 min-w-11 rounded-lg px-2 text-xs font-medium text-primary hover:bg-primary/10 disabled:cursor-default disabled:text-muted-foreground disabled:opacity-40">Reset</button></div>
+        <div className="flex items-center gap-1"><p className="text-xs font-medium text-muted-foreground">Time</p><button type="button" aria-label="Reset times" disabled={!changed} {...keepFocus} onClick={onReset} className="h-11 min-w-11 rounded-lg px-2 text-xs font-medium text-primary hover:bg-primary/10 disabled:cursor-default disabled:text-muted-foreground disabled:opacity-40">Reset</button></div>
         <div className="flex min-w-0 items-center gap-2">
           {!separateDates && <input aria-label="Entry date" type="date" data-time-changed={start.split("T")[0] !== original.start.split("T")[0] ? "true" : undefined} value={start.split("T")[0]} onChange={event => {
             if (event.target.value) onRange(`${event.target.value}T${start.split("T")[1]}`, running ? "" : `${event.target.value}T${end.split("T")[1]}`);
           }} className={`h-9 min-w-0 max-w-28 rounded-lg px-1 text-right text-xs text-muted-foreground ${start.split("T")[0] !== original.start.split("T")[0] ? "bg-primary/10 ring-1 ring-inset ring-primary/20" : "bg-transparent"}`}/>}
-          <button type="button" aria-label="Edit dates" aria-expanded={separateDates} onClick={()=>setEditDates(value=>!value)} title="Edit start and end dates" className="grid size-9 shrink-0 place-items-center rounded-lg text-muted-foreground hover:bg-muted/30"><CalendarDays aria-hidden="true" className="size-3.5"/></button>
+          <button type="button" aria-label="Edit dates" aria-expanded={separateDates} {...keepFocus} onClick={()=>setEditDates(value=>!value)} title="Edit start and end dates" className="grid size-9 shrink-0 place-items-center rounded-lg text-muted-foreground hover:bg-muted/30"><CalendarDays aria-hidden="true" className="size-3.5"/></button>
         </div>
       </div>
       <div className="ml-1 space-y-6 border-l border-primary/30 pl-5" data-time-timeline>
@@ -102,9 +105,9 @@ export function MobileTimeControls({ start, end, running, duration, onStart, onE
       <div className="space-y-3 rounded-2xl border border-primary/20 bg-primary/5 p-3" data-time-row="duration">
         <div data-time-row-heading className="flex items-center justify-between gap-2"><p className="text-sm font-medium">Duration</p><span className="text-[11px] text-muted-foreground">Shift by 1 min</span></div>
         <div className="flex items-center gap-2">
-          <Button type="button" variant="outline" size="icon" className="size-11 shrink-0 rounded-full border-border/70 bg-background/40" aria-label="Move time block earlier by one minute" onClick={()=>onShift(-60)}><ArrowLeft className="size-4"/></Button>
+          <Button type="button" variant="outline" size="icon" className="size-11 shrink-0 rounded-full border-border/70 bg-background/40" aria-label="Move time block earlier by one minute" {...keepFocus} onClick={()=>onShift(-60)}><ArrowLeft className="size-4"/></Button>
           <div className="min-w-0 flex-1"><Digits label="Duration" original={original.duration} seconds={Math.max(0,Math.floor(duration))} duration ticking={running} onStep={stepDuration}/></div>
-          <Button type="button" variant="outline" size="icon" className="size-11 shrink-0 rounded-full border-border/70 bg-background/40" aria-label="Move time block later by one minute" onClick={()=>onShift(60)}><ArrowRight className="size-4"/></Button>
+          <Button type="button" variant="outline" size="icon" className="size-11 shrink-0 rounded-full border-border/70 bg-background/40" aria-label="Move time block later by one minute" {...keepFocus} onClick={()=>onShift(60)}><ArrowRight className="size-4"/></Button>
         </div>
       </div>
       <p className="text-center text-[11px] leading-5 text-muted-foreground">Swipe a number to adjust · Tap to type</p>
