@@ -130,3 +130,50 @@ it("keeps combine direction controls inside the mobile sheet without combining o
   await React.act(async()=>above.click());expect(direction).toHaveBeenCalledWith(true);expect(confirm).not.toHaveBeenCalled();
  } finally {await React.act(async()=>root.unmount());host.remove();vi.unstubAllGlobals();}
 });
+
+it("keeps the numeric keyboard focused and accepts negative minutes before or after typing", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const confirm = vi.fn();
+  try {
+    await React.act(async () => root.render(React.createElement(SplitEntryDialog, {
+      open: true, onOpenChange: vi.fn(), onConfirm: confirm, entryDuration: 10,
+    })));
+    const input = document.querySelector<HTMLInputElement>("#offsetMinutes")!;
+    const sign = document.querySelector<HTMLButtonElement>('[aria-label="Negative minutes"]')!;
+    const type = async (value: string) => React.act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const enter = async () => React.act(async () => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    const press = new MouseEvent("pointerdown", { bubbles: true, cancelable: true });
+    await React.act(async () => { sign.dispatchEvent(press); sign.click(); });
+    expect(press.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe("-5");
+    await new Promise(requestAnimationFrame);
+    expect([input.selectionStart, input.selectionEnd]).toEqual([1, 2]);
+    await React.act(async () => sign.click());
+    expect(input.value).toBe("5");
+    await type("");
+    await React.act(async () => sign.click());
+    expect(input.value).toBe("-");
+    await enter();
+    expect(confirm).not.toHaveBeenCalled();
+    await type("12.5");
+    await enter();
+    expect(confirm).not.toHaveBeenCalled();
+    await React.act(async () => sign.click());
+    expect(input.value).toBe("-12.5");
+    await enter();
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(-12.5, true);
+  } finally {
+    await React.act(async () => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+  }
+});
