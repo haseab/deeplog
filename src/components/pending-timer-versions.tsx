@@ -7,7 +7,7 @@ import { Dialog,DialogContent,DialogHeader,DialogTitle,DialogDescription } from 
 import { Button } from "./ui/button";
 import { EntryConflictGroup,type ConflictSnapshot } from "./entry-conflict-group";
 import { conflictGroups, timelineRecoveries } from "@/lib/device-sync/conflict-groups";
-import { followsRunningTimer,changedFields,mergeEntryIntent,matchesSavedVersion,savedIntent,redundantTogglPreview } from "@/lib/device-sync/saved-version";
+import { matchesCreationReceipt, stoppedCreation, followsRunningTimer,changedFields,mergeEntryIntent,matchesSavedVersion,savedIntent,redundantTogglPreview } from "@/lib/device-sync/saved-version";
 import { apiFetch } from "@/lib/api-fetch";
 import { clearSaveFeedback, responseFailure } from "@/lib/save-feedback";
 import { entryVersion,validVersion,type EntryVersion,type ProtectedVersion } from "@/lib/device-sync/model";
@@ -38,7 +38,7 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
   React.useEffect(()=>()=>confirmCreation?.(false),[confirmCreation]);
   const [open,setOpen]=React.useState(false),[selected,setSelected]=React.useState<ProtectedVersion|null>(null);
   const [rowStates,setRowStates]=React.useState<Map<string,RowState>>(()=>new Map());
-  const comparisonCache=React.useRef(new Map<string,{saved:EntryVersion|null;current:EntryVersion|null}>());
+  const comparisonCache=React.useRef(new Map<string,{saved:EntryVersion|null;current:EntryVersion|null;missing:boolean}>());
   const working=React.useRef(new Set<string>());
   const optimisticSources=React.useRef(new Map<string,ProtectedVersion>());
   const [hiddenRows,setHiddenRows]=React.useState<Set<string>>(()=>new Set());
@@ -83,8 +83,9 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
       clearSaveFeedback(row.entryId);
     }
   };
-  const assertSnapshot=(checked:{server:EntryVersion|null;running:EntryVersion|null},row:ProtectedVersion,snapshot?:ConflictSnapshot)=>{
+  const assertSnapshot=(checked:{missing:boolean;server:EntryVersion|null;running:EntryVersion|null},row:ProtectedVersion,snapshot?:ConflictSnapshot)=>{
     if(!snapshot)return;
+    if(checked.missing && !snapshot.missingIds?.includes(row.entryId))throw Error("The entry is now missing. Review the updated choices before saving.");
     const expected=snapshot.saved.find(value=>value.id===row.entryId)??null;
     if((expected||checked.server)&&!(expected&&checked.server&&matchesSavedVersion(expected,checked.server)))throw Error("An entry changed. The choices have been refreshed; choose again.");
     if(row.value?.stop===null&&(snapshot.current||checked.running)&&!(snapshot.current&&checked.running&&matchesSavedVersion(snapshot.current,checked.running)))throw Error("The running timer changed. The choices have been refreshed; choose again.");
@@ -117,7 +118,27 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
       if(running&&!validVersion(running))throw Error("The current timer could not be verified.");
       checkAccount();observeCurrent(running,readVersion);
     }
-    checkAccount();comparisonCache.current.set(`${namespace}:${row.entryId}`,{saved:server,current:running});updateRow(key,{saved:server,current:running});return {server,running,missing};
+    checkAccount();comparisonCache.current.set(`${namespace}:${row.entryId}`,{saved:server,current:running,missing});updateRow(key,{saved:server,current:running});return {server,running,missing};
+  };
+  const inspectIdentity=async(peer:ProtectedVersion)=>{
+    if(peer.entryId>=0)return {inspected:peer};
+    let savedId=peer.base?.id;
+    let original:EntryVersion|undefined;
+    if(browserTrackingBackend()==="deeplog" && peer.createRequestId){
+      const response=await readRecoveryTimer(`/api/time-entries/requests?requestId=${peer.createRequestId}`);
+      const result=await readTimerResponse(response,"Earlier timer save") as {entry?:EntryVersion|null;original?:EntryVersion;error?:string};
+      if(!response.ok||!("entry" in result))throw Error(result.error??"Could not check the earlier save. Your local copy is retained.");
+      for(const entry of [result.entry,result.original]){
+        if(!entry)continue;
+        if(!validVersion(entry)||entry.id<=0)throw Error("The earlier saved timer could not be verified.");
+        if(savedId && savedId>0 && savedId!==entry.id)
+          throw Error("The saved timer identity changed. Refresh before restoring this draft.");
+        savedId=entry.id;
+      }
+      if(result.original)original=entryVersion(result.original);
+    }
+    const inspected=savedId && savedId>0?{...peer,entryId:savedId}:peer;
+    return {inspected,original};
   };
   const restore=async(row:ProtectedVersion,snapshot?:ConflictSnapshot,peers:ProtectedVersion[]=[row])=>{
     if(!row.value||working.current.has(row.id))return false;
@@ -149,20 +170,12 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
           else{claimedPeers.push(claimed);hide([claimed]);}
         }
         const activeRow=attempted;
-        let intentBase=activeRow.base;
-        let verified:EntryVersion|null=activeRow.base&&activeRow.base.id>0?activeRow.base:null;
-        if(backend==="deeplog"&&activeRow.entryId<0&&activeRow.createRequestId){
-          const response=await readRecoveryTimer(`/api/time-entries/requests?requestId=${activeRow.createRequestId}`);
-          const result=await readTimerResponse(response,"Earlier timer save") as {entry?:EntryVersion|null;original?:EntryVersion;error?:string};
-          if(!response.ok||!("entry" in result))throw Error(result.error??"Could not check the earlier save. Your local copy is retained. Try Use local again.");
-          if(result.original && result.original.id===result.entry?.id && validVersion(result.original))
-            intentBase=entryVersion(result.original);
-          verified=result.entry?entryVersion(result.entry):verified;
-          if(verified&&(!validVersion(verified)||verified.id<=0))throw Error("The earlier saved timer could not be verified. Your local copy is retained.");
-        }
-        const checked=await compare(verified?{...activeRow,entryId:verified.id}:activeRow,row.id);
-        assertSnapshot(checked,verified?{...row,entryId:verified.id}:row,snapshot);
-        const fresh=recheckLocalProtection(namespace,activeRow,checked.server,activeRow.entryId<0||checked.missing,checked.missing);attempted=fresh;
+        const {inspected,original}=await inspectIdentity(activeRow);
+        const intentBase=original??activeRow.base;
+        const checked=await compare(inspected,row.id);
+        assertSnapshot(checked,inspected,snapshot);
+        const missing=checked.missing?{id:inspected.entryId,receiptId:original?.id}:undefined;
+        const fresh=recheckLocalProtection(namespace,activeRow,checked.server,activeRow.entryId<0||checked.missing,missing);attempted=fresh;
         if(optimistic)hide([fresh]);
         const value=mergeEntryIntent(intentBase,fresh.value!,checked.server);
         const fields=intentBase && intentBase.id===fresh.entryId && checked.server
@@ -217,20 +230,6 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
       return false;
     }finally{optimistic?.dispose?.();optimisticSources.current.delete(row.id);working.current.delete(row.id);updateRow(row.id,{busy:false});}
   };
-  const inspectIdentity=async(peer:ProtectedVersion)=>{
-    if(peer.entryId>=0)return peer;
-    let savedId=peer.base?.id;
-    if(browserTrackingBackend()==="deeplog" && peer.createRequestId){
-      const response=await readRecoveryTimer(`/api/time-entries/requests?requestId=${peer.createRequestId}`);
-      const result=await readTimerResponse(response,"Earlier timer save") as {entry?:EntryVersion|null;error?:string};
-      if(!response.ok||!("entry" in result))throw Error(result.error??"Could not check the earlier save.");
-      if(result.entry){
-        if(!validVersion(result.entry)||result.entry.id<=0)throw Error("The earlier saved timer could not be verified.");
-        savedId=result.entry.id;
-      }
-    }
-    return savedId && savedId>0?{...peer,entryId:savedId}:peer;
-  };
   const keepSaved=async(row:ProtectedVersion,snapshot:ConflictSnapshot,peers:ProtectedVersion[])=>{
     if(working.current.has(row.id))return false;
     working.current.add(row.id);setSelected(row);updateRow(row.id,{busy:true,error:""});
@@ -241,7 +240,7 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
       if(localStorage.getItem("toggl_session_token")!==token||browserTrackingBackend()!==backend)throw Error("The tracking account changed. Your choices are kept.");
       const reads=new Map<string,Promise<Response>>();
       for(const peer of peers){
-        const inspected=await inspectIdentity(peer);
+        const {inspected}=await inspectIdentity(peer);
         assertSnapshot(await compare(inspected,peer.id,reads),inspected,snapshot);
       }
       await settle(peers);
@@ -262,7 +261,7 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
     if(Array.from(optimisticSources.current.values()).some(source=>peers.some(peer=>peer.value&&source.value&&JSON.stringify({...peer.value,id:0})===JSON.stringify({...source.value,id:0})&&(peer.entryId===source.entryId||(peer.createRequestId&&peer.createRequestId===source.createRequestId)))))return null;
     const states=peers.map(peer=>rowStates.get(peer.id));
     const cached=peers.map(peer=>comparisonCache.current.get(`${namespace}:${peer.entryId}`));
-    const initialSnapshot=cached.every(value=>value!==undefined)?{saved:[...new Map(cached.flatMap(value=>value?.saved?[[value.saved.id,value.saved] as const]:[])).values()],current:cached.find(value=>value?.current)?.current??null}:null;
+    const initialSnapshot=cached.every(value=>value!==undefined)?{missingIds:cached.flatMap((value,index)=>value?.missing?[peers[index].entryId]:[]),saved:[...new Map(cached.flatMap(value=>value?.saved?[[value.saved.id,value.saved] as const]:[])).values()],current:cached.find(value=>value?.current)?.current??null}:null;
     return <EntryConflictGroup key={peers.map(peer=>peer.id).join(":")} rows={peers} projects={projects} tags={tags} timeZone={timeZone} table={!!layout} fullscreen={layout?.fullscreen}
       competingStarts={competingStarts}
       comparisonKey={peers.some(peer=>peer.value?.stop===null || peer.base?.stop===null)
@@ -271,22 +270,27 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
       inspect={async()=>{
         const saved=new Map<number,EntryVersion>();let current:EntryVersion|null=null;const reads=new Map<string,Promise<Response>>();
         let confirmed=true;
+        const missingIds:number[]=[];
         for(const peer of peers){
-          const inspected=await inspectIdentity(peer);
+          const {inspected,original}=await inspectIdentity(peer);
+          // A subsequent edit or deletion cannot undo the original receipt.
+          if(peers.length===1 && original && peer.value && matchesCreationReceipt(peer.value,original,false))continue;
           const checked=await compare(inspected,peer.id,reads);
+          if(checked.missing)missingIds.push(inspected.entryId);
           if(checked.server)saved.set(checked.server.id,checked.server);
           if(checked.running)current=checked.running;
           // A negative ID is only equivalent after a receipt or acknowledged
           // identity. A deletion needs a confirmed missing-entry response.
           if(browserTrackingBackend()==="toggl" && checked.server && peer.device===sync.device &&
               redundantTogglPreview(peer,checked.server))continue;
-          if(peer.value ? !checked.server || !savedIntent(peer.entryId<0?null:peer.base,{...peer.value,id:inspected.entryId},checked.server) : !checked.missing)confirmed=false;
+          const desired=peer.value && {...stoppedCreation(peer.value),id:inspected.entryId};
+          if(desired ? !checked.server || !savedIntent(peer.entryId<0?null:peer.base,desired,checked.server) : !checked.missing)confirmed=false;
         }
         if(confirmed){
           await settle(peers);hide(peers);
           onRestored(row.entryId);
         }
-        return {saved:[...saved.values()],current};
+        return {saved:[...saved.values()],current,missingIds};
       }}
       discard={async copies=>{
         if(copies.some(copy=>working.current.has(copy.id)))return false;

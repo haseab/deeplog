@@ -380,3 +380,17 @@ describe("Toggl timer boundaries with another browser's pending edit", () => {
     expect(mock.upstream).not.toHaveBeenCalled();
   });
 });
+
+it("retires only proven stopped creations with a legacy running duration",async()=>{
+ const entry={...value,start:"2026-01-01T10:00:00.100Z",stop:"2026-01-01T10:00:00.159Z",duration:0};
+ const row={id,device:phone,entryId:-81,version:4,state:"active",value:{...entry,id:-81,duration:-1},base:entry,updatedAt:1,createRequestId:crypto.randomUUID()};
+ const edited={...row,id:crypto.randomUUID(),value:{...row.value,description:"Later edit"}};
+ const distinct={...row,id:crypto.randomUUID(),createRequestId:crypto.randomUUID(),base:null};
+ const differentStop={...row,id:crypto.randomUUID(),value:{...row.value,stop:"2026-01-01T10:00:00.160Z"}};
+ const differentId={...row,id:crypto.randomUUID(),base:{...entry,id:999}};
+ const durationEdit={...row,id:crypto.randomUUID(),value:{...row.value,duration:1}};
+ savedCleanup([row,edited,distinct,differentStop,differentId,durationEdit],[]);
+ mock.native.mockResolvedValue({config:{ownerId:"00000000-0000-4000-8000-000000000096"},client:{rpc:mock.rpc},rpc:async()=>({[row.createRequestId]:entry})});
+ const response=await pendingList(request("tracking/pending-versions",laptop));
+ expect((await response.json()).versions).toEqual([edited,distinct,differentStop,differentId,durationEdit]);
+});

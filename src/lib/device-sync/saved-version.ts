@@ -48,10 +48,21 @@ export function applyFields(saved:EntryVersion, desired:EntryVersion, fields:Edi
   return result;
 }
 
+/** Older create requests omitted duration even when a second start had
+ * already supplied a stop. Repair only the temporary running sentinel.
+ * A real duration edit, invalid range or live clock must remain unchanged. */
+export function stoppedCreation(value: EntryVersion): EntryVersion {
+  if (value.id >= 0 || !value.stop || value.duration !== -1) return value;
+  const elapsed = Date.parse(value.stop) - Date.parse(value.start);
+  return Number.isFinite(elapsed) && elapsed >= 0
+    ? { ...value, duration: Math.floor(elapsed / 1000) }
+    : value;
+}
+
 /** Only use with an immutable receipt for this request, never a live list row. */
 export function matchesCreationReceipt(desired:EntryVersion, receipt:EntryVersion, bounded:boolean) {
   if(!validVersion(receipt)||receipt.id<=0)return false;
-  const expected={...desired,id:receipt.id};
+  const expected={...stoppedCreation(desired),id:receipt.id};
   if(bounded && desired.stop===null && desired.duration<0 && receipt.stop &&
     Date.parse(receipt.stop)>=Date.parse(receipt.start) && receipt.duration>=0){
     expected.stop=receipt.stop;

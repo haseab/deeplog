@@ -1,4 +1,4 @@
-import { redundantTogglPreview } from "./saved-version";
+import { redundantTogglPreview, stoppedCreation } from "./saved-version";
 import { ownsRestoredCopy } from "./edit-owner";
 import { rememberAction,forgetAction } from "./action-journal";
 import { auditTimer } from "../timer-audit";
@@ -355,8 +355,15 @@ export function reserveProtectedWrite(url: string, init: RequestInit) {
   if (!row) {
     if (entryId && !base) throw new Error("Refresh this timer before saving. Its saved version is unavailable.");
     let id = entryId ?? (hasClientId?clientId:-Date.now());
-    if(!entryId)while(localProtections(namespace).some(d=>d.entryId===id))id--;
-    row = captureProtection(namespace,id,method === "DELETE" ? null : entryVersion({...base,...body,id}),base);
+    // Resolved previews have independent protection UUIDs. Reusing the
+    // caller's temporary ID keeps the delayed POST attached to its UI owner.
+    if (!entryId) {
+      const reserved = new Set(localProtections(namespace)
+        .filter(copy => !hasClientId || copy.state === "active").map(copy => copy.entryId));
+      while (reserved.has(id)) id--;
+    }
+    const value = entryVersion({...base,...body,id});
+    row = captureProtection(namespace,id,method === "DELETE" ? null : stoppedCreation(value),base);
   }
   if (!entryId && !row.createRequestId) {
     row = {...row,createRequestId:new Headers(init.headers).get("x-deeplog-request-id") ?? crypto.randomUUID(),version:row.version+1};

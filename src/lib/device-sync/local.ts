@@ -1,4 +1,4 @@
-import { applyFields, changedFields } from "./saved-version";
+import { applyFields, changedFields, stoppedCreation } from "./saved-version";
 import { auditProtection, auditTimer } from "../timer-audit";
 import { entryVersion, validVersion, validProtection, type EntryVersion, type ProtectedVersion } from "./model";
 export const PROTECTIONS_DIRTY = "deeplog-protections-dirty";
@@ -80,15 +80,16 @@ export function rebaseProtection(row:ProtectedVersion,base:EntryVersion):Protect
   const value=applyFields(base,row.value,edits);
   return {...row,base,value,changedFields:changedFields(base,value),version:row.version+1};
 }
-export function captureProtection(account: string, entryId: number, value: EntryVersion | null, base: EntryVersion | null, rendered?:EntryVersion) {
+export function captureProtection(account: string, entryId: number, value: EntryVersion | null, base: EntryVersion | null, rendered?:EntryVersion, createRequestId?:string) {
   const device = syncDevice();
   const old = localProtections(account).find(d => d.device === device && d.writer === syncWriter() && d.entryId === entryId && !d.queuedWrite && d.state === "active");
   // A stale render after a sibling save must not turn untouched fields
   // back into edits. Apply only changes since the last displayed snapshot.
   if(old?.value && value && rendered && entryId>0 && rendered.id===entryId)
     value=applyFields(old.value,value,changedFields(rendered,value));
-  if (old && JSON.stringify(old.value) === JSON.stringify(value)) return old;
-  const row: ProtectedVersion = { ...old, id: old?.id ?? crypto.randomUUID(), device, writer:syncWriter(), entryId,
+  const bindKey = entryId < 0 && createRequestId && !old?.createRequestId;
+  if (old && !bindKey && JSON.stringify(old.value) === JSON.stringify(value)) return old;
+  const row: ProtectedVersion = { ...old, ...(bindKey ? {createRequestId} : {}), id: old?.id ?? crypto.randomUUID(), device, writer:syncWriter(), entryId,
     version: (old?.version ?? 0) + 1, state: "active", value, base: old?.base ?? base, runningBase: old?.runningBase ?? runningBaseline(), updatedAt: Date.now() };
   row.changedFields=row.base && value && entryId>0 ? changedFields(row.base,value) : undefined;
   putProtection(account, row);
@@ -114,15 +115,19 @@ export function resolveLocal(account: string, row: ProtectedVersion) {
   window.dispatchEvent(new Event(PROTECTIONS_DIRTY));
 }
 /** Explicit review creates a fresh protection; queued old requests retain their old ID. */
-export function recheckLocalProtection(account:string,row:ProtectedVersion,base:EntryVersion|null,renewCreation=false,recreateMissing=false) {
+export function recheckLocalProtection(account:string,row:ProtectedVersion,base:EntryVersion|null,renewCreation=false,missing?:{id:number;receiptId?:number}) {
   const current=localProtections(account).find(d=>d.id===row.id&&d.state==="active");
   if(!current||current.version!==row.version)throw new Error("This local timer changed. Review the latest version before saving.");
-  if(recreateMissing&&(base!==null||current.entryId<=0||!current.value))throw new Error("Only a confirmed missing timer can be recreated.");
+  const recreateMissing = missing !== undefined;
+  // A temporary creation may already have a confirmed server identity.
+  // Only a missing read of that exact identity permits a new creation key.
+  const savedId = current.entryId > 0 ? current.entryId : current.base?.id ?? (current.createRequestId ? missing?.receiptId : undefined);
+  if(recreateMissing && (base !== null || !savedId || savedId <= 0 || missing.id !== savedId || !current.value))throw new Error("Only a confirmed missing timer can be recreated.");
   if(renewCreation&&(!recreateMissing&&current.entryId>0||!current.value))throw new Error("Only a new local timer can renew its save request.");
   let entryId=base?.id??current.entryId;
   if(recreateMissing){entryId=-Date.now();while(localProtections(account).some(row=>row.entryId===entryId))entryId--;}
   const fresh:ProtectedVersion={id:crypto.randomUUID(),device:syncDevice(),writer:syncWriter(),entryId,version:1,
-    state:"active",...(current.queuedWrite?{queuedWrite:true}:{}),value:current.value&&{...current.value,id:entryId},base,runningBase:runningBaseline(),updatedAt:Date.now(),
+    state:"active",...(current.queuedWrite?{queuedWrite:true}:{}),value:current.value&&{...stoppedCreation(current.value),id:entryId},base,runningBase:runningBaseline(),updatedAt:Date.now(),
     // Explicit Use local creates a new attempt after checking the original save.
     // Ordinary reviews preserve a dispatched request identity and uncertainty.
     ...(renewCreation?{createRequestId:!recreateMissing && entryId<0 && account.startsWith("deeplog:") && current.createRequestId
