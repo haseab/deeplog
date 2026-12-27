@@ -3181,7 +3181,7 @@ function OwnerController({
     const wire=prior?.value?.description;
     if(wire && isEncryptedDescription(wire) && decryptDescription(wire,key,entry.id)===entry.description)return wire;
     return encryptDescription(entry.description,key,entry.id);
-  },releaseDeviceProtection);
+  },releaseDeviceProtection,id=>syncQueueRef.current.hasPendingOperations(id));
 
   const { cancelSplitPreview } = deviceProtections;
   const previewTimerRecovery=(row:ProtectedVersion,at:string,choice:"local"|"saved"="local")=>{
@@ -5203,6 +5203,7 @@ function OwnerController({
       const isNegativeSplit = offsetMinutes < 0;
 
       // Generate temp ID for the second entry
+      const splitRequestId = crypto.randomUUID();
       const tempId = -Date.now();
       const shouldTransferSelectedCell =
         selectedCellEntryIdRef.current === splitSnapshot.id;
@@ -5312,6 +5313,7 @@ function OwnerController({
         return apiFetch("/api/time-entries/split", {
           method: "POST",
           headers: {
+            "x-deeplog-request-id": splitRequestId,
             "Content-Type": "application/json",
             "x-toggl-session-token": sessionToken || "",
           },
@@ -5332,6 +5334,9 @@ function OwnerController({
           })
           .then(async (data) => {
             const { createdEntry, updatedEntry } = data;
+            if (!Number.isSafeInteger(createdEntry?.id) || createdEntry.id <= 0 || !createdEntry.start) {
+              throw new Error("Could not confirm the split. Check the saved entries before trying again.");
+            }
             if (createdEntry && createdEntry.id) {
               const realId = createdEntry.id;
 
@@ -5664,10 +5669,12 @@ function OwnerController({
 
     const rollbackCombine = protectRollback([currentEntry.id, olderEntry.id], restoreCombine);
 
+    const combineRequestId = crypto.randomUUID();
     const executeCombine = async (finalCurrentId: number, finalOlderId: number) => {
       const response = await apiFetch("/api/time-entries/combine", {
         method: "POST",
         headers: {
+          "x-deeplog-request-id": combineRequestId,
           "Content-Type": "application/json",
           "x-toggl-session-token": localStorage.getItem("toggl_session_token") || "",
         },
@@ -5715,6 +5722,7 @@ function OwnerController({
           ),
         };
         await new Promise<void>((resolve, reject) => {
+          operation.onBlocked = reject;
           const execute = operation.execute;
           operation.execute = async id => {
             try { await execute(id); resolve(); } catch (error) { reject(error); throw error; }
@@ -5787,6 +5795,7 @@ function OwnerController({
 
       // Generate a monotonic temp ID so two starts in the same millisecond
       // cannot collapse onto the same optimistic row.
+      const saveRequestId = crypto.randomUUID();
       const timeBasedTempId = -Date.now();
       const tempId = Math.min(timeBasedTempId, lastStartTempIdRef.current - 1);
       lastStartTempIdRef.current = tempId;
@@ -5901,7 +5910,6 @@ function OwnerController({
             // A failed predecessor is still a local draft. This is a new
             // create, never a retry. Require an idle provider under the server lock.
             independentStart = browserTrackingBackend() === "toggl" && previousId !== undefined && previousId < 0;
-            const saveRequestId = crypto.randomUUID();
             recordSyncDiagnostic({ event: "timeline.create-request", entryId: tempId, requestId: saveRequestId });
             const response = await apiFetch("/api/time-entries", {
               method: "POST",
@@ -9424,7 +9432,8 @@ function OwnerController({
     deviceProtections.device, browserTrackingBackend(),
   );
   const recoveredTimers = timelineCopies.some(row => !localSaves.copies.has(row.id) && !["pending","syncing"].includes(displayStatuses.get(row.entryId) ?? ""));
-  const syncActivity: SyncActivity = failedEntry !== undefined || recoveredTimers ? "failed"
+  const syncActivity: SyncActivity = recoveredTimers ? "review" : failedEntry !== undefined ? "failed"
+    : displayStatuses !== entrySyncStatus ? "checking"
     : localSaves.ids.size ? "local" : statuses.includes("syncing") ? "saving"
     : statuses.includes("pending") ? "pending" : null;
   const syncActivityAction = recoveredTimers ? () => {

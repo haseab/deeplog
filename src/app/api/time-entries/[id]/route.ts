@@ -1,3 +1,4 @@
+import { providerSteps } from "@/lib/device-sync/provider-steps";
 import { pairedMutation, deleteSharedCopy } from "@/lib/device-sync/structural-action";
 import { applyTimerAction } from "@/lib/device-sync/timer-action";
 import { protectEntryWrite, expectedTiming } from "@/lib/device-sync/guard";
@@ -44,18 +45,28 @@ async function handlePATCH(
     // lock. SQL still checks foreign snapshots for overlapping edits.
     const guarded=!!fields && !("start" in body || "stop" in body || "duration" in body) && !!(await trackingStore());
     const stopOnly = typeof stop === "string" && Number.isFinite(Date.parse(stop)) &&
-      Object.keys(body).every(key => key === "stop" || key === "_deeplog_expected");
-    const protection = await protectEntryWrite(request, session, Number(id),stopOnly ? "stop" : false,false,guarded);
+      Object.keys(body).every(key => ["stop","_deeplog_expected","_deeplog_writer","_deeplog_sequence"].includes(key));
+    const touched = (["description","project_id","tag_ids"] as const).filter(key =>
+      key in body || (key === "project_id" && "project_name" in body));
+    const conditional = !guarded && fields && touched.length && touched.every(key=>key in fields) &&
+      !("start" in body || "stop" in body || "duration" in body) ? touched : undefined;
+    const protection = await protectEntryWrite(request, session, Number(id),stopOnly ? "stop" : false,false,guarded,conditional);
     const expected = expectedTiming(body);
     const writer = body._deeplog_writer;
     const sequence = body._deeplog_sequence;
     if (writer !== undefined && (typeof writer !== "string" || !/^[0-9a-f-]{36}$/i.test(writer) || !Number.isSafeInteger(sequence) || sequence <= 0)) return createErrorResponse("Invalid edit identity",400);
-    if (expected && !(await trackingStore())) {
+    if ((expected || conditional) && !(await trackingStore())) {
       const current = await togglFetch(`https://track.toggl.com/api/v9/me/time_entries/${id}`, {headers:{Authorization:`Bearer ${sessionToken}`},cache:"no-store"});
       if (!current.ok) return createErrorResponse("Could not verify the saved timer. Your pending copy is retained.",current.status);
       const saved = await current.json();
       if ((saved.workspace_id ?? saved.wid) !== workspaceId || (saved.user_id ?? saved.uid) !== session.userId) return createErrorResponse("Timer belongs to another account",403);
-      if (Date.parse(saved.start)!==Date.parse(expected.start) || (saved.stop?Date.parse(saved.stop):null)!==(expected.stop?Date.parse(expected.stop):null) || (expected.description!==undefined && expected.description!==(saved.description??"")) || (expected.project_id!==undefined && expected.project_id!==(saved.project_id??null)) || (expected.tag_ids!==undefined && JSON.stringify([...expected.tag_ids].sort())!==JSON.stringify([...(saved.tag_ids??[])].sort()))) return createErrorResponse("This timer changed on another device. Your pending copy is retained for review.",409);
+      if (saved.id !== Number(id)) return createErrorResponse("Could not verify the saved entry.",409);
+      if (fields && touched.some(key=>{
+        if (!(key in fields)) return false;
+        if(key==="tag_ids")return !Array.isArray(fields[key]) || JSON.stringify([...fields[key]].sort()) !== JSON.stringify([...(saved.tag_ids??[])].sort());
+        return fields[key] !== (saved[key] ?? (key==="description"?"":null));
+      })) return createErrorResponse("The edited field changed. Review the saved entry.",409,"DEEPLOG_STALE_ENTRY");
+      if (expected && (Date.parse(saved.start)!==Date.parse(expected.start) || (saved.stop?Date.parse(saved.stop):null)!==(expected.stop?Date.parse(expected.stop):null) || (expected.description!==undefined && expected.description!==(saved.description??"")) || (expected.project_id!==undefined && expected.project_id!==(saved.project_id??null)) || (expected.tag_ids!==undefined && JSON.stringify([...expected.tag_ids].sort())!==JSON.stringify([...(saved.tag_ids??[])].sort())))) return createErrorResponse("This timer changed on another device. Your pending copy is retained for review.",409);
     }
 
     if (!/^\d+$/.test(id)) return createErrorResponse("Invalid entry ID", 400);
@@ -86,7 +97,8 @@ async function handlePATCH(
 
         const projects: Project[] = await projectsResponse.json();
         const project = projects.find((p) => p.name === project_name);
-        project_id = project ? project.id : null;
+        if (!project) return createErrorResponse("The selected project is unavailable.",422,"DEEPLOG_INVALID_PROJECT");
+        project_id = project.id;
       }
     }
 
@@ -112,6 +124,8 @@ async function handlePATCH(
       delete updateData.stop;
     }
 
+    const step = providerSteps(request, session, "edit");
+    await step("begin", Number(id));
     const updateResponse = await togglFetch(
       `https://track.toggl.com/api/v9/workspaces/${workspaceId}/time_entries/${id}`,
       {
@@ -133,6 +147,7 @@ async function handlePATCH(
     }
 
     const updatedEntry = await updateResponse.json();
+    if (updatedEntry?.id === Number(id)) await step("confirmed", Number(id));
     return new Response(JSON.stringify(updatedEntry), {
       status: 200,
       headers: { "Content-Type": "application/json" },
@@ -187,6 +202,8 @@ async function handleDELETE(
       const claim = await shared.rpc("record",{...identity,kind:"delete",fields:[],generation:shared.versions?.[id]?.link});
       if (!claim?.recorded) return createErrorResponse("This deletion needs review. Check both timelines.",409);
     }
+    const step = providerSteps(request, session, "delete");
+    await step("begin", Number(id));
     const deleteResponse = await togglFetch(
       `https://track.toggl.com/api/v9/workspaces/${workspaceId}/time_entries/${id}`,
       {
@@ -205,6 +222,7 @@ async function handleDELETE(
       throw new Error("Failed to delete time entry from Toggl");
     }
 
+    await step("confirmed", Number(id));
     if (shared) {
       try {
         await deleteSharedCopy(shared, Number(id));

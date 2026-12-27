@@ -13,3 +13,15 @@ A rejected action rolls back only fields and row presence still owned by its opt
 Apply `202612080001_tracking_entry_operations.sql` before activating the corresponding API and frontend. The migration is additive and service-role-only. Deploy matching canonical API and shared frontend artifacts together. Local modified-source packages are development artifacts, not released provenance.
 
 The contract is covered by operation-chain, optimistic projection, cross-tab acknowledgement, route, and disposable PostgreSQL tests. It prevents self-generated conflicts covered by those scenarios; it does not suppress real foreign edits, invalid operations, or connectivity failures.
+
+## Durable submissions and recovery
+
+Apply `202612260001_tracking_write_steps.sql` before deploying the API, then release the matching browser clients. A keyed Toggl write fails closed if the service cannot claim its request. Keep the additive schema during rollback. Older clients without request IDs cannot use the duplicate guard.
+
+The browser allocates a request ID before waiting for the account lock. Once admitted, it journals the submission in IndexedDB before waiting for connectivity. The record contains operation metadata and an allowlisted copy of the protected draft in its existing wire format. Credentials, callbacks and rendered rows stay out of the journal. The existing draft journals still protect edits during Undo and before admission. The timeline cache is a read model. Losing a tab during Undo never authorizes a new submission.
+
+A send records its phase before dispatch. A lost reply triggers verification by request ID. A receipt proves a historical save and cannot overwrite a newer timeline. Release requires a matching account, writer, operation, entry and unchanged intent. Temporary identities with pending dependents stay available for review. Native recovery can resume a submitted conditional edit or unpaired split after checking the backup and source. Failed publication of a fresh native draft can be tolerated only for guarded actions whose primary transaction still checks the ledger.
+
+Toggl operations have separate steps. The server claims the request before changing an entry, then records progress and the confirmed result ID. Starts, splits and combines share a per-user lock within one server process. A second process cannot claim the same request ID. Different IDs and external Toggl clients can still race. If the provider commits and the server crashes before recording confirmation, leave the draft available for review. Never replay the provider write automatically. A partial combine or split can require manual repair. Together keeps its separate counterpart acknowledgement.
+
+Verify with `npm run test:device-sync`, `npm run test:optimistic`, `npm run test:tracking` and `python3 scripts/test-device-sync-db.py --frontend`. Monitor unresolved claims by phase and age without collecting entry contents.

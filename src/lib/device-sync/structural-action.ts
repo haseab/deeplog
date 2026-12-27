@@ -30,7 +30,13 @@ export async function applyEntryTransform(request: NextRequest, session: Session
     }
   }
   for (const id of ids) await protectEntryWrite(request, session, Number(id));
-  return await store.rpc("tracking_entry_transform", {
+  const resume=request.headers.get("x-deeplog-resume-split");
+  const version=Number(request.headers.get("x-deeplog-resume-version"));
+  if(resume && (action!=="split" || !uuidPattern.test(resume) || !Number.isSafeInteger(version) ||
+     version<1 || input._deeplog_pair || !writer || !sequence || !input.at || !expected[String(ids[0])]))
+    throw new TrackingError("Invalid split recovery.",400);
+  return await store.rpc(resume?"tracking_resume_split":"tracking_entry_transform", {
+    ...(resume?{p_protection:resume,p_version:version}:{}),
     p_workspace: session.workspaceId, p_action: action, p_key: key,
     p_device: request.headers.get("x-deeplog-device-id") ?? "00000000-0000-4000-8000-000000000000",
     p_writer: writer,

@@ -33,6 +33,7 @@ function nextSequence(namespace:string) {
   if(!Number.isSafeInteger(sequence)||sequence<=0)throw new Error("Invalid device sync sequence.");
   localStorage.setItem(key,String(sequence));return sequence;
 }
+class BackupUnavailable extends Error {}
 async function performExchange(operation: "list" | "publish" | "resolve" | "ack", rows: ProtectedVersion[] = [], acknowledgedLedger?:string, refreshed=false) {
   if(operation==="publish"&&rows.length>20) {
     let result:SharedProtection[]=[];
@@ -56,6 +57,8 @@ async function performExchange(operation: "list" | "publish" | "resolve" | "ack"
   const response=await fetch("/api/tracking/protections",{method:operation==="list"?"GET":"POST",headers,
     ...(operation!=="list"?{body:JSON.stringify({operation:operation==="publish"?"publish-pending":operation,rows:wire,...(operation==="publish"?{snapshots}:{}),sequence:nextSequence(namespace),...(acknowledgedLedger?{ledger:acknowledgedLedger}:{})})}:{}),cache:"no-store",signal:AbortSignal.timeout(20000)});
   if(selected!==context||selected.token!==localStorage.getItem("toggl_session_token")||selected.backend!==browserTrackingBackend())throw new Error("The timer account changed. Reopen this view.");
+  if(operation==="publish" && response.status>=500 && selected.backend==="deeplog")
+    throw new BackupUnavailable("Remote draft backup is temporarily unavailable.");
   const data=await readTimerResponse(response,"Pending timer sync") as ProtectionLedger & {account:string;error?:string;code?:string;pendingVersions?:ProtectedVersion[]};
   if(!response.ok) {
     if(operation==="publish" && [400,409,413,422].includes(response.status)) {
@@ -303,6 +306,9 @@ export function reserveProtectedWrite(url: string, init: RequestInit) {
     const namespace=`${selected.backend}:${selected.account}`;
     const requestId=new Headers(init.headers).get("x-deeplog-request-id");
     const output=()=>localProtections(namespace).find(row=>row.state==="active"&&row.device===syncDevice()&&row.writer===syncWriter()&&row.entryId===body.clientEntryId);
+    const preview=output();
+    if(preview && requestId && !preview.createRequestId)
+      putProtection(namespace,{...preview,createRequestId:requestId,version:preview.version+1});
     const mark=(uncertain:boolean)=>{const row=output();if(row)putProtection(namespace,{...row,...(requestId?{createRequestId:requestId}:{}),dispatched:true,creationUncertain:row.creationUncertain||uncertain,version:row.version+1});};
     let dispatched: RequestInit | undefined;
     return { prepare: async () => {
@@ -318,7 +324,8 @@ export function reserveProtectedWrite(url: string, init: RequestInit) {
       if(response.ok){
         const data=await response.clone().json().catch(()=>null);
         if(data?.createdEntry&&validVersion(entryVersion(data.createdEntry)))putProtection(namespace,{...row,base:entryVersion(data.createdEntry),creationUncertain:false,version:row.version+1});
-      } else if(response.status>=400&&response.status<500&&![408,429].includes(response.status)&&!row.creationUncertain) {
+      } else if(!row.creationUncertain && (response.headers.get("x-deeplog-split") === "not-applied" ||
+          (response.status>=400&&response.status<500&&![408,429].includes(response.status)))) {
         putProtection(namespace,{...row,dispatched:false,creationUncertain:false,version:row.version+1});
       } else mark(true);
     }, uncertain: () => mark(true) };
@@ -391,7 +398,7 @@ export function reserveProtectedWrite(url: string, init: RequestInit) {
     if (!row.base) throw new Error("Refresh the saved timer before syncing. Your pending version is retained.");
     body._deeplog_expected = {...body._deeplog_expected,start:row.base.start,stop:row.base.stop};
   }
-  if(selected.backend==="deeplog" && row.base && entryId && !timerAction){
+  if((selected.backend==="deeplog" || method==="PATCH") && row.base && entryId && !timerAction){
     const expected:Record<string,unknown>={};
     for(const field of ["description","project_id","tag_ids","start","stop"] as const){
       if(method==="DELETE" || (field!=="start" && field!=="stop" && (field in body || (field==="project_id" && "project_name" in body))))expected[field]=row.base[field];
@@ -406,8 +413,25 @@ export function reserveProtectedWrite(url: string, init: RequestInit) {
     const current = localProtections(namespace).find(d=>d.id===submitted.id);
     if (!current || current.state !== "active") throw new Error("This pending timer was discarded or saved. Recheck before making another edit.");
     const outgoing = current;
-    const versions = await exchangeProtections("publish",[outgoing]);
-    if (!versions.some(d=>d.id===submitted.id&&d.state==="active")) throw new Error("This timer protection was released. Your unsaved timer stays on this device.");
+    const backedUp = !requestedId && outgoing.sharedContent===snapshotContent(outgoing) &&
+      shared.some(d=>d.id===outgoing.id && d.version===outgoing.version && d.device===outgoing.device && d.state==="active");
+    if (!backedUp) {
+      try {
+        const versions = await exchangeProtections("publish",[outgoing]);
+        if (!versions.some(d=>d.id===submitted.id&&d.state==="active")) throw new Error("This timer protection was released. Your unsaved timer stays on this device.");
+      } catch (error) {
+        // The primary transaction still checks its receipt or original fields
+        // and inspects the ledger. Never relax a known or restored protection.
+        const conditional = method==="PATCH" && !timing && !!body._deeplog_fields;
+        const latest = localProtections(namespace).find(d=>d.id===outgoing.id);
+        if (!(error instanceof BackupUnavailable) || context!==selected || requestedId ||
+            selected.backend!=="deeplog" || (!timerAction && !conditional) ||
+            !latest || latest.state!=="active" || latest.version!==outgoing.version ||
+            latest.protectionInvalid || latest.sharedAcknowledged || latest.sharedContent ||
+            latest.dispatched || latest.queuedWrite || latest.writer!==syncWriter()) throw error;
+        headers.set("x-deeplog-backup","unpublished");
+      }
+    }
     verifyVersion();
     if(!dispatchedRequest) {
       const preparedBody={...body};

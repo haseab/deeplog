@@ -72,11 +72,22 @@ export function SyncStatusBadge({
       description: "Changes are on this device. Keep this tab open while DeepLog checks for a connection.",
       animate: false,
     };
-    if ((!online || waitingWrites) && activity !== "failed") return {
+    if ((!online || waitingWrites) && activity !== "failed" && activity !== "review") return {
       icon: WifiOff, text: waitingWrites ? "Waiting to sync" : "Offline",
       color: "text-amber-700 dark:text-amber-400", bgColor: "bg-amber-50 dark:bg-amber-900/20", borderColor: "border-amber-200 dark:border-amber-800",
       description: "Local changes are kept in this open tab and sync when the connection returns. Keep the tab open until saved.", animate: false,
     };
+    if (activity === "checking" || activity === "review") {
+      const reviewNeeded = activity === "review";
+      return {
+        icon: reviewNeeded ? AlertCircle : RefreshCw,
+        text: reviewNeeded ? "Needs review" : "Checking save…",
+        color: "text-amber-700 dark:text-amber-400", bgColor: "bg-amber-50 dark:bg-amber-900/20",
+        borderColor: "border-amber-200 dark:border-amber-800",
+        description: reviewNeeded ? "Compare the pending change with saved entries." : "Checking whether the server already saved this change.",
+        actionable: Boolean(activityAction), animate: !reviewNeeded,
+      };
+    }
     if (activity) return {
       icon: activity === "failed" ? AlertCircle : RefreshCw,
       text: activity === "failed" ? "Not saved" : activity === "saving" ? "Saving…" : compact ? "Pending" : "Pending changes",

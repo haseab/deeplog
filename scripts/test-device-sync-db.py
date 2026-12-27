@@ -116,6 +116,15 @@ try:
         if list(pool.map(activate, range(4))).count('t') != 1:
             raise RuntimeError("Expected exactly one final browser activation")
     print("tracking-viewers.sql and concurrent activation: passed", flush=True)
+    sql((root / "supabase/migrations/202612260001_tracking_write_steps.sql").read_text())
+    def claim(_):
+        return sql("SELECT public.tracking_provider_step(11,22,'10000000-0000-4000-8000-000000000001','split','claimed',41)->>'phase'")
+    with ThreadPoolExecutor(4) as pool:
+        results = list(pool.map(claim, range(8)))
+    if results.count("claimed") != 1:
+        raise RuntimeError("Duplicate provider write admitted")
+    sql((root / "supabase/tests/tracking-write-steps.sql").read_text())
+    print("tracking-write-steps.sql: passed", flush=True)
     if "--frontend" in sys.argv:
         frontend_env = {**env, "DEEPLOG_TEST_DATABASE": database}
         subprocess.run([str(root / "node_modules/.bin/vitest"), "run", "--config", "vitest.device-sync.config.mts",

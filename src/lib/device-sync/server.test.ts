@@ -253,6 +253,20 @@ describe("Toggl timer boundaries with another browser's pending edit", () => {
     }));
   }
 
+  it("merges a description alongside an independent Toggl project draft", async()=>{
+    publishDraft(draft);
+    const response=await patch({description:"Later",_deeplog_fields:{description:value.description}});
+    expect(response.status).toBe(200);
+    expect(JSON.parse(mock.upstream.mock.calls[1][1].body)).toEqual({description:"Later"});
+  });
+
+  it("preserves overlapping and stale fields for review without sending a PUT",async()=>{
+    publishDraft(draft);
+    expect((await patch({project_id:33,_deeplog_fields:{project_id:null}})).status).toBe(409);
+    expect((await patch({description:"Later",_deeplog_fields:{description:"Stale"}})).status).toBe(409);
+    expect(mock.upstream.mock.calls.some(([,init])=>init.method==="PUT")).toBe(false);
+  });
+
   it("stops the previous timer and starts its successor without writing or resolving the other project", async () => {
     publishDraft(draft);
     expect((await switchTimer()).status).toBe(201);

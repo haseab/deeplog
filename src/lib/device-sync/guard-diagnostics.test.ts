@@ -32,3 +32,15 @@ it("records released selections separately from foreign active protections", asy
   });
   expect(records.find(record => record.phase === "decision")).toMatchObject({ reason: "selected-protection-invalid", selectedPresent: false });
 });
+
+it("accepts only an absent native backup and never revives a released selection",async()=>{
+  const request = new Request("https://example.test/api/time-entries/41",{method:"PATCH",headers:{
+    "x-deeplog-device-id":device,"x-deeplog-protection-id":protection,"x-deeplog-backup":"unpublished",
+  }});
+  state.inspect.mockResolvedValue({versions:[]});
+  const check=()=>protectEntryWrite(request as never,{} as never,41,false,false,true);
+  expect(await check()).not.toHaveProperty("_deeplog_protection");
+  await expect(protectEntryWrite(request as never,{} as never,41)).rejects.toMatchObject({status:409});
+  state.inspect.mockResolvedValue({versions:[{id:protection,state:"resolved",device}]});
+  await expect(check()).rejects.toMatchObject({status:409});
+});
