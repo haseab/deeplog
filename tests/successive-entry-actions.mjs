@@ -33,7 +33,6 @@ try {
     const events = [];
     let releaseCombine;
     const combineGate = new Promise(resolve => { releaseCombine = resolve; });
-    let listRequests = 0;
     let mutationRequests = 0;
     const keptId = reverse ? 3 : 1;
     await context.route('**/api/**', async route => {
@@ -41,10 +40,9 @@ try {
       if (['POST', 'PATCH', 'DELETE'].includes(route.request().method()) && path.startsWith('/api/time-entries')) mutationRequests++;
       if (path === '/api/validate-session-token') return route.fulfill({ json: { user: { id: 1 }, workspace: { id: 2 } } });
       if (path === '/api/time-entries') {
-        listRequests++;
         return route.fulfill({ json: { timeEntries: entries, projects: [], tags: [], pagination: { page: 0, limit: 50, total: entries.length, hasMore: false }, profileTimeZone: 'UTC' } });
       }
-      if (path === '/api/time-entries/combine' || (multiple && path === '/api/time-entries/2' && route.request().method() === 'DELETE')) {
+      if (path === '/api/time-entries/combine') {
         combineStarted = true;
         events.push('combine-start');
         const snapshot = entries.find(entry => entry.id === keptId);
@@ -53,19 +51,11 @@ try {
         await combineGate;
         if (fail) return route.fulfill({status: 503, json: {error: 'Injected combine failure'}});
         entries = entries.filter(entry => entry.id !== 2);
-        if (multiple) return route.fulfill({json: {}});
         const updatedEntry = {...snapshot, start: older.start, stop: newer.stop, duration: 7200};
         entries = entries.map(entry => entry.id === keptId ? updatedEntry : entry);
         combineFinished = true;
         events.push('combine-end');
         return route.fulfill({json: {updatedEntry, deletedEntryId: 2}});
-      }
-      if (multiple && path === `/api/time-entries/${keptId}` && route.request().method() === 'PATCH') {
-        const updatedEntry = {...entries.find(entry => entry.id === keptId), ...route.request().postDataJSON()};
-        entries = entries.map(entry => entry.id === keptId ? updatedEntry : entry);
-        combineFinished = true;
-        events.push('combine-end');
-        return route.fulfill({json: updatedEntry});
       }
       if (path === '/api/time-entries/split') {
         assert.equal(combineFinished, true, 'Split must wait for combine acknowledgement');

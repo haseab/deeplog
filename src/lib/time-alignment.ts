@@ -1,6 +1,7 @@
 import { apiFetch } from "./api-fetch";
-import { reserveProtectedWrite } from "./device-sync/transport";
-import { acknowledgeEntries } from "./device-sync/local";
+import { reviewTogglRows } from "./device-sync/toggl-review";
+import { protectionNamespace, reserveProtectedWrite } from "./device-sync/transport";
+import { acknowledgeEntries, baseline } from "./device-sync/local";
 import { entryVersion, validVersion } from "./device-sync/model";
 import { browserTrackingBackend } from "./tracking-backend";
 import { publishSaveFeedback, responseFailure, setSaveFeedbackScope, saveResponseError } from "./save-feedback";
@@ -12,9 +13,39 @@ export async function saveTimeAlignment(patches: TimePatch[], sessionToken: stri
   const headers = { "Content-Type": "application/json", "x-toggl-session-token": sessionToken };
   // Toggl has no transactional multi-entry API. Preserve its existing write policy.
   if (browserTrackingBackend() !== "deeplog") {
-    for (const { id, ...body } of patches) {
-      const response = await apiFetch(`/api/time-entries/${id}`, { method: "PATCH", headers, body: JSON.stringify(body) });
-      if (!response.ok) throw saveResponseError(response);
+    const account = protectionNamespace();
+    const ids = patches.map(row => row.id);
+    const checkAccount = () => {
+      if (account !== protectionNamespace() || sessionToken !== localStorage.getItem("toggl_session_token"))
+        throw new Error("The tracking account changed.");
+    };
+    try {
+      if (ids.length > 1) {
+        checkAccount();
+        const query = new URLSearchParams();
+        for (const id of ids) query.append("id", String(id));
+        const check = await apiFetch(`/api/time-entries/align?${query}`, { headers, cache: "no-store" });
+        if (!check.ok) throw saveResponseError(check);
+        const { times } = await check.json();
+        for (const [index, id] of ids.entries()) {
+          const saved = times?.[index];
+          const base = baseline(id, account);
+          if (!base || saved?.id !== id || Date.parse(saved.start) !== Date.parse(base.start) ||
+              (saved.stop === null ? null : Date.parse(saved.stop)) !== (base.stop === null ? null : Date.parse(base.stop)))
+            throw new Error("An adjacent timer changed. Review the saved times before aligning.");
+        }
+      }
+      for (const { id, ...body } of patches) {
+        checkAccount();
+        const response = await apiFetch(`/api/time-entries/${id}`, { method: "PATCH", headers, body: JSON.stringify(body) });
+        if (!response.ok) throw saveResponseError(response);
+      }
+    } catch (error) {
+      reviewTogglRows(account, ids);
+      setTimeout(() => {
+        if (account === protectionNamespace()) window.dispatchEvent(new Event("deeplog-timers-reconciled"));
+      }, 0);
+      throw error;
     }
     return;
   }

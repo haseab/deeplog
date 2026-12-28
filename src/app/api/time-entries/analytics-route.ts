@@ -1,3 +1,4 @@
+import { recheckTimeline } from "./recheck";
 import { providerSteps } from "@/lib/device-sync/provider-steps";
 import { serializeTimerStart } from "@/lib/serialize-timer-start";
 import { TRACKING_PUSH_ENABLED } from "@/lib/cross-device-sync";
@@ -397,6 +398,12 @@ async function handleGET(request: NextRequest) {
       }
     }
 
+    const headers = native ? new Headers() : await recheckTimeline(
+      request, { userId, workspaceId, sessionToken }, enrichedEntries,
+      activeProjects, currentTaskId, requestedRange
+    );
+    headers.set("Cache-Control", "no-store, max-age=0");
+
     // Sort entries by start time (most recent first)
     enrichedEntries.sort(
       (a, b) => new Date(b.start).getTime() - new Date(a.start).getTime()
@@ -410,7 +417,7 @@ async function handleGET(request: NextRequest) {
     };
     const snapshot = timelineSnapshots.put(credential, scope, data, snapshotGeneration);
     return Response.json(timelinePage(data, page, limit, snapshot), {
-      headers: { "Cache-Control": "no-store, max-age=0" },
+      headers,
     });
   } catch (error) {
     if (error instanceof TrackingError) return createErrorResponse(error.message,error.status);

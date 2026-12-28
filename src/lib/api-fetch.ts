@@ -1,3 +1,4 @@
+import { reviewable, reviewTogglRows, timelineReview } from "./device-sync/toggl-review";
 import { timerKeepalive } from "./device-sync/keepalive";
 import { command, stageOperation, retireOperation } from "./device-sync/operation-store";
 import { readPair,mirrorSavedEntries,trackSharedWrite,setPair,refreshPair } from "./together";
@@ -44,6 +45,24 @@ async function performApiFetch(input: string | URL | Request, init?: RequestInit
   const readVersion = baselineReadVersion();
   const backend = browserTrackingBackend();
   const queuedToken = typeof localStorage === "undefined" ? null : localStorage.getItem("toggl_session_token");
+  const account = protectionNamespace();
+  const review = backend === "toggl" && account.startsWith("toggl:") && method === "GET" &&
+    /^\/api\/time-entries(?:\?|$)/.test(url) && !new URLSearchParams(url.split("?")[1]).has("snapshot")
+    ? await timelineReview(account) : undefined;
+  if (review?.ids) {
+    const headers = new Headers(init?.headers);
+    headers.set("x-deeplog-recheck", review.ids);
+    init = { ...init, headers };
+  }
+  function refreshUncertain() {
+    if (!operation || !reviewable(operation)) return;
+    reviewTogglRows(account, operation.targets);
+    // Let optimistic rollback and dependency cancellation settle first.
+    setTimeout(() => {
+      if (protectionNamespace() === account && localStorage.getItem("toggl_session_token") === queuedToken)
+        window.dispatchEvent(new Event("deeplog-timers-reconciled"));
+    }, 0);
+  }
   const prepared = isEntryWrite && typeof window !== "undefined" ? reserveProtectedWrite(url, init ?? {}) : null;
   const operation = prepared && init ? command(protectionNamespace(), url, init) : undefined;
   if (operation) await stageOperation(operation,"queued");
@@ -120,6 +139,7 @@ async function performApiFetch(input: string | URL | Request, init?: RequestInit
   } catch(error) {
     if (operation?.phase === "sending") await stageOperation(operation,"checking").catch(()=>undefined);
     else if(operation && init?.signal?.aborted) await retireOperation(operation).catch(()=>undefined);
+    if (operation?.phase === "checking") refreshUncertain();
     finishWrite?.("failed"); throw error;
   }
   if (operation) {
@@ -131,7 +151,10 @@ async function performApiFetch(input: string | URL | Request, init?: RequestInit
     }
     if ((response.ok && acknowledged) || response.headers.get("x-deeplog-split")==="not-applied" ||
         [400,403,404,422].includes(response.status)) await retireOperation(operation).catch(()=>undefined);
-    else await stageOperation(operation,"checking").catch(()=>undefined);
+    else {
+      await stageOperation(operation,"checking").catch(()=>undefined);
+      if (![401,402,429].includes(response.status)) refreshUncertain();
+    }
   }
   if (TRACKING_PUSH_ENABLED && isEntryWrite && response.ok && (backend === "deeplog" || response.headers.get("x-deeplog-storage") === "supabase") && typeof window !== "undefined" && browserTrackingBackend() === backend && localStorage.getItem("toggl_session_token") === queuedToken) window.dispatchEvent(new Event("deeplog-tracking-saved"));
   if(response.status===401){
@@ -161,6 +184,8 @@ async function performApiFetch(input: string | URL | Request, init?: RequestInit
         publishDeviceAcknowledgements(protectionNamespace(),accepted,deleted);
       }
     }
+    if (review && account === protectionNamespace() && Array.isArray(data?.timeEntries))
+      await review.complete(response);
     const descriptionId = method !== "GET" && url.match(/\/time-entries\/(\d+)\/description(?:\?|$)/)?.[1];
     const saved = descriptionId ? baseline(Number(descriptionId)) : null;
     if (descriptionId && typeof init?.body === "string") {

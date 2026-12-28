@@ -9,6 +9,7 @@ import { type NextRequest } from "next/server";
 import { createErrorResponse, setupSessionApi } from "../session-utils";
 
 async function handlePOST(request: NextRequest) {
+  let dispatched = false;
   try {
     const session = await setupSessionApi(request);
     const { sessionToken, workspaceId } = session;
@@ -26,47 +27,34 @@ async function handlePOST(request: NextRequest) {
     if (![currentEntryId, olderEntryId].every(id => Number.isSafeInteger(id) && id > 0) ||
         currentEntryId === olderEntryId) return createErrorResponse("Invalid combine entries", 400);
 
+    if (body.group && await pairedMutation(session, [currentEntryId, olderEntryId]))
+      return createErrorResponse("Combine shared entries two at a time.", 409);
+
     // Read and change the timer under the same per-user lock as starts.
     return await serializeTimerStart(session.userId, async () => {
       // In reverse mode, keep current entry's metadata instead of older entry's
       const entryToKeepId = reverse ? currentEntryId : olderEntryId;
       const entryToDeleteId = reverse ? olderEntryId : currentEntryId;
 
-      // Fetch both entries
-      const [currentEntryResponse, olderEntryResponse] = await Promise.all([
-        togglFetch(`https://track.toggl.com/api/v9/me/time_entries/${currentEntryId}`, {
-          headers: {
-            Accept: "application/json",
-            Authorization: `Bearer ${sessionToken}`,
-          },
-        }),
-        togglFetch(`https://track.toggl.com/api/v9/me/time_entries/${olderEntryId}`, {
-          headers: {
-            Accept: "application/json",
-            Authorization: `Bearer ${sessionToken}`,
-          },
-        }),
-      ]);
-
-      if (!currentEntryResponse.ok) {
-        if (currentEntryResponse.status === 401) {
-          return createErrorResponse("Session expired - please reauthenticate", 401);
+      const read = async (id: number | "current") => {
+        const response = await togglFetch(
+          `https://track.toggl.com/api/v9/me/time_entries/${id}`,
+          { headers: { Authorization: `Bearer ${sessionToken}` }, cache: "no-store" }
+        );
+        if (response.status === 401) throw new TrackingError("Session expired", 401);
+        if (!response.ok) throw new TrackingError("Could not verify the saved timer.", response.status);
+        const row = await response.json();
+        if (!row || (id !== "current" && row.id !== id) ||
+            (row.workspace_id ?? row.wid) !== workspaceId ||
+            (row.user_id ?? row.uid) !== session.userId ||
+            !Number.isFinite(Date.parse(row.start)) ||
+            (row.stop !== null && !Number.isFinite(Date.parse(row.stop)))) {
+          throw new TrackingError("Could not verify the saved timer.", 409);
         }
-        throw new Error("Failed to fetch current entry");
-      }
-
-      if (!olderEntryResponse.ok) {
-        if (olderEntryResponse.status === 401) {
-          return createErrorResponse("Session expired - please reauthenticate", 401);
-        }
-        throw new Error("Failed to fetch older entry");
-      }
-
-      const currentEntry = await currentEntryResponse.json();
-      const olderEntry = await olderEntryResponse.json();
-
-      if (currentEntry?.id !== currentEntryId || olderEntry?.id !== olderEntryId)
-        return createErrorResponse("Could not verify both entries", 409);
+        return row;
+      };
+      const currentEntry = await read(currentEntryId);
+      const olderEntry = await read(olderEntryId);
 
       const step = providerSteps(request, session, "combine");
       for (const row of [currentEntry, olderEntry]) {
@@ -78,14 +66,23 @@ async function handlePOST(request: NextRequest) {
       }
 
       // Determine if current entry is running
-      const isCurrentEntryRunning = !currentEntry.stop || currentEntry.duration === -1;
+      const isCurrentEntryRunning = currentEntry.stop === null;
+      const clock = isCurrentEntryRunning ? await read("current") : null;
+      if (olderEntry.stop === null || Date.parse(olderEntry.start) > Date.parse(currentEntry.start) ||
+          (clock && (clock.id !== currentEntryId || clock.stop !== null ||
+            Date.parse(clock.start) !== Date.parse(currentEntry.start)))) {
+        throw new TrackingError("Review the saved timer order.", 409, "DEEPLOG_STALE_ENTRY");
+      }
 
       // Preserve any concurrent metadata changes on the survivor.
       const earliestStart = olderEntry.start;
+      const end = body.group && Date.parse(olderEntry.stop) > Date.parse(currentEntry.stop)
+        ? olderEntry.stop : currentEntry.stop;
       const updateBody = { start: earliestStart,
-        ...(isCurrentEntryRunning ? {duration:-1} : {stop:currentEntry.stop}) };
+        ...(isCurrentEntryRunning ? {stop:null, duration:-1} : {stop:end}) };
 
       await step("begin", entryToKeepId);
+      dispatched = true;
       const updateResponse = await togglFetch(
         `https://track.toggl.com/api/v9/workspaces/${workspaceId}/time_entries/${entryToKeepId}`,
         {
@@ -100,20 +97,38 @@ async function handlePOST(request: NextRequest) {
       );
 
       if (!updateResponse.ok) {
-
         if (updateResponse.status === 401) {
           return createErrorResponse("Session expired - please reauthenticate", 401);
         }
         throw new Error(`Could not extend the entry.`);
       }
 
-      const updatedEntry = await updateResponse.json();
-
-      if (updatedEntry?.id !== entryToKeepId || Date.parse(updatedEntry.start) !== Date.parse(earliestStart) ||
-          (isCurrentEntryRunning ? updatedEntry.stop != null : Date.parse(updatedEntry.stop) !== Date.parse(currentEntry.stop))) return createErrorResponse("Could not confirm the extension. Both entries were kept.",409);
-
-      // Delete the entry we're not keeping
+      // A 2xx is already an external effect, even if the body is lost or stale.
       await step("updated", entryToKeepId);
+      const uncertain = () => new TrackingError(
+        "Check both saved entries before continuing.", 409, "DEEPLOG_CHECK_RECEIPT"
+      );
+      const matches = (row: typeof currentEntry) =>
+        row?.id === entryToKeepId && Date.parse(row.start) === Date.parse(earliestStart) &&
+        (isCurrentEntryRunning ? row.stop === null : Date.parse(row.stop) === Date.parse(end));
+      let updatedEntry = await updateResponse.json().catch(() => null);
+      if (!matches(updatedEntry)) updatedEntry = await read(entryToKeepId);
+      if (!matches(updatedEntry)) throw uncertain();
+      // A running combine transfers ownership of the live clock. Never delete
+      // the original clock until the current-entry endpoint confirms the move.
+      if (isCurrentEntryRunning && !matches(await read("current"))) throw uncertain();
+
+      const original = reverse ? olderEntry : currentEntry;
+      const discard = await read(entryToDeleteId);
+      // Starting the survivor can stop the old clock. Any other change to the
+      // discarded row requires review, including edits from outside DeepLog.
+      if (discard.start !== original.start ||
+          (discard.stop !== original.stop && !(isCurrentEntryRunning && !reverse && discard.stop)) ||
+          discard.description !== original.description || discard.project_id !== original.project_id ||
+          discard.billable !== original.billable || discard.task_id !== original.task_id ||
+          discard.server_deleted_at ||
+          JSON.stringify(discard.tag_ids) !== JSON.stringify(original.tag_ids)) throw uncertain();
+      await protectEntryWrite(request, session, entryToDeleteId);
       await step("deleting", entryToDeleteId);
       const deleteResponse = await togglFetch(
         `https://track.toggl.com/api/v9/workspaces/${workspaceId}/time_entries/${entryToDeleteId}`,
@@ -139,8 +154,12 @@ async function handlePOST(request: NextRequest) {
       });
     });
   } catch (error) {
-    if (error instanceof TrackingError) throw error;
     if (error instanceof TogglRateLimitError) return error.response();
+    if (error instanceof TrackingError && error.status === 401) return createErrorResponse("Session expired", 401);
+    if (dispatched && !(error instanceof TrackingError && [402,429].includes(error.status))) {
+      return createErrorResponse("Check both saved entries before continuing.", 409, "DEEPLOG_CHECK_RECEIPT");
+    }
+    if (error instanceof TrackingError) throw error;
 
     if (error instanceof Error) {
       if (error.message === "Toggl session token is required") {
