@@ -9,6 +9,7 @@ export default defineConfig({
       "sharing.test.tsx",
       "mobile-settings.test.tsx",
       "time-entry-cell-selection.test.tsx",
+      "src/components/time-draft.test.tsx",
       "src/lib/automation-access.test.ts",
       "timer-start-race.test.ts",
       "src/lib/timer-undo.test.ts",

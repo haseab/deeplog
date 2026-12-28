@@ -1,5 +1,6 @@
 "use client";
 
+import { TimeDraftContext } from "./time-draft";
 import { TimeBoundary } from "./time-boundary";
 import { useTrackerEditing } from "./tracker-editing";
 import { openPendant } from "@/lib/frontend-runtime";
@@ -169,7 +170,8 @@ export function TimeEditor({
     seconds: string,
     kind: "start" | "end",
     originalTime: string | null,
-    disambiguation: WallTimeDisambiguation | null
+    disambiguation: WallTimeDisambiguation | null,
+    reportErrors: boolean
   ): Date | null => {
     const date = parseDateInput(dateStr);
     if (!date) return null;
@@ -199,27 +201,27 @@ export function TimeEditor({
     const setAmbiguous = kind === "start" ? setStartIsAmbiguous : setEndIsAmbiguous;
 
     if (candidates.length === 0) {
-      setAmbiguous(false);
-      setError(`That ${kind} time does not exist in ${timeZone} because of a daylight-saving transition.`);
+      if (reportErrors) setAmbiguous(false);
+      if (reportErrors) setError(`That ${kind} time does not exist in ${timeZone} because of a daylight-saving transition.`);
       return null;
     }
     if (candidates.length === 1) {
-      setAmbiguous(false);
+      if (reportErrors) setAmbiguous(false);
       return candidates[0];
     }
 
-    setAmbiguous(true);
+    if (reportErrors) setAmbiguous(true);
     const originalMs = originalTime ? new Date(originalTime).getTime() : NaN;
     const originalCandidate = candidates.find((candidate) => candidate.getTime() === originalMs);
     if (originalCandidate && !disambiguation) return originalCandidate;
     if (disambiguation === "earlier") return candidates[0];
     if (disambiguation === "later") return candidates[candidates.length - 1];
 
-    setError(`That ${kind} time occurs twice in ${timeZone}. Choose the first or second occurrence.`);
+    if (reportErrors) setError(`That ${kind} time occurs twice in ${timeZone}. Choose the first or second occurrence.`);
     return null;
   };
 
-  const handleSave = (): boolean => {
+  const readDraft = (reportErrors: boolean) => {
     const finalStartDateTime = buildDateTime(
       startDateValue,
       startTimeHours,
@@ -227,12 +229,13 @@ export function TimeEditor({
       startTimeSeconds,
       "start",
       startTime,
-      startDisambiguation
+      startDisambiguation,
+      reportErrors
     );
 
     if (!finalStartDateTime) {
-      setError("Invalid start time");
-      return false;
+      if (reportErrors) setError("Invalid start time");
+      return null;
     }
 
     let finalEndDateTime: Date | null = null;
@@ -244,19 +247,36 @@ export function TimeEditor({
         endTimeSeconds,
         "end",
         endTime,
-        endDisambiguation
+        endDisambiguation,
+        reportErrors
       );
 
       if (!finalEndDateTime) {
-        setError("Invalid end time");
-        return false;
+        if (reportErrors) setError("Invalid end time");
+        return null;
       }
 
       if (finalEndDateTime < finalStartDateTime) {
-        setError("End time must be at or after start time");
-        return false;
+        if (reportErrors) setError("End time must be at or after start time");
+        return null;
       }
     }
+
+    return { finalStartDateTime, finalEndDateTime };
+  };
+
+  const setDraft = React.useContext(TimeDraftContext)?.setDraft;
+  const preview = editable && isOpen && setDraft ? readDraft(false) : null;
+  const start = preview?.finalStartDateTime.toISOString();
+  const stop = preview?.finalEndDateTime?.toISOString() ?? null;
+  React.useLayoutEffect(() => {
+    setDraft?.(start ? { start, stop } : null);
+  }, [setDraft, start, stop]);
+
+  const handleSave = (): boolean => {
+    const times = readDraft(true);
+    if (!times) return false;
+    const { finalStartDateTime, finalEndDateTime } = times;
 
     // Check if anything actually changed
     const originalStart = new Date(startTime);
@@ -283,43 +303,9 @@ export function TimeEditor({
   const handleSaveWithForcePush = (
     direction: "next" | "previous" | "both"
   ) => {
-    const finalStartDateTime = buildDateTime(
-      startDateValue,
-      startTimeHours,
-      startTimeMinutes,
-      startTimeSeconds,
-      "start",
-      startTime,
-      startDisambiguation
-    );
-
-    if (!finalStartDateTime) {
-      setError("Invalid start time");
-      return;
-    }
-
-    let finalEndDateTime: Date | null = null;
-    if (endTimeHours.trim() || endTimeMinutes.trim() || endTimeSeconds.trim()) {
-      finalEndDateTime = buildDateTime(
-        endDateValue,
-        endTimeHours,
-        endTimeMinutes,
-        endTimeSeconds,
-        "end",
-        endTime,
-        endDisambiguation
-      );
-
-      if (!finalEndDateTime) {
-        setError("Invalid end time");
-        return;
-      }
-
-      if (finalEndDateTime < finalStartDateTime) {
-        setError("End time must be at or after start time");
-        return;
-      }
-    }
+    const times = readDraft(true);
+    if (!times) return;
+    const { finalStartDateTime, finalEndDateTime } = times;
 
     // Force alignment is meaningful even when this entry's own values did
     // not change: the chosen neighboring boundary may still need to snap.
