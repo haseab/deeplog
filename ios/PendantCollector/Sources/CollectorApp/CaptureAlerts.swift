@@ -28,6 +28,26 @@ private final class CaptureNotificationDelegate:NSObject,UNUserNotificationCente
         await refresh()
         await update(current)
     }
+    func storageChanged(_ message:String?) async {
+        let center=UNUserNotificationCenter.current()
+        let key="pendant.storage.warning"
+        guard let message else {
+            center.removeDeliveredNotifications(withIdentifiers:[key])
+            UserDefaults.standard.removeObject(forKey:key)
+            return
+        }
+        guard UserDefaults.standard.string(forKey:key) != message else{return}
+        let settings=await center.notificationSettings()
+        guard [.authorized,.provisional,.ephemeral].contains(settings.authorizationStatus) else{return}
+        let content=UNMutableNotificationContent()
+        content.title="Pendant storage needs attention"
+        content.body=message
+        content.sound = .default
+        do {
+            try await center.add(UNNotificationRequest(identifier:key,content:content,trigger:nil))
+            UserDefaults.standard.set(message,forKey:key)
+        }catch {label="Alert delivery failed"}
+    }
     func test() async {
         let content=UNMutableNotificationContent()
         content.title="Pendant alert test"

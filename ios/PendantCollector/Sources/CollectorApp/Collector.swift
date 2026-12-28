@@ -54,12 +54,9 @@ import CollectorCore
     }
     var canCollectLocally:Bool {control.mayConnect(knownDevice:hasPairedPendant,signedIn:session.signedIn)}
     var recoveryMessage:String?
-    var storageWarning:String? {
-        guard let free=storageSnapshot?.free,let total=storageSnapshot?.total,total>0,free<=total else{return nil}
-        if free==0{return "Pendant storage is full. Restore cloud sync and keep your phone nearby."}
-        if Double(free)/Double(total)<0.1{return "Pendant storage is nearly full. Keep your phone nearby while recordings sync."}
-        return nil
-    }
+    private(set) var storageWarning:String?
+    @ObservationIgnored private var storageWatch=StorageWatch()
+    @ObservationIgnored private var nextPrefixCheck=Date.distantPast
     var collectionRetryAt:Date? {control.retryAfter}
     var manuallyPaused:Bool {control.pausedByUser}
     var issue=""
@@ -875,6 +872,22 @@ import CollectorCore
             await updateProgress()
             guard generation==transportGeneration,storageObservations.isCurrent(observation),peripheral === device else{return}
             if !coolingDown,control.mayTransfer(at:Date()),saving==0,tx != nil,health.stage == .ready,storage.newest != nil {
+                if let newest=storage.newest {
+                    let warning=storageWatch.warning(stream:state.id,newest:newest,used:progress.retainedPages,
+                        total:storage.total,duplicates:duplicatePageCount,now:Date())
+                    if warning != storageWarning {
+                        storageWarning=warning
+                        Task{await captureAlerts.storageChanged(warning)}
+                    }
+                    if state.resetFrom != nil,missingPage==state.first,newest>storage.oldest,
+                       newest-storage.oldest>=missingGapPages+16,Date()>=nextPrefixCheck {
+                        nextPrefixCheck=Date().addingTimeInterval(300)
+                        let restored=try await store.restoreResetPrefix(pendant:pendant,stream:state.id,
+                            oldest:storage.oldest,lastComplete:newest-1)
+                        if restored>0 {await updateProgress();BackgroundWork.perform{await self.sync()}}
+                        guard generation==transportGeneration,storageObservations.isCurrent(observation),peripheral === device else{return}
+                    }
+                }
                 let canReplay=gapReplay.mayBegin(at:Date(),transferRunning:downloading,
                     traversalIncomplete:backfillCursor?.awaitingReplayObservations ?? false,
                     hasAdditionalMissing:remainingReplayMissing?.dropFirst().contains{$0.upperBound < (progress.lastCompletePage ?? 0)} ?? false)

@@ -779,3 +779,55 @@ public actor PageStore {
         }
     }
 }
+
+extension PageStore {
+    /// A counter rollback can create several streams while the same flash
+    /// pages remain on the device. Never identify a recording by index alone.
+    /// Restore only original bytes, never upload flags or checkpoint values.
+    func restoreResetPrefix(pendant:String,stream:String,oldest:UInt64,lastComplete:UInt64) throws -> Int {
+        let current=try read(pendant,stream)
+        guard active[pendant]==stream,current.resetFrom != nil,current.first==oldest,
+              current.acknowledged==nil,lastComplete<UInt32.max,lastComplete>oldest,
+              let firstSaved=try rawPages(current).ranges.first,
+              firstSaved.lowerBound>oldest,firstSaved.lowerBound-oldest<=4096,
+              min(firstSaved.upperBound,lastComplete)>=firstSaved.lowerBound+15,
+              !current.chunks.contains(where:{$0.first<firstSaved.lowerBound}) else{return 0}
+        let boundary=firstSaved.lowerBound
+        let end=boundary+15
+        var parent=current.resetFrom
+        var seen:Set<String>=[stream]
+        while let id=parent,seen.count<=8,seen.insert(id).inserted {
+            let source=try read(pendant,id)
+            parent=source.resetFrom
+            guard source.chunks.contains(where:{$0.first==oldest}),source.first<=oldest,(source.acknowledged.map{$0+1} ?? source.first)==oldest else{continue}
+            var pages=[Data]()
+            var next=oldest
+            for chunk in source.chunks.sorted(by:{$0.first<$1.first}) where chunk.last>=oldest && chunk.first<=end {
+                guard chunk.uploaded,chunk.first==next,chunk.last-chunk.first<96,
+                      let data=try? Data(contentsOf:chunk.file),
+                      let bundle=try? JSONDecoder().decode(UploadBundle.self,from:data),
+                      bundle.pendantId==pendant,bundle.streamId==id,bundle.firstPage==source.first,
+                      bundle.pages.count==Int(chunk.last-chunk.first+1) else{return 0}
+                for index in chunk.first...min(chunk.last,end) {
+                    guard let bytes=Data(base64Encoded:bundle.pages[Int(index-chunk.first)]),
+                          Wire.storageReceipt(bytes) == .page(index),
+                          let raw=try? Data(contentsOf:directory(pendant,id).appendingPathComponent("\(index).bin")),
+                          bytes==raw else{return 0}
+                    if index>=boundary {
+                        guard let copy=try? Data(contentsOf:directory(pendant,stream).appendingPathComponent("\(index).bin")),
+                              Wire.pageRecordedMs(bytes) != nil,Wire.sameStoragePage(bytes,copy) else{return 0}
+                    } else {pages.append(bytes)}
+                    next=index+1
+                }
+            }
+            guard next>end else{continue}
+            // Write backwards so an interrupted repair still has an anchored suffix.
+            for offset in pages.indices.reversed() {
+                _=try append(pages[offset],index:oldest+UInt64(offset),pendant:pendant,stream:stream)
+            }
+            while try bundle(pendant:pendant,stream:stream) != nil {}
+            return pages.count
+        }
+        return 0
+    }
+}

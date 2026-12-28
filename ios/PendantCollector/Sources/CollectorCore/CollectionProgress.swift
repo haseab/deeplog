@@ -41,3 +41,20 @@ public enum UploadPolicy {
         return request
     }
 }
+
+struct StorageWatch {
+    private var baseline:(stream:String, newest:UInt64, duplicates:Int, since:Date)?
+    mutating func warning(stream:String,newest:UInt64,used:UInt64?,total:UInt64?,duplicates:Int,now:Date)->String? {
+        if baseline?.stream != stream || baseline?.newest != newest {
+            baseline=(stream,newest,duplicates,now)
+        }
+        if let used,let total,total>0,Double(used)/Double(total)>=0.9 {
+            return used>=total ? "Pendant storage is full. New audio may be missing. Check sync now." :
+                "Pendant storage is at least 90% full. Check sync before recording stops."
+        }
+        if let baseline,now.timeIntervalSince(baseline.since)>=600,duplicates-baseline.duplicates>=500 {
+            return "Pendant has replayed old pages for 10 minutes without advancing. Check recording and sync."
+        }
+        return nil
+    }
+}

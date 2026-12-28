@@ -11,6 +11,9 @@ struct PendantDeviceView:View {
             ScrollView {
                 VStack(alignment:.leading,spacing:16) {
                     PendantIdentityView(model:model)
+                    if let warning=model.storageWarning {
+                        NavigationLink(destination:details){Label(warning,systemImage:"exclamationmark.triangle").foregroundStyle(DeepTheme.warning)}
+                    }
                     PendantTransferActivityView(model:model)
                     DeepCard {
                         VStack(alignment:.leading,spacing:16) {
