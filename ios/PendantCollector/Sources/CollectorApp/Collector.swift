@@ -907,11 +907,19 @@ import CollectorCore
     private func confirmAcknowledgement(storage:Wire.Storage,state:CollectorStream,generation:UInt64)async throws {
         guard generation==transportGeneration,self.stream?.id==state.id,
               storageConfirmedGeneration==generation,storageObservations.validated,!verifyingCounters,
-              let limit=acknowledgements.through,
-              let through=acknowledgements.provedThrough(oldest:storage.oldest),through>=state.first else{return}
+              let target=acknowledgements.through,let limit=acknowledgements.verifiedThrough,
+              let through=acknowledgements.provedThrough(oldest:storage.oldest),through==target,through>=state.first else{return}
         try await store.confirmAcknowledgement(pendant:state.pendant,stream:state.id,through:through,verifiedThrough:limit)
         guard generation==transportGeneration,self.stream?.id==state.id else{return}
+        guard acknowledgements.through==target,acknowledgements.verifiedThrough==limit else{return}
         acknowledgements.confirmed()
+        if target<limit,session.signedIn,canCollectLocally,!coolingDown,!verifyingCounters,
+           storageObservations.validated,storageConfirmedGeneration==generation,health.stage == .ready,
+           peripheral?.state == .connected,peripheral?.identifier.uuidString.lowercased()==state.pendant,
+           tx != nil,let newest=storage.newest,limit<newest,
+           let next=acknowledgements.beginBatch(oldest:storage.oldest,verified:limit,at:Date()) {
+            send(.acknowledge(next))
+        }
     }
     private func flush(complete:Bool=true,readThrough:UInt64?=nil)async {
         guard var stream else{return}
@@ -980,8 +988,10 @@ import CollectorCore
                         storageGeneration:storageObservations.validated ? storageConfirmedGeneration:nil,verifyingCounters:verifyingCounters,
                         newest:storageSnapshot?.newest,through:safe),
                        peripheral?.state == .connected,tx != nil,
-                       peripheral?.identifier.uuidString.lowercased()==stream.pendant {
-                        acknowledgements.begin(through:safe,at:Date());send(.acknowledge(safe))
+                       peripheral?.identifier.uuidString.lowercased()==stream.pendant,
+                       let oldest=storageSnapshot?.oldest,
+                       let target=acknowledgements.beginBatch(oldest:oldest,verified:safe,at:Date()) {
+                        send(.acknowledge(target))
                         status="Transcript saved. Confirming Pendant storage…"
                     }
                 }

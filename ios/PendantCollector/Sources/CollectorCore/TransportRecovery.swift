@@ -112,6 +112,7 @@ public struct TransportRecovery: Sendable {
 /// A GATT write is not proof that the device released storage.
 public struct AcknowledgementRecovery: Sendable {
     public private(set) var through: UInt64?
+    public private(set) var verifiedThrough:UInt64?
     public private(set) var written = false
     private var deadline: Date?
     private var retryAt: Date?
@@ -120,6 +121,15 @@ public struct AcknowledgementRecovery: Sendable {
     public func mayBegin(at now: Date) -> Bool { through == nil && (retryAt.map { now >= $0 } ?? true) }
     public mutating func begin(through: UInt64, at now: Date) {
         self.through = through; written = false; deadline = now.addingTimeInterval(15)
+    }
+    // Keep each erase small enough for Bluetooth status and recording to continue.
+    // Only a fresh device observation can authorize sending the following batch.
+    public mutating func beginBatch(oldest:UInt64,verified:UInt64,at now:Date)->UInt64? {
+        guard mayBegin(at:now),oldest<=UInt32.max,verified<UInt32.max else{return nil}
+        let target=min(verified,oldest+95)
+        begin(through:target,at:now)
+        verifiedThrough=verified
+        return target
     }
     public mutating func writeSucceeded(at now: Date) {
         guard through != nil else { return }
@@ -130,7 +140,7 @@ public struct AcknowledgementRecovery: Sendable {
         return min(through, oldest - 1)
     }
     public mutating func failed(at now: Date) {
-        through = nil; written = false; deadline = nil
+        through = nil; verifiedThrough=nil; written = false; deadline = nil
         failures = min(failures + 1, 4)
         retryAt = now.addingTimeInterval(min(30, 3 * pow(2, Double(failures - 1))))
     }
@@ -139,7 +149,7 @@ public struct AcknowledgementRecovery: Sendable {
         failed(at: now); return true
     }
     public mutating func confirmed() { self = Self() }
-    public mutating func resetLink() { through = nil; written = false; deadline = nil }
+    public mutating func resetLink() { through = nil; verifiedThrough=nil; written = false; deadline = nil }
 }
 
 /// Require repeated storage observations before accepting a counter restart.

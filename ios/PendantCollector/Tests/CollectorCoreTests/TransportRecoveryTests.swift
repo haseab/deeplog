@@ -89,6 +89,23 @@ final class TransportRecoveryTests: XCTestCase {
         XCTAssertNil(health.retryAt)
         XCTAssertEqual(health.failed(at:now).timeIntervalSince(now),1)
     }
+    func testBoundedReleaseKeepsTheVerifiedLimitOnlyOnThisLink() {
+        var ack=AcknowledgementRecovery()
+        XCTAssertEqual(ack.beginBatch(oldest:100,verified:500,at:now),195)
+        XCTAssertNil(ack.beginBatch(oldest:196,verified:500,at:now))
+        XCTAssertNil(ack.provedThrough(oldest:196))
+        ack.writeSucceeded(at:now)
+        XCTAssertEqual(ack.provedThrough(oldest:196),195)
+        XCTAssertEqual(ack.verifiedThrough,500)
+        ack.confirmed()
+        XCTAssertEqual(ack.beginBatch(oldest:480,verified:500,at:now),500)
+        ack.resetLink()
+        XCTAssertNil(ack.verifiedThrough)
+        XCTAssertNil(ack.through)
+        XCTAssertEqual(ack.beginBatch(oldest:510,verified:500,at:now),500)
+        ack.failed(at:now)
+        XCTAssertNil(ack.verifiedThrough)
+    }
     func testFailedAcknowledgementReleasesItsLatchForRetry() {
         var ack=AcknowledgementRecovery()
         ack.begin(through:50,at:now)
