@@ -763,12 +763,31 @@ public actor PageStore {
         ioStatistics.directoryScans+=1
         guard let names=try? FileManager.default.contentsOfDirectory(atPath:folder.path) else{return}
         let confirmed=Set(state.chunks.lazy.filter{$0.uploaded && $0.last<=through}.map(\.id))
+        let cache=root.appendingPathComponent("ReleaseCache",isDirectory:true)
+        var changed=false
         for name in names {
             let raw=name.hasSuffix(".bin") ? UInt64(String(name.dropLast(4))):nil
             let upload=name.hasSuffix(".upload.json") ? String(name.dropLast(12)):nil
             guard raw.map({$0>=state.first && $0<=through})==true || upload.map({confirmed.contains($0)})==true else{continue}
             let file=folder.appendingPathComponent(name)
             ioStatistics.cleanupDeletionAttempts+=1
+            if upload != nil {
+                // Retain a bounded recovery window outside the upload queue.
+                // An older page counter can reappear after a confirmed release.
+                do {
+                    try FileManager.default.createDirectory(at:cache,withIntermediateDirectories:true)
+                    var destination=cache.appendingPathComponent(name)
+                    try FileManager.default.moveItem(at:file,to:destination)
+                    changed=true
+                    var flags=URLResourceValues()
+                    flags.isExcludedFromBackup=true
+                    try? destination.setResourceValues(flags)
+                    continue
+                } catch {
+                    // The original server copy is already confirmed. Cache
+                    // availability must never block normal cleanup.
+                }
+            }
             #if canImport(Darwin)
             // These are owned regular files. unlink avoids Foundation's recursive
             // tree-walk setup and cannot recursively remove an unexpected folder.
@@ -776,6 +795,24 @@ public actor PageStore {
             #else
             try? FileManager.default.removeItem(at:file)
             #endif
+        }
+        if changed {trimReleaseCache(cache)}
+    }
+
+    private func trimReleaseCache(_ folder:URL) {
+        let keys:Set<URLResourceKey>=[.contentModificationDateKey,.fileSizeKey,.isRegularFileKey]
+        guard let files=try? FileManager.default.contentsOfDirectory(at:folder,includingPropertiesForKeys:Array(keys)) else{return}
+        let entries=files.compactMap { url -> (URL,Date,Int)? in
+            guard url.lastPathComponent.hasSuffix(".upload.json"),
+                  UUID(uuidString:String(url.lastPathComponent.dropLast(12))) != nil,
+                  let info=try? url.resourceValues(forKeys:keys),info.isRegularFile==true,
+                  let date=info.contentModificationDate,let size=info.fileSize else{return nil}
+            return (url,date,size)
+        }.sorted{$0.1>$1.1}
+        var remaining=32*1024*1024
+        for (url,_,size) in entries {
+            if size>remaining {try? FileManager.default.removeItem(at:url)}
+            else {remaining-=size}
         }
     }
 }
@@ -799,20 +836,25 @@ extension PageStore {
         while let id=parent,seen.count<=8,seen.insert(id).inserted {
             let source=try read(pendant,id)
             parent=source.resetFrom
-            guard source.chunks.contains(where:{$0.first==oldest}),source.first<=oldest,(source.acknowledged.map{$0+1} ?? source.first)==oldest else{continue}
+            guard source.first<=oldest,source.chunks.contains(where:{$0.first<=oldest && $0.last>=oldest}),
+                  (source.acknowledged.map{$0+1} ?? source.first)>=oldest else{continue}
             var pages=[Data]()
             var next=oldest
             for chunk in source.chunks.sorted(by:{$0.first<$1.first}) where chunk.last>=oldest && chunk.first<=end {
-                guard chunk.uploaded,chunk.first==next,chunk.last-chunk.first<96,
-                      let data=try? Data(contentsOf:chunk.file),
+                let cached=root.appendingPathComponent("ReleaseCache").appendingPathComponent(chunk.file.lastPathComponent)
+                let released=source.acknowledged.map{chunk.last<=$0} ?? false
+                guard chunk.uploaded,max(chunk.first,oldest)==next,chunk.last-chunk.first<96,
+                      let data=(try? Data(contentsOf:chunk.file)) ?? (released ? try? Data(contentsOf:cached):nil),
                       let bundle=try? JSONDecoder().decode(UploadBundle.self,from:data),
                       bundle.pendantId==pendant,bundle.streamId==id,bundle.firstPage==source.first,
                       bundle.pages.count==Int(chunk.last-chunk.first+1) else{return 0}
-                for index in chunk.first...min(chunk.last,end) {
+                for index in max(oldest,chunk.first)...min(chunk.last,end) {
                     guard let bytes=Data(base64Encoded:bundle.pages[Int(index-chunk.first)]),
-                          Wire.storageReceipt(bytes) == .page(index),
-                          let raw=try? Data(contentsOf:directory(pendant,id).appendingPathComponent("\(index).bin")),
-                          bytes==raw else{return 0}
+                          Wire.storageReceipt(bytes) == .page(index) else{return 0}
+                    let original=directory(pendant,id).appendingPathComponent("\(index).bin")
+                    if FileManager.default.fileExists(atPath:original.path) {
+                        guard try Data(contentsOf:original)==bytes else{return 0}
+                    } else if !(source.acknowledged.map{index<=$0} ?? false) {return 0}
                     if index>=boundary {
                         guard let copy=try? Data(contentsOf:directory(pendant,stream).appendingPathComponent("\(index).bin")),
                               Wire.pageRecordedMs(bytes) != nil,Wire.sameStoragePage(bytes,copy) else{return 0}
