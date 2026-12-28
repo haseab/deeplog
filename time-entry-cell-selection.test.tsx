@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-import { TimeDraftProvider } from "./src/components/time-draft";
 import { readFileSync } from "node:fs";
 import * as React from "react";
 import { createRoot } from "react-dom/client";
@@ -16,7 +15,6 @@ const compiled = ts.transpileModule(cells, {
 }).outputText;
 const names = ["Project", "Tag", "Description", "Checkbox", "Date", "Time", "Duration", "Actions"];
 const context = {
-  TimeDraftProvider,
   React,
   TableCell: ({ children, ...props }: React.ComponentProps<"td">) => <td {...props}>{children}</td>,
   cn: (...parts: unknown[]) => parts.filter(Boolean).join(" "),
