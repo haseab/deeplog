@@ -176,7 +176,7 @@ import {
 import { SetProjectConfirmationDialog } from "./set-project-confirmation-dialog";
 import { SplitEntryDialog } from "./split-entry-dialog";
 import { TagSelector } from "./tag-selector";
-import { TimeDraftProvider } from "./time-draft";
+import { TimeDraftProvider, TimelineDraftProvider } from "./time-draft";
 import { TimeEditor } from "./time-editor";
 import type {
   MemoizedActionsCellProps,
@@ -1899,43 +1899,41 @@ const MemoizedTableRow = React.memo(
               />
             </>
           )}
-          <TimeDraftProvider>
-            <MemoizedTimeCell
-              entry={entry}
-              rowIndex={rowIndex}
-              selectedCell={selectedCell}
-              onSelectCell={onSelectCell}
-              onTimeChange={onTimeChange}
-              onTimeChangeWithForcePush={onTimeChangeWithForcePush}
-              setIsTimeEditorOpen={setIsTimeEditorOpen}
-              navigateToNextCell={navigateToNextCell}
-              navigateToPrevCell={navigateToPrevCell}
-              navigateToAdjacentRow={navigateToAdjacentRow}
-              prevEntryEnd={prevEntryEnd}
-              nextEntryStart={nextEntryStart}
-              timeZone={timeZone}
-            />
-            <MemoizedDurationCell
-              entry={entry}
-              rowIndex={rowIndex}
-              selectedCell={selectedCell}
-              onSelectCell={onSelectCell}
-              onDurationChange={onDurationChange}
-              onDurationChangeWithStartTimeAdjustment={
-                onDurationChangeWithStartTimeAdjustment
-              }
-              onDurationChangeWithForcePush={onDurationChangeWithForcePush}
-              onDurationChangeWithStartTimeAdjustmentAndForcePush={
-                onDurationChangeWithStartTimeAdjustmentAndForcePush
-              }
-              setIsEditingCell={setIsEditingCell}
-              navigateToNextCell={navigateToNextCell}
-              navigateToPrevCell={navigateToPrevCell}
-              navigateToAdjacentRow={navigateToAdjacentRow}
-              prevEntryEnd={prevEntryEnd}
-              nextEntryStart={nextEntryStart}
-            />
-          </TimeDraftProvider>
+          <MemoizedTimeCell
+            entry={entry}
+            rowIndex={rowIndex}
+            selectedCell={selectedCell}
+            onSelectCell={onSelectCell}
+            onTimeChange={onTimeChange}
+            onTimeChangeWithForcePush={onTimeChangeWithForcePush}
+            setIsTimeEditorOpen={setIsTimeEditorOpen}
+            navigateToNextCell={navigateToNextCell}
+            navigateToPrevCell={navigateToPrevCell}
+            navigateToAdjacentRow={navigateToAdjacentRow}
+            prevEntryEnd={prevEntryEnd}
+            nextEntryStart={nextEntryStart}
+            timeZone={timeZone}
+          />
+          <MemoizedDurationCell
+            entry={entry}
+            rowIndex={rowIndex}
+            selectedCell={selectedCell}
+            onSelectCell={onSelectCell}
+            onDurationChange={onDurationChange}
+            onDurationChangeWithStartTimeAdjustment={
+              onDurationChangeWithStartTimeAdjustment
+            }
+            onDurationChangeWithForcePush={onDurationChangeWithForcePush}
+            onDurationChangeWithStartTimeAdjustmentAndForcePush={
+              onDurationChangeWithStartTimeAdjustmentAndForcePush
+            }
+            setIsEditingCell={setIsEditingCell}
+            navigateToNextCell={navigateToNextCell}
+            navigateToPrevCell={navigateToPrevCell}
+            navigateToAdjacentRow={navigateToAdjacentRow}
+            prevEntryEnd={prevEntryEnd}
+            nextEntryStart={nextEntryStart}
+          />
           {editable && <MemoizedActionsCell
             entry={entry}
             rowIndex={rowIndex}
@@ -2278,7 +2276,7 @@ function LoadOlderEntries({ specialMode, isLoadingMore, disabled, onClick }: {
 function TimelineGrid({ children, ...header }: React.PropsWithChildren<MemoizedTableHeaderRowProps>) {
   return <Table className="md:table-auto table-fixed w-full">
     <TableHeader><MemoizedTableHeaderRow {...header} /></TableHeader>
-    <TableBody>{children}</TableBody>
+    <TableBody><TimelineDraftProvider>{children}</TimelineDraftProvider></TableBody>
   </Table>;
 }
 
@@ -9697,7 +9695,11 @@ function OwnerController({
 
                   const rowKey = syncQueueRef.current.entryKey(entry);
                   return (
-                    <React.Fragment key={rowKey}>{descriptionDrafts?.drafts.get(entry.id)?.status!=="conflict"&&<MemoizedTableRow
+                    <React.Fragment key={rowKey}>
+                    <TimeDraftProvider rowKey={rowKey}
+                      previousKey={prevEntry ? syncQueueRef.current.entryKey(prevEntry) : undefined}
+                      nextKey={nextEntry ? syncQueueRef.current.entryKey(nextEntry) : undefined}>
+                    {descriptionDrafts?.drafts.get(entry.id)?.status!=="conflict"&&<MemoizedTableRow
                       entry={entry}
                       timeZone={timeZone}
                       rowIndex={rowIndex}
@@ -9764,6 +9766,7 @@ function OwnerController({
                       onRetrySync={retryEntry}
                       isFullscreen={isFullscreen}
                     />}
+                    </TimeDraftProvider>
                     <EntrySaveFeedbackRow entry={entry} projects={projects} tags={availableTags} timeZone={timeZone} fullscreen={isFullscreen} entryId={entry.id} onRetry={()=>retryEntry(entry.id)} onRefresh={()=>void fetchData(false)} onReconnect={handleReauthenticate} onReview={async()=>{
                       await deviceProtections.checkSync();
                       requestAnimationFrame(()=>tableRef.current?.querySelector<HTMLElement>(`[data-pending-entry-id="${entry.id}"]`)?.scrollIntoView({block:"center",behavior:"smooth"}));

@@ -265,12 +265,15 @@ export function TimeEditor({
     return { finalStartDateTime, finalEndDateTime };
   };
 
-  const setDraft = React.useContext(TimeDraftContext)?.setDraft;
+  const row = React.useContext(TimeDraftContext);
+  const setDraft = row?.setDraft;
   const preview = editable && isOpen && setDraft ? readDraft(false) : null;
   const start = preview?.finalStartDateTime.toISOString();
   const stop = preview?.finalEndDateTime?.toISOString() ?? null;
   React.useLayoutEffect(() => {
-    setDraft?.(start ? { start, stop } : null);
+    if (!setDraft || !start) return;
+    setDraft({ start, stop });
+    return () => setDraft(null);
   }, [setDraft, start, stop]);
 
   const handleSave = (): boolean => {
@@ -644,17 +647,17 @@ export function TimeEditor({
     }
   };
 
-  // Format display text - always show just time, no dates
+  const displayStart = start ?? startTime;
+  const displayStop = start ? stop : endTime;
+  const previousStop = row?.previousStop === undefined ? prevEntryEnd : row.previousStop;
+  const nextStart = row?.nextStart ?? nextEntryStart;
   const displayText = React.useMemo(() => {
-    const isRunning = !endTime || endTime === "";
-    if (isRunning) {
-      const start = getZonedParts(startTime, timeZone);
-      return `${start.hour.toString().padStart(2, "0")}:${start.minute.toString().padStart(2, "0")} - Now`;
-    }
-    const start = getZonedParts(startTime, timeZone);
-    const end = getZonedParts(endTime!, timeZone);
-    return `${start.hour.toString().padStart(2, "0")}:${start.minute.toString().padStart(2, "0")} - ${end.hour.toString().padStart(2, "0")}:${end.minute.toString().padStart(2, "0")}`;
-  }, [startTime, endTime, timeZone]);
+    const clock = (time: string) => {
+      const { hour, minute } = getZonedParts(time, timeZone);
+      return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+    };
+    return { start: clock(displayStart), stop: displayStop ? clock(displayStop) : "Now" };
+  }, [displayStart, displayStop, timeZone]);
 
   // Generate DeepLog archive URL with time range
   const pendantUrl = React.useMemo(() => {
@@ -720,9 +723,9 @@ export function TimeEditor({
             />
           </div>
           <span className="truncate transition-all duration-200 group-hover:translate-x-0.5">
-            <TimeBoundary earlier={prevEntryEnd} later={startTime}>{displayText.split(" - ")[0]}</TimeBoundary>
+            <TimeBoundary earlier={previousStop} later={displayStart}>{displayText.start}</TimeBoundary>
             {" - "}
-            <TimeBoundary earlier={endTime} later={nextEntryStart}>{displayText.split(" - ")[1]}</TimeBoundary>
+            <TimeBoundary earlier={displayStop} later={nextStart}>{displayText.stop}</TimeBoundary>
           </span>
         </Button>
       </PopoverTrigger>
