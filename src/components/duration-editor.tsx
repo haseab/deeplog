@@ -5,6 +5,7 @@ import { useTrackerEditing } from "./tracker-editing";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import * as React from "react";
+import { TimeDraftContext } from "./time-draft";
 import { LiveDuration } from "./live-duration";
 
 interface DurationEditorProps {
@@ -41,6 +42,7 @@ export function DurationEditor({
   "data-testid": dataTestId,
 }: DurationEditorProps) {
   const editable = useTrackerEditing();
+  const draft = React.useContext(TimeDraftContext)?.draft;
   const editorInstanceId = React.useId();
   const [isEditing, setIsEditing] = React.useState(false);
   const [hours, setHours] = React.useState("");
@@ -431,7 +433,11 @@ export function DurationEditor({
     );
   }
 
-  const isRunning = !endTime || endTime === "";
+  const displayEnd = draft ? draft.stop : endTime;
+  const isRunning = !displayEnd;
+  const displayDuration = draft
+    ? draft.stop ? Math.floor((Date.parse(draft.stop) - Date.parse(draft.start)) / 1000) : -1
+    : duration;
 
   return (
     <div
@@ -449,9 +455,9 @@ export function DurationEditor({
         </div>
       )}
       <LiveDuration
-        startTime={startTime}
-        stopTime={endTime}
-        staticDuration={duration}
+        startTime={draft?.start ?? startTime}
+        stopTime={displayEnd}
+        staticDuration={displayDuration}
         className="block min-w-[60px] md:order-1"
       />
     </div>

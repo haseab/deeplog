@@ -176,6 +176,7 @@ import {
 import { SetProjectConfirmationDialog } from "./set-project-confirmation-dialog";
 import { SplitEntryDialog } from "./split-entry-dialog";
 import { TagSelector } from "./tag-selector";
+import { TimeDraftProvider } from "./time-draft";
 import { TimeEditor } from "./time-editor";
 import type {
   MemoizedActionsCellProps,
@@ -1898,41 +1899,43 @@ const MemoizedTableRow = React.memo(
               />
             </>
           )}
-          <MemoizedTimeCell
-            entry={entry}
-            rowIndex={rowIndex}
-            selectedCell={selectedCell}
-            onSelectCell={onSelectCell}
-            onTimeChange={onTimeChange}
-            onTimeChangeWithForcePush={onTimeChangeWithForcePush}
-            setIsTimeEditorOpen={setIsTimeEditorOpen}
-            navigateToNextCell={navigateToNextCell}
-            navigateToPrevCell={navigateToPrevCell}
-            navigateToAdjacentRow={navigateToAdjacentRow}
-            prevEntryEnd={prevEntryEnd}
-            nextEntryStart={nextEntryStart}
-            timeZone={timeZone}
-          />
-          <MemoizedDurationCell
-            entry={entry}
-            rowIndex={rowIndex}
-            selectedCell={selectedCell}
-            onSelectCell={onSelectCell}
-            onDurationChange={onDurationChange}
-            onDurationChangeWithStartTimeAdjustment={
-              onDurationChangeWithStartTimeAdjustment
-            }
-            onDurationChangeWithForcePush={onDurationChangeWithForcePush}
-            onDurationChangeWithStartTimeAdjustmentAndForcePush={
-              onDurationChangeWithStartTimeAdjustmentAndForcePush
-            }
-            setIsEditingCell={setIsEditingCell}
-            navigateToNextCell={navigateToNextCell}
-            navigateToPrevCell={navigateToPrevCell}
-            navigateToAdjacentRow={navigateToAdjacentRow}
-            prevEntryEnd={prevEntryEnd}
-            nextEntryStart={nextEntryStart}
-          />
+          <TimeDraftProvider>
+            <MemoizedTimeCell
+              entry={entry}
+              rowIndex={rowIndex}
+              selectedCell={selectedCell}
+              onSelectCell={onSelectCell}
+              onTimeChange={onTimeChange}
+              onTimeChangeWithForcePush={onTimeChangeWithForcePush}
+              setIsTimeEditorOpen={setIsTimeEditorOpen}
+              navigateToNextCell={navigateToNextCell}
+              navigateToPrevCell={navigateToPrevCell}
+              navigateToAdjacentRow={navigateToAdjacentRow}
+              prevEntryEnd={prevEntryEnd}
+              nextEntryStart={nextEntryStart}
+              timeZone={timeZone}
+            />
+            <MemoizedDurationCell
+              entry={entry}
+              rowIndex={rowIndex}
+              selectedCell={selectedCell}
+              onSelectCell={onSelectCell}
+              onDurationChange={onDurationChange}
+              onDurationChangeWithStartTimeAdjustment={
+                onDurationChangeWithStartTimeAdjustment
+              }
+              onDurationChangeWithForcePush={onDurationChangeWithForcePush}
+              onDurationChangeWithStartTimeAdjustmentAndForcePush={
+                onDurationChangeWithStartTimeAdjustmentAndForcePush
+              }
+              setIsEditingCell={setIsEditingCell}
+              navigateToNextCell={navigateToNextCell}
+              navigateToPrevCell={navigateToPrevCell}
+              navigateToAdjacentRow={navigateToAdjacentRow}
+              prevEntryEnd={prevEntryEnd}
+              nextEntryStart={nextEntryStart}
+            />
+          </TimeDraftProvider>
           {editable && <MemoizedActionsCell
             entry={entry}
             rowIndex={rowIndex}
