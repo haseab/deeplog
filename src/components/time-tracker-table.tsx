@@ -58,7 +58,7 @@ import { useOptimisticEntries } from "@/hooks/use-optimistic-entries";
 import { EntryDependencyError, isDefinitiveRejection } from "@/lib/entry-operation-order";
 import { entryMutations, CURRENT_TIMER_RESOURCE } from "@/lib/entry-mutations";
 import { createRowEditorState, updateRowEditorState, remapRowEditorEntry } from "@/lib/row-editor-state";
-import { getCombineEntryPair } from "@/lib/combine-entry-pair";
+import { combineSteps, getCombineEntryPair } from "@/lib/combine-entry-pair";
 import { parseTimeEntryRange } from "@/lib/time-entry-range";
 import { recordTimelineTransition, type TimelineDiagnosticContext } from "@/lib/timeline-diagnostics";
 import { recordSyncDiagnostic } from "@/lib/sync-diagnostics";
@@ -3414,7 +3414,7 @@ function OwnerController({
         },
       });
       void operation.completion.catch((error) => {
-        if (error instanceof EntryDependencyError) { if (toastId !== undefined) toast.dismiss(toastId); toast.info("The earlier change did not save. The dependent action was not sent."); return; }
+        if (error instanceof EntryDependencyError) { if (toastId !== undefined) toast.dismiss(toastId); toast.info("The earlier change did not save. Dependent actions were stopped.", { id: "dependent-action-stopped" }); return; }
         onFailure?.();
         if (toastId !== undefined) toast.dismiss(toastId);
         setStatus("error");
@@ -4922,21 +4922,10 @@ function OwnerController({
         return;
       }
 
-      // Find the earliest entry (chronologically first - oldest start time)
-      const earliestEntry = entries.reduce((earliest, current) => {
-        return new Date(current.start).getTime() <
-          new Date(earliest.start).getTime()
-          ? current
-          : earliest;
-      });
-
-      // Find the latest entry (chronologically last - newest start time)
-      const latestEntry = entries.reduce((latest, current) => {
-        return new Date(current.start).getTime() >
-          new Date(latest.start).getTime()
-          ? current
-          : latest;
-      });
+      const ordered = [...entries].sort((a, b) =>
+        Date.parse(a.start) - Date.parse(b.start) || Number(isRunningTimeEntry(a)) - Number(isRunningTimeEntry(b)));
+      const earliestEntry = ordered[0];
+      const latestEntry = ordered[ordered.length - 1];
 
       // Check if any are running
       const hasRunningEntry = entries.some(isRunningTimeEntry);
@@ -5049,122 +5038,52 @@ function OwnerController({
         state.apiCallStarted = true;
         toast.dismiss(toastId);
         const sessionToken = localStorage.getItem("toggl_session_token");
-        const errors: string[] = [];
-
+        const realId = (entry: TimeEntry) => syncQueueRef.current.getRealId(entry.id) ?? entry.id;
+        const native = browserTrackingBackend() === "deeplog";
+        const steps = native
+          ? [{ entryIds: entries.map(realId), reverse, ...(entries.length === 2 && {
+              currentEntryId: realId(latestEntry), olderEntryId: realId(earliestEntry),
+            }) }]
+          : combineSteps(ordered.map(realId), reverse);
+        const completed = new Set<number>();
         try {
-          if (browserTrackingBackend() === "deeplog" || (entries.length === 2 && readPair()?.connected)) {
-            const entryIds=entries.map(entry=>syncQueueRef.current.getRealId(entry.id)??entry.id);
-            const response=await apiFetch("/api/time-entries/combine", {method:"POST",headers:{"Content-Type":"application/json","x-toggl-session-token":sessionToken||""},body:JSON.stringify({
-              entryIds, reverse,
-              ...(entries.length === 2 && {
-                currentEntryId: entryIds[entries.indexOf(latestEntry)],
-                olderEntryId: entryIds[entries.indexOf(earliestEntry)],
-              }),
-            })});
-            if(!response.ok)throw saveResponseError(response);
-            const data=await response.json();
-            for(const id of data.deletedEntryIds ?? (data.deletedEntryId ? [data.deletedEntryId] : [])) { syncQueueRef.current.registerIdMapping(id,data.updatedEntry.id); entryMutations.redirect(id,data.updatedEntry.id); }
-            toast.success(`Combined ${entries.length} entries successfully`);
-            return;
-          }
-          // Step 1: Delete all entries except the earliest, with rate limiting
-          for (let i = 0; i < entriesToDelete.length; i++) {
-            const entry = entriesToDelete[i];
-
-            try {
-              const response = await apiFetch(`/api/time-entries/${entry.id}`, {
-                method: "DELETE",
-                headers: {
-                  "x-toggl-session-token": sessionToken || "",
-                },
-              });
-
-              if (!response.ok) {
-                console.error(`[handleCombineMultiple] ❌ DELETE FAILED:`, {
-                  status: response.status,
-                  entryId: entry.id,
-                });
-                errors.push(`Failed to delete entry ${entry.id}`);
-              }
-            } catch (error) {
-              console.error(
-                `[handleCombineMultiple] Error deleting entry ${entry.id}:`,
-                error
-              );
-              errors.push(`Error deleting entry ${entry.id}`);
+          for (const step of steps) {
+            if (localStorage.getItem("toggl_session_token") !== sessionToken ||
+                (browserTrackingBackend() === "deeplog") !== native) throw new Error("Tracking account changed.");
+            const response = await apiFetch("/api/time-entries/combine", {
+              method: "POST",
+              headers: { "Content-Type": "application/json", "x-toggl-session-token": sessionToken || "" },
+              body: JSON.stringify(step),
+            });
+            if (!response.ok) throw saveResponseError(response);
+            const data = await response.json();
+            for (const id of data.deletedEntryIds ?? (data.deletedEntryId ? [data.deletedEntryId] : [])) {
+              completed.add(id);
+              syncQueueRef.current.registerIdMapping(id, data.updatedEntry.id);
+              entryMutations.redirect(id, data.updatedEntry.id);
             }
-
-            // Add delay between requests (except after last one)
-            if (i < entriesToDelete.length - 1) {
-              await new Promise((resolve) => setTimeout(resolve, 300));
+            if (!native) {
+              // A later rejection must not resurrect an already deleted row.
+              originalEntries = originalEntries.filter(row => !completed.has(row.id)).map(row =>
+                row.id === data.updatedEntry.id ? { ...row, start: data.updatedEntry.start,
+                  stop: data.updatedEntry.stop, duration: data.updatedEntry.duration } : row);
             }
           }
-
-          // Add delay before the update request if we deleted any entries
-          if (entriesToDelete.length > 0) {
-            await new Promise((resolve) => setTimeout(resolve, 300));
-          }
-
-          // Step 2: Update the entry to keep
-          try {
-            const updateResponse = await apiFetch(
-              `/api/time-entries/${entryToKeep.id}`,
-              {
-                method: "PATCH",
-                headers: {
-                  "Content-Type": "application/json",
-                  "x-toggl-session-token": sessionToken || "",
-                },
-                body: JSON.stringify({
-                  start: newStart,
-                  stop: newStop || null,
-                  duration: newDuration,
-                }),
-              }
-            );
-
-            if (!updateResponse.ok) {
-              console.error(`[handleCombineMultiple] ❌ UPDATE FAILED:`, {
-                status: updateResponse.status,
-                entryId: entryToKeep.id,
-              });
-              throw saveResponseError(updateResponse);
-            }
-
-            // A later action may already have split or edited this row.
-            // The server acknowledgement must not replace that newer state.
-            await updateResponse.json();
-
-            toast.dismiss(toastId);
-
-            if (errors.length > 0) {
-              throw new Error(`Failed to delete ${errors.length} entries; dependent changes were stopped`);
-            } else {
-              toast.success(`Combined ${entries.length} entries successfully`);
-            }
-          } catch (error) {
-            console.error("Failed to update earliest entry:", error);
-            toast.dismiss(toastId);
-            if (!(error instanceof TogglRateLimitError)) toast.error("Failed to combine entries. Reverting changes.");
-            throw error;
-          }
-        } catch (error) {
-          console.error("Failed to combine entries:", error);
-          toast.dismiss(toastId);
-          if (!(error instanceof TogglRateLimitError)) toast.error("Failed to combine entries. Reverting changes.");
-          rollbackCombine();
-          throw error;
+          toast.success(`Combined ${entries.length} entries successfully`);
         } finally {
           releaseCombine();
         }
       };
 
       for (const entry of entries) descriptionDrafts?.commit(entry.id);
-      const operation = entryMutations.reserve(entries.map(entry => entry.id), submitOperation, undefined, { kind: "combine", onRejected: () => rollbackCombine() });
+      const operation = entryMutations.reserve([...entries.map(entry => entry.id), ...(hasRunningEntry ? [CURRENT_TIMER_RESOURCE] : [])], submitOperation, undefined, { kind: "combine", onRejected: () => rollbackCombine() });
       void operation.completion.catch((error) => {
         releaseCombine();
         toast.dismiss(toastId);
-        if (!(error instanceof TogglRateLimitError)) toast.error("Combine failed. Dependent changes were stopped; refresh before trying again.");
+        if (!(error instanceof TogglRateLimitError) && !(error instanceof EntryDependencyError)) {
+          toast.error(error instanceof Error && "code" in error && error.code === "DEEPLOG_CHECK_RECEIPT"
+            ? error.message : "Combine failed. Check the saved entries before trying again.", { id: "combine-failure" });
+        }
       });
       const timeoutId = setTimeout(submitNow, toastDuration);
     },
@@ -5740,7 +5659,7 @@ function OwnerController({
     };
     descriptionDrafts?.commit(currentEntry.id);
     descriptionDrafts?.commit(olderEntry.id);
-    const operation = entryMutations.reserve([currentEntry.id, olderEntry.id], performCombine, undefined, { kind: "combine", onRejected: () => rollbackCombine() });
+    const operation = entryMutations.reserve([currentEntry.id, olderEntry.id, ...(isCurrentEntryRunning ? [CURRENT_TIMER_RESOURCE] : [])], performCombine, undefined, { kind: "combine", onRejected: () => rollbackCombine() });
     const submitNow = () => {
       if (undone || submitted) return;
       void operation.run().catch(() => {});
@@ -5765,7 +5684,10 @@ function OwnerController({
       clearTimeout(timeoutId);
       toast.dismiss(toastId);
       console.error("Failed to combine time entries:", error);
-      if (!(error instanceof TogglRateLimitError)) toast.error("Combine failed. Dependent changes were stopped; refresh before trying again.");
+      if (!(error instanceof TogglRateLimitError) && !(error instanceof EntryDependencyError)) {
+        toast.error(error instanceof Error && "code" in error && error.code === "DEEPLOG_CHECK_RECEIPT"
+          ? error.message : "Combine failed. Check the saved entries before trying again.", { id: "combine-failure" });
+      }
     });
 
   }, [entryToCombine, getCurrentEntries, descriptionDrafts, toastDuration, isReverseCombineSingle, protectEntryTransition, protectRollback, setTimeEntries]);

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { saveTimeAlignment } from "../time-alignment";
 import { IDBFactory } from "fake-indexeddb";
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
 import { SyncQueueManager, type QueuedOperation } from "../sync-queue";
@@ -11,7 +12,7 @@ import {
 } from "./local";
 import { setProtectionAccount } from "./transport";
 import { entryVersion } from "./model";
-import { pendingOperations } from "./operation-store";
+import { pendingOperations, stageOperation } from "./operation-store";
 import { recoverOperations } from "./recover-operations";
 vi.mock("@/lib/timer-audit-transport", () => ({ reportTimerAudit: vi.fn() }));
 vi.mock("@/lib/toast", () => ({ toast: { error: vi.fn() } }));
@@ -346,4 +347,38 @@ it("fails before dispatch when browser storage is blocked", async () => {
   ).rejects.toThrow("Operation storage is busy");
   expect(send).not.toHaveBeenCalled();
   expect(localProtections(namespace)[0].state).toBe("active");
+});
+
+it("checks all adjacent times before changing even the first entry", async () => {
+  const rows = [{id:41,start:"2026-01-01T10:00:00Z",stop:value.start},{...value,id:42}];
+  observeEntries(rows);
+  const fetcher = vi.fn(async () => Response.json({times:[rows[0],{...rows[1],start:"2026-01-01T10:01:01Z"}]}));
+  vi.stubGlobal("fetch",fetcher);
+  await expect(saveTimeAlignment(rows,"invented-session")).rejects.toThrow("adjacent timer changed");
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+it("recovers a lost combine without a draft and never repeats the write", async () => {
+  const calls:string[] = [];
+  let checked = "41";
+  vi.stubGlobal("fetch",async (_url:string,init:RequestInit) => {
+    calls.push(init.method ?? "GET");
+    if (init.method === "POST") throw new TypeError("Lost reply");
+    expect(new Headers(init.headers).get("x-deeplog-recheck")?.split(",").sort()).toEqual(["41","42"]);
+    return Response.json({timeEntries:[]},{headers:{"x-deeplog-checked":checked}});
+  });
+  await expect(apiFetch("/api/time-entries/combine", {
+    method:"POST", body:JSON.stringify({currentEntryId:42,olderEntryId:41}),
+  })).rejects.toThrow("Lost reply");
+  // Model a page close after dispatch but before the error handler ran.
+  const [interrupted] = await pendingOperations(namespace);
+  await stageOperation(interrupted, "sending");
+  const recover = () => recoverOperations(namespace,()=>true,new AbortController().signal,vi.fn());
+  await recover();
+  await apiFetch("/api/time-entries?page=0");
+  expect(await pendingOperations(namespace)).toHaveLength(1);
+  checked="41,42";
+  await apiFetch("/api/time-entries?page=0");
+  expect(await pendingOperations(namespace)).toHaveLength(0);
+  expect(calls).toEqual(["POST","GET","GET"]);
 });

@@ -1,3 +1,5 @@
+import { TogglRateLimitError } from "@/lib/toggl-rate-limit";
+import { togglFetch } from "@/lib/toggl-fetch";
 import { NextRequest } from "next/server";
 import { trackingRoute, trackingStore, trackingRequest, TrackingError } from "@/lib/tracking/runtime";
 import { setupSessionApi } from "../session-utils";
@@ -28,4 +30,36 @@ export const POST = trackingRoute(async (request: NextRequest) => {
     p_workspace: session.workspaceId, p_rows: guarded, p_key: trackingRequest.getStore()!.key,
   });
   return Response.json({ timeEntries: result }, { headers: { "Cache-Control": "no-store" } });
+});
+
+// Check every neighbor before the first non-transactional PATCH. Individual
+// writes still check their own versions in case another writer intervenes.
+export const GET = trackingRoute(async (request: NextRequest) => {
+  const ids = request.nextUrl.searchParams.getAll("id").map(Number);
+  if (await trackingStore() || ids.length < 2 || ids.length > 3 ||
+      new Set(ids).size !== ids.length || ids.some(id => !Number.isSafeInteger(id) || id <= 0)) {
+    throw new TrackingError("Invalid alignment check.", 400);
+  }
+  const session = await setupSessionApi(request).catch(error => {
+    if (error instanceof TogglRateLimitError) return error.response();
+    throw error;
+  });
+  if (session instanceof Response) return session;
+  const times = [];
+  for (const id of ids) {
+    const result = await togglFetch(`https://track.toggl.com/api/v9/me/time_entries/${id}`, {
+      headers: { Authorization: `Bearer ${session.sessionToken}` },
+      cache: "no-store", signal: request.signal,
+    }).catch(error => {
+      if (error instanceof TogglRateLimitError) return error.response();
+      throw error;
+    });
+    if ([402, 429].includes(result.status)) return result;
+    if (!result.ok) throw new TrackingError("Could not check the adjacent timer.", result.status);
+    const row = await result.json();
+    if (row?.id !== id || (row.workspace_id ?? row.wid) !== session.workspaceId ||
+        (row.user_id ?? row.uid) !== session.userId) throw new TrackingError("Could not verify the adjacent timer.", 409);
+    times.push({ id, start: row.start, stop: row.stop });
+  }
+  return Response.json({ times }, { headers: { "Cache-Control": "private, no-store" } });
 });

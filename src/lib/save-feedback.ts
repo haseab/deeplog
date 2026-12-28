@@ -28,6 +28,7 @@ export function responseFailure(status:number,data:unknown){
  const messages:Record<string,string>={
   DEEPLOG_OLDER_EDIT:"A newer edit from this editing session is already saved. Refresh to see it.",
   DEEPLOG_PENDING_VERSION:"Another device has an unsaved version of this timer. Compare the versions in history before applying this change.",
+  DEEPLOG_CHECK_RECEIPT:"Toggl may have saved part of this change. Check both entries before combining again.",
   DEEPLOG_STALE_ENTRY:"This timer changed since you loaded it. Your local edit is kept. Compare it with the saved version.",
   DEEPLOG_PROTECTION_RELEASED:"The entries changed. Choose the entry to keep in the outlined group.",
   DEEPLOG_INVALID_TIME:"The end time is before the start time. Adjust the times and try again.",

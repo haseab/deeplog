@@ -32,6 +32,7 @@ export function nextEntryOperationSequence(namespace:string):number {
 export class EntryDependencyError extends Error {
   readonly code = "DEEPLOG_OPERATION_DEPENDENCY";
   constructor(readonly predecessor: unknown) {
+    while (predecessor instanceof EntryDependencyError) predecessor = predecessor.predecessor;
     super(`The earlier entry change did not save. This dependent action was not sent.${predecessor instanceof Error ? " " + predecessor.message : ""}`, { cause: predecessor });
   }
 }

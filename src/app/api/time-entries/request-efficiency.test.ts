@@ -1,3 +1,4 @@
+import { trackingConfiguration } from "@/lib/tracking/runtime";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { NextRequest } from "next/server";
@@ -7,6 +8,8 @@ import { POST as description } from "./[id]/description/route";
 
 // Exercise the actual route -> cache -> paced queue -> upstream boundary.
 test("pagination, direct edits, recovery and timer starts avoid redundant Toggl calls", async t => {
+  trackingConfiguration.enterWith({ url: "https://example.test", key: "synthetic", ownerId: crypto.randomUUID() });
+  const ledger = crypto.randomUUID();
   const token = crypto.randomUUID();
   const calls: { path: string; method: string; body?: Record<string, unknown> }[] = [];
   let remote = "earlier upload";
@@ -16,6 +19,9 @@ test("pagination, direct edits, recovery and timer starts avoid redundant Toggl 
     const path = new URL(String(input)).pathname;
     const method = init?.method ?? "GET";
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    // Count Toggl traffic independently of the mandatory protection ledger.
+    if (path.endsWith("/rpc/tracking_protections"))
+      return Response.json({ ledger, sequence: 0, versions: [], devices: [] });
     calls.push({ path, method, body });
     if (path.endsWith("/me")) return Response.json({ id: 1, timezone: "UTC" });
     if (path.endsWith("/workspaces")) return Response.json([{ id: 2, organization_id: 4 }]);
@@ -83,7 +89,7 @@ test("pagination, direct edits, recovery and timer starts avoid redundant Toggl 
   const created = await start(new NextRequest("https://deeplog.app/api/time-entries", { method: "POST", headers, body: JSON.stringify({ description: "timer", start: "2026-11-16T13:00:00Z", project_id: 7 }) }));
   assert.equal(created.status, 201);
   assert.equal(calls.length, 3);
-  assert.deepEqual(calls.map(c => c.method), ["GET", "PATCH", "POST"]);
+  assert.deepEqual(calls.map(c => c.method), ["GET", "PUT", "POST"]);
   assert.equal(calls[2].body?.project_id, 7);
   calls.length = 0;
   assert.equal((await patch({ project_id: "7" })).status, 400);

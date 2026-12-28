@@ -42,16 +42,6 @@ try {
         entries = entries.filter(entry => entry.id !== 2).map(entry => entry.id === keptId ? updatedEntry : entry);
         return route.fulfill({ json: { updatedEntry, deletedEntryId: 2 } });
       }
-      if (multiple && path === '/api/time-entries/2' && route.request().method() === 'DELETE') {
-        await combineGate;
-        entries = entries.filter(entry => entry.id !== 2);
-        return route.fulfill({ json: {} });
-      }
-      if (multiple && path === `/api/time-entries/${keptId}` && route.request().method() === 'PATCH') {
-        const updatedEntry = { ...entries.find(entry => entry.id === keptId), ...route.request().postDataJSON() };
-        entries = entries.map(entry => entry.id === keptId ? updatedEntry : entry);
-        return route.fulfill({ json: updatedEntry });
-      }
       return route.fulfill({ json: {} });
     });
     const page = await context.newPage();
@@ -106,10 +96,11 @@ try {
     assert.ok(listRequests > requestsBeforeRefresh, 'Manual refresh fetched stale server entries');
     assert.equal(await row(2).count(), 0, 'Refresh must not resurrect the optimistically deleted row');
     assert.equal(await row(keptId).innerText(), combinedRowText, 'Refresh must preserve the combined times');
-    const started = page.waitForRequest(request => new URL(request.url()).pathname === (multiple ? '/api/time-entries/2' : '/api/time-entries/combine'));
+    const started = page.waitForRequest(request => new URL(request.url()).pathname === '/api/time-entries/combine');
     if (reverse) await page.keyboard.press('Meta+Enter');
     const writeRequest = await started;
-    if (!multiple) assert.deepEqual(writeRequest.postDataJSON(), reverse
+    const { currentEntryId, olderEntryId, reverse: direction } = writeRequest.postDataJSON();
+    assert.deepEqual({ currentEntryId, olderEntryId, reverse: direction }, reverse
       ? { currentEntryId: 3, olderEntryId: 2, reverse: true }
       : { currentEntryId: 2, olderEntryId: 1, reverse: false });
     await page.getByRole('button', { name: 'Undo (⌘Z)', exact: true }).waitFor({ state: 'hidden' });

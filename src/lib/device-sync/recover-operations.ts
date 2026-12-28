@@ -1,3 +1,4 @@
+import { reviewable, reviewTogglRows } from "./toggl-review";
 import { entryWriteOrder } from "../entry-operation-order";
 import {
   browserTrackingBackend,
@@ -130,8 +131,24 @@ export async function recoverOperations(
       let budget = 6;
       const deadline = Date.now() + 5000;
       // A save can finish between the initial read and acquiring the cross-tab lock.
+      let refreshRequested = false;
       for (const op of await pendingOperations(account)) {
         if (!ready() || !budget || Date.now() >= deadline) return;
+        // The tab may have disappeared after sending, before recording the
+        // response. Recover multi-row operations even without a draft owner.
+        if (reviewable(op)) {
+          const key = account + ":" + op.id;
+          if ((checks.get(key) ?? 0) > Date.now()) continue;
+          checks.set(key, Date.now() + 60_000);
+          if (checks.size > 500) checks.delete(checks.keys().next().value!);
+          budget--;
+          if (op.phase === "sending") await stageOperation(op, "checking");
+          if (!ready()) return;
+          reviewTogglRows(account, op.targets);
+          if (!refreshRequested) window.dispatchEvent(new Event("deeplog-timers-reconciled"));
+          refreshRequested = true;
+          continue;
+        }
         const get = () =>
           localProtections(account).find(
             (r) =>

@@ -16,3 +16,16 @@ export function getCombineEntryPair<T extends { id: number; tempId?: number }>(
     older: reverse ? selected : destination,
   };
 }
+
+// Walk outward from the survivor so every confirmed pair is a valid timeline
+// even when a later pair fails. Resolve equal starts by stable selection order.
+export function combineSteps(ids: number[], reverse: boolean) {
+  const ordered = reverse ? [...ids].reverse() : ids;
+  const [keep, ...others] = ordered;
+  return others.map(id => ({
+    currentEntryId: reverse ? keep : id,
+    olderEntryId: reverse ? id : keep,
+    reverse,
+    group: ids.length > 2,
+  }));
+}
