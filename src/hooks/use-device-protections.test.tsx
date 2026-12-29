@@ -6,6 +6,8 @@ import {useDeviceProtections} from "./use-device-protections";
 import {resolveLocal,isFailedEdit,rememberFailedEdit,putProtection,captureProtection,localProtections,observeEntries,selectBaselineAccount,syncDevice} from "@/lib/device-sync/local";
 import {entryVersion,sharedMetadata,type SharedProtection} from "@/lib/device-sync/model";
 import {snapshotContent,pendingSnapshot} from "@/lib/device-sync/snapshot";
+import { SyncQueueManager } from "@/lib/sync-queue";
+import { EntryMutations } from "@/lib/entry-mutations";
 import {exchangeProtections} from "@/lib/device-sync/transport";
 import {publishSaveFeedback,entrySaveFeedback,setSaveFeedbackScope} from "@/lib/save-feedback";
 import type {SyncStatus,TimeEntry} from "@/types";
@@ -400,3 +402,32 @@ it("does not resurrect an undone split when a rename refreshes the ledger after 
   await act(async () => { await output.checkSync(); });
   expect(output.remoteVersions).toEqual([echo]);
 });
+
+it.each(["UPDATE_BULK", "UPDATE_DESCRIPTION"] as const)(
+  "Undo removes the unsent split and its queued rename (%s) together",
+  async type => {
+    const queue = new SyncQueueManager();
+    const mutations = new EntryMutations();
+    const child = { ...value, id: -82, start: "2026-01-01T10:05:00Z" };
+    const original = { ...value, stop: child.start, duration: 300 };
+    const statuses = new Map<number, SyncStatus>([[child.id, "pending"]]);
+    const write = vi.fn(async () => {});
+    const split = mutations.reserve([value.id, child.id], write, () => queue.submitSplitPreview(child.id));
+    queue.beginSplitPreview(child.id);
+    await act(async () => root.render(<Host entries={[child, original]} statuses={statuses} />));
+    const renamed = { ...child, description: "Revised", project_id: type === "UPDATE_BULK" ? 23 : null };
+    queue.queueEdit({type, tempId: child.id, payload: {}, retryCount: 0, timestamp: 0, execute: write}, mutations);
+    await act(async () => root.render(<Host entries={[renamed, original]} statuses={statuses} />));
+    expect(localProtections(namespace)[0].value?.description).toBe(renamed.description);
+    await act(async () => {
+      expect(split.cancel()).toBe(true);
+      expect(queue.cancelSplitPreview(child.id)).toBe(true);
+      output.cancelSplitPreview(renamed);
+      root.render(<Host entries={[value]} statuses={new Map()} />);
+    });
+    expect(queue.hasPendingOperations(child.id)).toBe(false);
+    expect(output.versions).toEqual([]);
+    expect(output.remoteVersions).toEqual([]);
+    expect(write).not.toHaveBeenCalled();
+  },
+);

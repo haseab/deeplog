@@ -122,10 +122,29 @@ export class SyncQueueManager {
     this.setSyncStatus(id, "pending");
   }
 
-  // A follow-up edit needs the split child to exist. End Split Undo as
-  // soon as the edit is queued, before the server assigns a permanent ID.
+  private readonly splitPreviews = new Set<number>();
+
+  beginSplitPreview(id: number) {
+    this.splitPreviews.add(id);
+  }
+
+  submitSplitPreview(id: number) {
+    this.splitPreviews.delete(id);
+  }
+
+  // Called only after the reserved split was successfully cancelled.
+  cancelSplitPreview(id: number): boolean {
+    if (!this.splitPreviews.delete(id)) return false;
+    this.clearSyncStatus(id);
+    return this.queue.delete(id);
+  }
+
   queueEdit(operation: QueuedOperation, mutations: EntryMutations): void {
     this.queueOperation(operation);
+    // Typed names and recent-timer selections belong to the unsent segment.
+    // Other commands still commit their prerequisite immediately.
+    if (this.splitPreviews.has(operation.tempId) &&
+        (operation.type === "UPDATE_DESCRIPTION" || operation.type === "UPDATE_BULK")) return;
     mutations.commit([operation.tempId]);
   }
 
@@ -245,6 +264,7 @@ export class SyncQueueManager {
    * Clear all queued operations (useful for cleanup/reset)
    */
   clear(): void {
+    this.splitPreviews.clear();
     this.queue.clear();
     this.idMap.clear();
     this.createdKeys.clear();
