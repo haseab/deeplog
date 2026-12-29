@@ -6,6 +6,8 @@
  * Prevents race conditions where edits happen before entry creation completes.
  */
 
+import type { EntryMutations } from "./entry-mutations";
+
 export type OperationType =
   | 'UPDATE_DESCRIPTION'
   | 'UPDATE_PROJECT'
@@ -118,6 +120,13 @@ export class SyncQueueManager {
     operations.push(operation);
     this.queue.set(id, operations);
     this.setSyncStatus(id, "pending");
+  }
+
+  // A follow-up edit needs the split child to exist. End Split Undo as
+  // soon as the edit is queued, before the server assigns a permanent ID.
+  queueEdit(operation: QueuedOperation, mutations: EntryMutations): void {
+    this.queueOperation(operation);
+    mutations.commit([operation.tempId]);
   }
 
   flushOperations(tempId: number, realId: number): Promise<OperationResult[]> {

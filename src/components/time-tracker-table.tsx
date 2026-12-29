@@ -3649,9 +3649,7 @@ function OwnerController({
           },
         };
 
-        syncQueue.queueOperation(operation);
-        // Editing a split child commits the split before flushing this edit.
-        entryMutations.commit([entryId]);
+        syncQueue.queueEdit(operation, entryMutations);
         setEntrySyncStatus((prev) => new Map(prev).set(entryId, "pending"));
 
         toast("Update queued", {
@@ -4065,7 +4063,7 @@ function OwnerController({
             },
           };
 
-          syncQueue.queueOperation(operation);
+          syncQueue.queueEdit(operation, entryMutations);
 
           // Update sync status
           setEntrySyncStatus((prev) => new Map(prev).set(entryId, "pending"));

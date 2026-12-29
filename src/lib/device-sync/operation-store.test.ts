@@ -3,6 +3,7 @@ import { saveTimeAlignment } from "../time-alignment";
 import { IDBFactory } from "fake-indexeddb";
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
 import { SyncQueueManager, type QueuedOperation } from "../sync-queue";
+import { EntryMutations } from "../entry-mutations";
 import { apiFetch } from "../api-fetch";
 import {
   captureProtection,
@@ -382,3 +383,25 @@ it("recovers a lost combine without a draft and never repeats the write", async 
   expect(await pendingOperations(namespace)).toHaveLength(0);
   expect(calls).toEqual(["POST","GET","GET"]);
 });
+
+it.each(["UPDATE_BULK", "UPDATE_DESCRIPTION"] as const)(
+  "a split child edit (%s) closes Undo and waits for its permanent ID",
+  async type => {
+    const mutations = new EntryMutations();
+    const queue = new SyncQueueManager();
+    const dismiss = vi.fn();
+    const edit = vi.fn<QueuedOperation["execute"]>(async () => {});
+    const unrelated = mutations.reserve([72], async () => {});
+    const split = mutations.reserve([41, -1], async () => {
+      queue.registerIdMapping(-1, 42);
+      await queue.flushOperations(-1, 42);
+    }, dismiss, { kind: "split", creates: [-1] });
+    queue.queueEdit({ ...item(edit), type }, mutations);
+    expect(dismiss).toHaveBeenCalledOnce();
+    expect(split.cancel()).toBe(false);
+    expect(unrelated.cancel()).toBe(true);
+    expect(edit).not.toHaveBeenCalled();
+    await split.completion;
+    expect(edit).toHaveBeenCalledExactlyOnceWith(42);
+  },
+);
