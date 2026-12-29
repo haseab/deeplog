@@ -42,12 +42,16 @@ export function DurationEditor({
   "data-testid": dataTestId,
 }: DurationEditorProps) {
   const editable = useTrackerEditing();
-  const draft = React.useContext(TimeDraftContext)?.draft;
+  const row = React.useContext(TimeDraftContext);
+  const draft = row?.draft;
+  const setDraft = row?.setDraft;
   const editorInstanceId = React.useId();
   const [isEditing, setIsEditing] = React.useState(false);
   const [hours, setHours] = React.useState("");
   const [minutes, setMinutes] = React.useState("");
   const [seconds, setSeconds] = React.useState("");
+  const [adjustStart, setAdjustStart] = React.useState(false);
+  const [align, setAlign] = React.useState(false);
   const [keepSecondsLive, setKeepSecondsLive] = React.useState(false);
 
   const hoursRef = React.useRef<HTMLInputElement>(null);
@@ -145,6 +149,8 @@ export function DurationEditor({
     setMinutes(m.toString().padStart(2, "0"));
     setSeconds(s.toString().padStart(2, "0"));
     setKeepSecondsLive(duration === -1 && !endTime);
+    setAdjustStart(false);
+    setAlign(false);
     setIsEditing(true);
   };
 
@@ -154,13 +160,29 @@ export function DurationEditor({
     hoursRef.current?.select();
   }, [isEditing]);
 
+  const totalSeconds =
+    (parseInt(hours) || 0) * 3600 + (parseInt(minutes) || 0) * 60 + (parseInt(seconds) || 0);
+
+  React.useLayoutEffect(() => {
+    if (!isEditing || !editable || !setDraft || (totalSeconds === duration && !align)) return;
+    const preview = () => {
+      const delta = totalSeconds * 1000;
+      const start = !endTime || adjustStart
+        ? new Date((endTime ? Date.parse(endTime) : Date.now()) - delta).toISOString()
+        : startTime;
+      const stop = !endTime || adjustStart ? endTime : new Date(Date.parse(startTime) + delta).toISOString();
+      setDraft({ start, stop, align: align ? (adjustStart ? "previous" : "both") : undefined });
+    };
+    preview();
+    // When seconds are pinned the running start keeps moving relative to Now.
+    const interval = !endTime && !keepSecondsLive ? window.setInterval(preview, 1000) : undefined;
+    return () => {
+      window.clearInterval(interval);
+      setDraft(null);
+    };
+  }, [isEditing, editable, setDraft, totalSeconds, duration, startTime, endTime, adjustStart, align, keepSecondsLive]);
+
   const handleSave = () => {
-    const h = parseInt(hours) || 0;
-    const m = parseInt(minutes) || 0;
-    const s = parseInt(seconds) || 0;
-
-    const totalSeconds = h * 3600 + m * 60 + s;
-
     // Check if anything changed
     if (totalSeconds !== duration) {
       onSave?.(totalSeconds);
@@ -314,11 +336,6 @@ export function DurationEditor({
     if (e.key === "Enter") {
       e.preventDefault();
 
-      const h = parseInt(hours) || 0;
-      const m = parseInt(minutes) || 0;
-      const s = parseInt(seconds) || 0;
-      const totalSeconds = h * 3600 + m * 60 + s;
-
       // Cmd+Option+Enter: adjust start and overwrite the previous boundary.
       if ((e.metaKey || e.ctrlKey) && e.altKey) {
         onSaveWithStartTimeAdjustmentAndForcePush?.(totalSeconds);
@@ -383,10 +400,17 @@ export function DurationEditor({
     }
   };
 
+  const previewModifiers = (event: React.KeyboardEvent) => {
+    setAdjustStart(event.altKey);
+    setAlign((event.metaKey || event.ctrlKey) && !event.shiftKey);
+  };
+
   if (isEditing) {
     return (
       <div
         className="flex items-center gap-0 font-mono text-xs px-1 py-0.5"
+        onKeyDown={previewModifiers}
+        onKeyUp={previewModifiers}
         data-row-editor-content="true"
         data-testid={dataTestId}
       >

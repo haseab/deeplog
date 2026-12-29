@@ -647,8 +647,8 @@ export function TimeEditor({
     }
   };
 
-  const displayStart = start ?? startTime;
-  const displayStop = start ? stop : endTime;
+  const displayStart = row?.draft?.start ?? startTime;
+  const displayStop = row?.draft ? row.draft.stop : endTime;
   const previousStop = row?.previousStop === undefined ? prevEntryEnd : row.previousStop;
   const nextStart = row?.nextStart ?? nextEntryStart;
   const displayText = React.useMemo(() => {
