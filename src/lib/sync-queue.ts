@@ -6,6 +6,8 @@
  * Prevents race conditions where edits happen before entry creation completes.
  */
 
+import type { EntryMutations } from "./entry-mutations";
+
 export type OperationType =
   | 'UPDATE_DESCRIPTION'
   | 'UPDATE_PROJECT'
@@ -118,6 +120,32 @@ export class SyncQueueManager {
     operations.push(operation);
     this.queue.set(id, operations);
     this.setSyncStatus(id, "pending");
+  }
+
+  private readonly splitPreviews = new Set<number>();
+
+  beginSplitPreview(id: number) {
+    this.splitPreviews.add(id);
+  }
+
+  submitSplitPreview(id: number) {
+    this.splitPreviews.delete(id);
+  }
+
+  // Called only after the reserved split was successfully cancelled.
+  cancelSplitPreview(id: number): boolean {
+    if (!this.splitPreviews.delete(id)) return false;
+    this.clearSyncStatus(id);
+    return this.queue.delete(id);
+  }
+
+  queueEdit(operation: QueuedOperation, mutations: EntryMutations): void {
+    this.queueOperation(operation);
+    // Typed names and recent-timer selections belong to the unsent segment.
+    // Other commands still commit their prerequisite immediately.
+    if (this.splitPreviews.has(operation.tempId) &&
+        (operation.type === "UPDATE_DESCRIPTION" || operation.type === "UPDATE_BULK")) return;
+    mutations.commit([operation.tempId]);
   }
 
   flushOperations(tempId: number, realId: number): Promise<OperationResult[]> {
@@ -236,6 +264,7 @@ export class SyncQueueManager {
    * Clear all queued operations (useful for cleanup/reset)
    */
   clear(): void {
+    this.splitPreviews.clear();
     this.queue.clear();
     this.idMap.clear();
     this.createdKeys.clear();

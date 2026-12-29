@@ -3649,9 +3649,7 @@ function OwnerController({
           },
         };
 
-        syncQueue.queueOperation(operation);
-        // Editing a split child commits the split before flushing this edit.
-        entryMutations.commit([entryId]);
+        syncQueue.queueEdit(operation, entryMutations);
         setEntrySyncStatus((prev) => new Map(prev).set(entryId, "pending"));
 
         toast("Update queued", {
@@ -4065,7 +4063,7 @@ function OwnerController({
             },
           };
 
-          syncQueue.queueOperation(operation);
+          syncQueue.queueEdit(operation, entryMutations);
 
           // Update sync status
           setEntrySyncStatus((prev) => new Map(prev).set(entryId, "pending"));
@@ -5226,6 +5224,7 @@ function OwnerController({
       const rollbackSplit = protectRollback([splitSnapshot.id, tempId], () => setTimeEntries(originalEntries));
       const sessionToken = localStorage.getItem("toggl_session_token");
 
+      syncQueueRef.current.beginSplitPreview(tempId);
       const releaseSplit = protectEntryTransition([splitSnapshot.id, tempId]);
       descriptionDrafts?.commit(splitSnapshot.id);
       const operation = entryMutations.reserve([splitSnapshot.id, tempId], async () => {
@@ -5348,6 +5347,7 @@ function OwnerController({
             toast.success(data.message || "Entry split successfully");
           })
       }, () => {
+        syncQueueRef.current.submitSplitPreview(tempId);
         clearTimeout(timeoutId);
         toast.dismiss(toastId);
       }, { kind: "split", creates: [tempId], requires: [splitSnapshot.id], onRejected: (error) => {
@@ -5371,7 +5371,11 @@ function OwnerController({
           onClick: () => {
             if (!operation.cancel()) return;
             clearTimeout(timeoutId);
-            cancelSplitPreview(splitEntries[splitEntries.length - 1]);
+            const cancelledEdit = syncQueueRef.current.cancelSplitPreview(tempId);
+            // Compare against the edited preview only when Undo also removed
+            // its queued rename. Independent recovery copies must survive.
+            const edited = cancelledEdit && timeEntriesRef.current.find(row => row.id === tempId);
+            cancelSplitPreview(edited || splitEntries[splitEntries.length - 1]);
             setEntrySyncStatus(previous => {
               const next = new Map(previous);
               next.delete(tempId);
@@ -5399,7 +5403,7 @@ function OwnerController({
           }
         }).finally(releaseSplit);
     },
-    [entryToSplit, cancelSplitPreview, getCurrentEntries, descriptionDrafts, toastDuration, encryption, publishActiveEditorState, protectEntryTransition, protectRollback, setTimeEntries]
+    [entryToSplit, cancelSplitPreview, timeEntriesRef, getCurrentEntries, descriptionDrafts, toastDuration, encryption, publishActiveEditorState, protectEntryTransition, protectRollback, setTimeEntries]
   );
 
   const handleCombine = React.useCallback(

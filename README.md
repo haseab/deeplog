@@ -144,6 +144,8 @@ still follow its recovery rules, so backgrounding does not prove a save succeede
 Combine, split, description uploads, and delayed field edits share an entry-level
 mutation queue in the current browser tab. A follow-up action commits an earlier
 combine, split, or field edit's undo window, then waits for its server acknowledgement.
+Renaming the new segment, including by choosing a recent timer, keeps Split Undo
+available until submission. Undo removes that segment and its queued rename together.
 The UI still updates immediately. Split children retain their queued actions when
 the server replaces their temporary IDs, and late acknowledgements do not replace
 newer optimistic times. If a prerequisite fails, dependent writes stop and the app

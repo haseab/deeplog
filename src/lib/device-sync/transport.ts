@@ -16,13 +16,26 @@ let writeSequence = 0;
 let context: {account:string;token:string|null;backend:string} | undefined;
 let shared: SharedProtection[] = [];
 let copies:ProtectedVersion[]=[];
-export const sharedPendingVersions=()=>copies;
+// Metadata and full copies refresh independently. A release can disappear
+// from the ledger before the last cached copy or a delayed list response.
+// Retain only the version boundary, scoped to this account session.
+const releasedVersions = new Map<string, number>();
+function recordReleases(rows: SharedProtection[]) {
+  for (const row of rows) {
+    if (row.state !== "resolved") continue;
+    releasedVersions.set(row.id, Math.max(row.version, releasedVersions.get(row.id) ?? 0));
+  }
+  // Bound memory in long-lived tabs.
+  while (releasedVersions.size > 2048) releasedVersions.delete(releasedVersions.keys().next().value!);
+}
+export const sharedPendingVersions = () =>
+  copies.filter(row => row.version > (releasedVersions.get(row.id) ?? 0));
 let ledger:ProtectionLedger|undefined;
 export function protectionNamespace() { return context ? `${context.backend}:${context.account}` : "unverified"; }
 export function setProtectionAccount(account: string) {
   const token = localStorage.getItem("toggl_session_token"), backend = browserTrackingBackend();
   if (context?.account === account && context.token === token && context.backend === backend) return;
-  shared = []; copies=[]; ledger=undefined;
+  shared = []; copies=[]; ledger=undefined; releasedVersions.clear();
   context = account ? {account,token,backend} : undefined;
   if (context) selectDeviceAcknowledgements(`${context.backend}:${context.account}`);
 }
@@ -102,6 +115,8 @@ async function performExchange(operation: "list" | "publish" | "resolve" | "ack"
   }
   const key=sequenceKey(namespace);localStorage.setItem(key,String(Math.max(data.sequence,Number(localStorage.getItem(key)??0))));
   shared=data.versions;ledger=data;
+  recordReleases(shared);
+  if (operation === "resolve") recordReleases(wire);
   auditTimer("exchange-result", undefined, { exchange: operation, ledgerId: data.ledger, ledgerSequence: data.sequence, activeCount: shared.filter(row=>row.state==="active").length, resolvedCount: shared.filter(row=>row.state==="resolved").length, deviceCount: data.devices.length, waitingCount: data.devices.filter(row=>!row.acknowledged).length, copyCount: copies.length });
   if(operation==="resolve")for(const item of wire){const local=localProtections(namespace).find(d=>d.id===item.id);if(local?.state==="resolved"&&local.version===item.version)removeLocalProtection(namespace,item.id);}
   for(const local of localProtections(namespace)) {
