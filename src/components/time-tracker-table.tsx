@@ -111,6 +111,7 @@ import { useLocalSaves } from "@/hooks/use-local-saves";
 import { LocalSavesContext, TrackingFreshnessContext, SyncActivityContext, SyncActivityActionContext, type SyncActivity } from "@/contexts/sync-activity-context";
 import { MobileUndo } from "./mobile-undo";
 import { SyncStatusBadge } from "./sync-status-badge";
+import { entrySyncStatus as rowSyncStatus } from "@/lib/entry-sync-status";
 
 import { Button } from "@/components/ui/button";
 import { Calendar } from "@/components/ui/calendar";
@@ -9683,7 +9684,7 @@ function OwnerController({
                       navigateFromDescription={navigateFromDescription}
                       registerProjectSelector={registerProjectSelector}
                       isNewlyLoaded={newlyLoadedEntries.has(entry.id)}
-                      syncStatus={entry.bulkLocked ? entry.syncStatus : displayStatuses.get(entry.id)??entry.syncStatus}
+                      syncStatus={rowSyncStatus(entry, displayStatuses)}
                       aiSummaryStatus={entryAiSummaryStatus.get(entry.id)}
                       onRetrySync={retryEntry}
                       isFullscreen={isFullscreen}
