@@ -355,3 +355,48 @@ it("retains a failed background release for later sync", async () => {
   await act(async () => window.dispatchEvent(new Event("pagehide")));
   expect(localProtections(namespace)).toHaveLength(0);
 });
+
+it("does not resurrect an undone split when a rename refreshes the ledger after release", async () => {
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+  const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+  const child = { ...value, id: -82, start: "2026-01-01T10:05:00Z" };
+  const other = { ...value, id: 42, stop: value.start, duration: 60,
+    start: "2026-01-01T09:59:00Z" };
+  await act(async () => root.render(
+    <Host entries={[child, other]} statuses={new Map([[child.id, "pending"]])} />
+  ));
+  const preview = localProtections(namespace)[0];
+  let echo = pendingSnapshot(preview);
+  let ledger = [sharedMetadata(preview)];
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
+    if (url.endsWith("pending-versions")) return Response.json({account:"17:31", versions:[echo], claimed:null});
+    if (init.body) ledger = JSON.parse(String(init.body)).rows;
+    return Response.json({account:"17:31", ledger:"00000000-0000-4000-8000-000000000099",
+      sequence:0, devices:[{id:syncDevice(), acknowledged:true}], versions:ledger});
+  }));
+  online.mockRestore();
+  await act(async () => { await output.checkSync(); });
+  vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+  observeEntries([other]);
+  const renamed = { ...other, description: "Revised" };
+  await act(async () => root.render(
+    <Host entries={[child, renamed]} statuses={new Map([[child.id, "pending"], [other.id, "pending"]])} />
+  ));
+  await act(async () => {
+    output.cancelSplitPreview(child);
+    root.render(<Host entries={[value, renamed]} statuses={new Map([[other.id, "pending"]])} />);
+  });
+  const release = localProtections(namespace).find(row => row.id === preview.id)!;
+  expect(release.state).toBe("resolved");
+  await act(async () => { await exchangeProtections("resolve", [release]); });
+  // A later exchange need not include the resolved record or fresh full copies.
+  const rename = localProtections(namespace).find(row => row.entryId === other.id)!;
+  expect(rename.value?.description).toBe(renamed.description);
+  await act(async () => { await exchangeProtections("publish", [rename]); });
+  expect(output.remoteVersions).toEqual([]);
+  await act(async () => { await output.checkSync(); });
+  expect(output.remoteVersions).toEqual([]);
+  echo = {...echo, version:release.version + 1, value:{...echo.value!, description:"New edit"}};
+  await act(async () => { await output.checkSync(); });
+  expect(output.remoteVersions).toEqual([echo]);
+});
