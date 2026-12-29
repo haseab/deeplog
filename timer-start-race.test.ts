@@ -4,6 +4,7 @@ import { expect, it, vi } from "vitest";
 import { SyncQueueManager } from "./src/lib/sync-queue";
 import * as entryState from "./src/lib/time-entry-state";
 import type { TimeEntry } from "./src/types";
+import { entrySyncStatus } from "./src/lib/entry-sync-status";
 
 // Exercise the actual legacy table action without mounting its unrelated UI.
 const table = readFileSync(new URL("./src/components/time-tracker-table.tsx", import.meta.url), "utf8");
@@ -16,6 +17,7 @@ it.each(["toggl", "deeplog"])("reads queued desktop edits when the %s POST can s
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
   const timeEntriesRef = { current: [] as TimeEntry[] };
+  let statuses = new Map<number, "pending" | "syncing" | "synced" | "error">();
   const writes: Record<string, unknown>[] = [];
   const commits: (() => Promise<void>)[] = [];
   const pendingCreates = { current: new Map<number,string>() };
@@ -35,7 +37,7 @@ it.each(["toggl", "deeplog"])("reads queued desktop edits when the %s POST can s
     auditTimer: vi.fn(), recordSyncDiagnostic: vi.fn(), lastStartTempIdRef: { current: 0 },
     pendingCreateEntryIdsRef: pendingCreates, timeEntriesRef,
     setTimeEntries: (update: (rows: TimeEntry[]) => TimeEntry[]) => { timeEntriesRef.current = update(timeEntriesRef.current); },
-    setEntrySyncStatus: (update: (statuses: Map<number, string>) => Map<number, string>) => update(new Map()),
+    setEntrySyncStatus: (update: (current: typeof statuses) => typeof statuses) => { statuses = update(statuses); },
     entrySyncStatusRef: { current: new Map() }, setSelectedCell: vi.fn(),
     localStorage: { getItem: () => "invented-session" },
     encryption: { isE2EEEnabled: false, swapEncryptedEntryId: vi.fn() },
@@ -91,6 +93,10 @@ it.each(["toggl", "deeplog"])("reads queued desktop edits when the %s POST can s
     expect(requestIds[0]).not.toBe(secondKey);
     expect(writes[1]).toMatchObject({ stop: stoppedSecond.stop, description: "Updated while queued" });
     expect(timeEntriesRef.current.filter(entryState.isRunningTimeEntry)).toHaveLength(1);
+    expect(entrySyncStatus(confirmed[0], statuses)).toBe("synced");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(statuses.has(confirmed[0].id)).toBe(false);
+    expect(entrySyncStatus(confirmed[0], statuses)).toBeUndefined();
   } finally { release(); vi.useRealTimers(); }
 });
 
