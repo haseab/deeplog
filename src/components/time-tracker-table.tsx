@@ -9623,7 +9623,7 @@ function OwnerController({
                   const rowKey = syncQueueRef.current.entryKey(entry);
                   return (
                     <React.Fragment key={rowKey}>
-                    <TimeDraftProvider rowKey={rowKey}
+                    <TimeDraftProvider rowKey={rowKey} previousStart={prevEntry?.start} nextStop={nextEntry?.stop}
                       previousKey={prevEntry ? syncQueueRef.current.entryKey(prevEntry) : undefined}
                       nextKey={nextEntry ? syncQueueRef.current.entryKey(nextEntry) : undefined}>
                     {descriptionDrafts?.drafts.get(entry.id)?.status!=="conflict"&&<MemoizedTableRow
