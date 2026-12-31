@@ -320,7 +320,7 @@ import CollectorCore
     }
     private func observeBattery(_ value:Wire.Battery?) {
         guard let value else{return}
-        if battery?.percent != value.percent || battery?.state != value.state {battery=value}
+        if battery != value {battery=value}
         batteryObservedAt=Date()
     }
     private func makeCentralManager() {
@@ -498,6 +498,7 @@ import CollectorCore
     }
     func centralManager(_ central:CBCentralManager,didDisconnectPeripheral device:CBPeripheral,error:Error?){guard central === self.central else{return};lostConnection(device)}
     private func resetTransport(){
+        battery=nil; batteryObservedAt=nil
         if modeProbe?.startedAt != nil,modeProbe?.running==true {modeProbe?.interrupted(at:Date());persistModeProbe(force:true)}
         gapReplay.finish(outcome:"connection_interrupted",at:Date());persistGapRecovery(force:true)
         unreadableConnection=UUID().uuidString;unreadablePass=UUID().uuidString

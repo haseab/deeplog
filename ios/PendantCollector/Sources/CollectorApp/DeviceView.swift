@@ -120,14 +120,31 @@ private struct PendantIdentityView: View {
                     }
                 }
                 Spacer(minLength: 4)
-                if let battery = model.battery {
-                    VStack(alignment: .trailing, spacing: 6) {
-                        Text("\(battery.percent)%").font(.title3.weight(.semibold)).monospacedDigit()
-                        Label(battery.charging ? "Charging" : "Battery",
-                            systemImage: battery.charging ? "bolt.fill" : "battery.75percent")
-                            .font(.caption2).foregroundStyle(DeepTheme.muted)
+                PendantBatteryView(model: model)
+            }
+        }
+    }
+}
+
+struct PendantBatteryView: View {
+    let model: CollectorModel
+    var body: some View {
+        if let battery = model.battery {
+            TimelineView(.periodic(from: .now, by: 30)) { context in
+                let fresh = model.isConnected && !CollectionFeedback.stale(model.batteryObservedAt, now: context.date, after: 180)
+                let charging = fresh && battery.charging
+                VStack(alignment: .trailing, spacing: 2) {
+                    HStack(spacing: 3) {
+                        if charging {
+                            Image(systemName: "bolt.fill").foregroundStyle(DeepTheme.success).accessibilityHidden(true)
+                        }
+                        Text("\(battery.percent)%").font(.subheadline.weight(.semibold)).monospacedDigit()
                     }
+                    Text(fresh ? battery.chargeStatus.rawValue : "Last seen")
+                        .font(.caption2).foregroundStyle(charging ? DeepTheme.success : DeepTheme.muted)
+                        .multilineTextAlignment(.trailing)
                 }
+                .accessibilityElement(children: .combine)
             }
         }
     }

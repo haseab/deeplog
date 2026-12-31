@@ -117,10 +117,7 @@ struct CaptureIndicator: View {
             Circle().fill(model.enabled && model.isConnected && !model.captureHealth.needsAttention && model.issue.isEmpty && !CollectionFeedback.stale(model.captureHealth.audioAt,now:Date(),after:120) && (model.progress.pagesToDownload ?? 1)==0 && model.serverProgress?.diagnostics?.errorCode == nil ? DeepTheme.success : DeepTheme.warning).frame(width: 7, height: 7)
             Text(label).font(.caption.weight(.medium))
             Spacer()
-            if let battery = model.battery {
-                Image(systemName: battery.charging ? "battery.100percent.bolt" : "battery.75percent")
-                Text("\(battery.percent)%").monospacedDigit()
-            }
+            PendantBatteryView(model: model)
             Image(systemName: "chevron.right").font(.caption.weight(.semibold))
         }.foregroundStyle(DeepTheme.muted).padding(.horizontal,12).padding(.vertical,12)
             .background(DeepTheme.accent.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))

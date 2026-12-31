@@ -118,16 +118,45 @@ public enum Wire {
         }
     }
 
-    public struct Battery: Codable, Sendable {
+    public struct Battery: Codable, Sendable, Equatable {
         public let percent: UInt64
         public let state: UInt64
         public var externalPower:Bool?=nil
-        public var charging: Bool {state==1 || externalPower==true}
+        public var current: Int32? = nil
+        public enum ChargeStatus: String, Sendable {
+            case charging = "Charging"
+            case notCharging = "Not charging"
+            case full = "Fully charged"
+            case pluggedIn = "Power connected"
+            case unknown = "Charge unknown"
+        }
+        public var chargeStatus: ChargeStatus {
+            switch state {
+            case 1: return .charging
+            case 2, 3: return .notCharging
+            case 4: return .full
+            default: break
+            }
+            // Some firmware reports signed current without a battery state.
+            if let current, current != 0 { return current > 0 ? .charging : .notCharging }
+            if externalPower == false { return .notCharging }
+            if percent == 100 { return .full }
+            return externalPower == true ? .pluggedIn : .unknown
+        }
+        public var charging: Bool {chargeStatus == .charging}
     }
     private static func battery(_ fields:[Field]) -> Battery? {
         let percent=value(5,fields) ?? 0
         guard percent<=100 else{return nil}
-        return Battery(percent:percent,state:value(1,fields) ?? 0,externalPower:value(9,fields).map{$0==1})
+        // USB is an enum. Connection alone does not prove charge is flowing.
+        let power: Bool?
+        switch value(9,fields) {
+        case 1: power = false
+        case 2: power = true
+        default: power = nil
+        }
+        let current = value(3,fields).map { Int32(truncatingIfNeeded: $0) }
+        return Battery(percent:percent,state:value(1,fields) ?? 0,externalPower:power,current:current)
     }
     public static func pageBattery(_ payload:Data)->Battery? {
         guard let envelope=fields(payload),let page=blob(2,envelope).flatMap(fields),
