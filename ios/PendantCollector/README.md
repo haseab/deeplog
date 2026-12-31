@@ -97,12 +97,21 @@ receiving an old recording again cannot confirm current capture. A recent audio
 receipt is not a guarantee of continuous recording, and silence alone is not a
 firmware failure.
 
-Settings includes opt-in local capture alerts. Notification permission is requested
-only from that control. Alerts require a recent error received by the phone and
-are deduplicated across relaunches. iOS suspension or a disconnected Pendant can
-delay detection; notifications cannot guarantee uninterrupted capture. Recovery
-instructions use the Pendant's physical recording controls, followed by verification
-of newer saved audio. The app does not automatically change recording state.
+Settings offers five independent local alerts. The app asks for notification
+permission only when requested. A fresh microphone fault or two minutes of
+confirmed stopped status after active recording or listening triggers a capture
+warning. Import warnings require a backlog and 30 minutes without newly saved
+audio while recording. Upload warnings require an hour without successful
+uploads, a pending phone queue and confirmed missing Pendant pages. Storage
+alerts escalate at 90%, 98% and full. Low battery alerts escalate at 20% and 5%
+when the battery is off charge. Pausing collection clears the alerts.
+iOS suspension or disconnection can delay detection.
+
+Release signing requires Time Sensitive Notifications. To use that capability
+in Debug, set PENDANT_NOTIFICATION_ENTITLEMENTS to PendantCollector.entitlements
+in the private signing configuration with a matching profile. Upload alerts
+always use standard priority. Other alerts fall back to standard priority when
+Time Sensitive Notifications are unavailable.
 
 Normal collection also suppresses redundant transfer-mode writes after a successful
 GATT write. Explicit bounded gap replay can still restart a transfer, and reconnects

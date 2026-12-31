@@ -13,70 +13,164 @@ private final class CaptureNotificationDelegate:NSObject,UNUserNotificationCente
 }
 
 @MainActor @Observable final class CaptureAlerts {
-    private(set) var label="Checking permissions"
-    private let delegate=CaptureNotificationDelegate()
-    private var current=CaptureHealth()
-    private var sending=false
-    private let identifier="pendant.capture.failure"
-    init() {UNUserNotificationCenter.current().delegate=delegate}
+    private(set) var label = "Checking permissions"
+    private let delegate = CaptureNotificationDelegate()
+    private var disabled = Set(UserDefaults.standard.stringArray(forKey: "collector.disabledAlerts") ?? [])
+    private var policy = PendantAlertPolicy()
+    private var incidents = AlertIncidents()
+    private var desired: [PendantAlert: Int] = [:]
+    private var sending = Set<PendantAlert>()
+    private var stopped = false
+    private var fault = false
+    private var faultAt: Date?
+    private var paused = false
+    private var timeSensitive = false
+    private var lastSaved = Date.distantPast
+    private var observed: [PendantAlert: Date] = [:]
+    private let center = UNUserNotificationCenter.current()
+    private let defaults = UserDefaults.standard
+
+    init() {
+        center.delegate = delegate
+        if let data = defaults.data(forKey: "collector.alertPolicy"),
+           let saved = try? JSONDecoder().decode(PendantAlertPolicy.self, from: data) { policy = saved }
+        if let data = defaults.data(forKey: "collector.alertIncidents"),
+           let saved = try? JSONDecoder().decode(AlertIncidents.self, from: data) { incidents = saved }
+        else if let prior = defaults.string(forKey: "pendant.storage.warning"), prior.contains("90%") {
+            incidents.mark(.storage, level: 1)
+            saveIncidents()
+        }
+    }
+
+    func enabled(_ alert: PendantAlert) -> Bool { !disabled.contains(alert.rawValue) }
+
+    func setEnabled(_ value: Bool, for alert: PendantAlert) {
+        if value { disabled.remove(alert.rawValue) } else { disabled.insert(alert.rawValue) }
+        defaults.set(Array(disabled), forKey: "collector.disabledAlerts")
+        reconcile(alert)
+    }
+
     func refresh() async {
-        let settings=await UNUserNotificationCenter.current().notificationSettings()
-        label=[.authorized,.provisional,.ephemeral].contains(settings.authorizationStatus) ? "Enabled":"Not enabled"
+        let settings = await center.notificationSettings()
+        timeSensitive = settings.timeSensitiveSetting == .enabled
+        label = [.authorized,.provisional,.ephemeral].contains(settings.authorizationStatus) ? "Enabled" : "Not enabled"
+        for alert in PendantAlert.allCases { reconcile(alert) }
     }
+
     func request() async {
-        _=try? await UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound])
+        _ = try? await center.requestAuthorization(options: [.alert,.sound])
         await refresh()
-        await update(current)
     }
-    func storageChanged(_ message:String?) async {
-        let center=UNUserNotificationCenter.current()
-        let key="pendant.storage.warning"
-        guard let message else {
-            center.removeDeliveredNotifications(withIdentifiers:[key])
-            UserDefaults.standard.removeObject(forKey:key)
-            return
-        }
-        guard UserDefaults.standard.string(forKey:key) != message else{return}
-        let settings=await center.notificationSettings()
-        guard [.authorized,.provisional,.ephemeral].contains(settings.authorizationStatus) else{return}
-        let content=UNMutableNotificationContent()
-        content.title="Pendant storage needs attention"
-        content.body=message
-        content.sound = .default
-        do {
-            try await center.add(UNNotificationRequest(identifier:key,content:content,trigger:nil))
-            UserDefaults.standard.set(message,forKey:key)
-        }catch {label="Alert delivery failed"}
-    }
+
     func test() async {
-        let content=UNMutableNotificationContent()
-        content.title="Pendant alert test"
-        content.body="Capture alerts are allowed on this iPhone. This is a test, not a recording failure."
+        let content = UNMutableNotificationContent()
+        content.title = "Pendant alert test"
+        content.body = "Pendant notifications are enabled on this iPhone."
         content.sound = .default
-        do {try await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier:"pendant.capture.test",content:content,trigger:nil))}
-        catch {label="Alert test failed"}
+        do { try await center.add(UNNotificationRequest(identifier:"pendant.capture.test",content:content,trigger:nil)) }
+        catch { label = "Alert delivery failed" }
     }
-    func update(_ health:CaptureHealth) async {
-        current=health
-        let center=UNUserNotificationCenter.current()
-        if !health.needsAttention {
-            center.removePendingNotificationRequests(withIdentifiers:[identifier])
-            center.removeDeliveredNotifications(withIdentifiers:[identifier])
+
+    func pause() {
+        paused = true
+        policy = PendantAlertPolicy()
+        savePolicy()
+        stopped = false
+        fault = false
+        for alert in PendantAlert.allCases { set(alert, 0) }
+    }
+
+    func resume() { paused = false }
+
+    func battery(_ value: Wire.Battery) {
+        if !paused { set(.battery, PendantAlertPolicy.batteryLevel(value)) }
+    }
+
+    func queue(waiting: Bool, lastUpload: Date?) {
+        guard !paused else { return }
+        let previous = policy
+        policy.queue(waiting: waiting, lastUpload: lastUpload, now: Date())
+        if previous != policy { savePolicy() }
+        if !waiting { set(.upload, 0) }
+    }
+
+    func capture(_ health: CaptureHealth) {
+        guard !paused else { return }
+        if !health.needsAttention { fault = false; faultAt = nil }
+        else if health.shouldAlert(now: Date(), lastAlertedAt: nil) {
+            fault = true
+            faultAt = health.faultAt
+        } else { return }
+        set(.capture, fault || stopped ? 1 : 0)
+    }
+
+    func observe(missing: UInt64?, recording: UInt64?, lastImport: Date?, queueFresh: Bool,
+                 used: UInt64?, total: UInt64?) {
+        guard !paused else { return }
+        let previous = policy
+        let result = policy.observe(missing: missing, recording: recording, lastImport: lastImport,
+                                    queueFresh: queueFresh, now: Date())
+        // Bluetooth updates can arrive many times per second. Persist the
+        // starting point immediately and coalesce later timing snapshots.
+        if previous != policy && (previous.hasBacklog != policy.hasBacklog || Date().timeIntervalSince(lastSaved) >= 30) {
+            savePolicy()
+        }
+        if let confirmed = result.stopped {
+            stopped = confirmed
+            set(.capture, fault || stopped ? 1 : 0)
+        }
+        set(.stalledImport, result.importLevel)
+        set(.upload, result.uploadLevel)
+        set(.storage, PendantAlert.storageLevel(used: used, total: total))
+    }
+
+    private func set(_ alert: PendantAlert, _ level: Int?) {
+        guard let level else { return }
+        let expired = CollectionFeedback.stale(observed[alert], now: Date(), after: 60)
+        observed[alert] = Date()
+        guard desired[alert] != level || expired else { return }
+        desired[alert] = level
+        reconcile(alert)
+    }
+
+    private func reconcile(_ alert: PendantAlert) {
+        guard !sending.contains(alert) else { return }
+        let level = enabled(alert) ? desired[alert] : 0
+        guard let level else { return }
+        if level == 0 {
+            center.removeDeliveredNotifications(withIdentifiers: [alert.identifier])
+            if !incidents.shouldSend(alert, level: 1) {
+                incidents.mark(alert, level: 0)
+                saveIncidents()
+            }
             return
         }
-        guard !sending else{return}
-        sending=true;defer{sending=false}
-        let settings=await center.notificationSettings()
-        guard [.authorized,.provisional,.ephemeral].contains(settings.authorizationStatus) else{return}
-        let previous=(UserDefaults.standard.object(forKey:"collector.captureAlertAt") as? Double).map{Date(timeIntervalSince1970:$0)}
-        guard current.shouldAlert(now:Date(),lastAlertedAt:previous),let at=current.faultAt else{return}
-        let content=UNMutableNotificationContent()
-        content.title="Pendant audio needs attention"
-        content.body="Your Pendant reported an audio capture error. Open Pendant to check recording and recovery."
-        content.sound = .default
-        do {
-            try await center.add(UNNotificationRequest(identifier:identifier,content:content,trigger:nil))
-            UserDefaults.standard.set(at.timeIntervalSince1970,forKey:"collector.captureAlertAt")
-        }catch {label="Alert delivery failed"}
+        guard label == "Enabled", incidents.shouldSend(alert, level: level) else { return }
+        guard !CollectionFeedback.stale(observed[alert], now: Date(), after: 60) else { return }
+        if alert == .capture && !stopped && CollectionFeedback.stale(faultAt, now: Date(), after: 120) { return }
+        sending.insert(alert)
+        Task {
+            defer { sending.remove(alert); reconcile(alert) }
+            guard enabled(alert), desired[alert] == level else { return }
+            let content = UNMutableNotificationContent()
+            content.title = "Pendant · " + alert.title
+            content.body = alert.message(level: level)
+            content.sound = .default
+            if timeSensitive && alert != .upload { content.interruptionLevel = .timeSensitive }
+            do {
+                try await center.add(UNNotificationRequest(identifier: alert.identifier, content: content, trigger: nil))
+                incidents.mark(alert, level: level)
+                saveIncidents()
+            } catch { label = "Alert delivery failed" }
+        }
+    }
+
+    private func saveIncidents() {
+        defaults.set(try? JSONEncoder().encode(incidents), forKey: "collector.alertIncidents")
+    }
+
+    private func savePolicy() {
+        lastSaved = Date()
+        defaults.set(try? JSONEncoder().encode(policy), forKey: "collector.alertPolicy")
     }
 }

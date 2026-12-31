@@ -157,7 +157,6 @@ import CollectorCore
         do {store=try PageStore(root:folder)}catch{fatalError("Could not open the durable collection queue. Existing files were preserved.")}
         super.init()
         if let data=UserDefaults.standard.data(forKey:"collector.captureHealth"),let state=try? JSONDecoder().decode(CaptureHealth.self,from:data) {captureHealth=state}
-        Task{await captureAlerts.refresh();await captureAlerts.update(captureHealth)}
         unreadableGap=store.initialUnreadableGap
         if store.autoDiscardRequested {autoDiscardUnreadable=true}
         if store.transferProbeRequested {modeProbe=TransferModeProbe()}
@@ -170,12 +169,14 @@ import CollectorCore
             guard let self else{return}
             if !success {self.issue="Upload pending. Local recordings are retained for retry."}
             else if self.issue=="Upload pending. Local recordings are retained for retry." {self.issue=""}
-            if success {self.lastUpload=Date()}
+            if success {self.lastUpload=Date();self.captureAlerts.queue(waiting:false,lastUpload:self.lastUpload)}
             if httpStatus==401 {try? await self.session.refreshAccessToken()}
             await self.sync()
         }
         BackgroundUploads.shared.activate()
         control=CollectionControl(pausedByUser:UserDefaults.standard.bool(forKey:"collector.manuallyPaused"))
+        if manuallyPaused { captureAlerts.pause() } else { captureAlerts.capture(captureHealth) }
+        Task { await captureAlerts.refresh() }
         UserDefaults.standard.set(enabled,forKey:"collector.enabled")
         freshStreamOnConnect=UserDefaults.standard.bool(forKey:"collector.freshPairing")
         if let at=UserDefaults.standard.object(forKey:"collector.lastUpload") as? Double {lastUpload=Date(timeIntervalSince1970:at)}
@@ -283,7 +284,7 @@ import CollectorCore
     }
     private func updateProgress()async {
         guard let storage=storageSnapshot,let stream else{return}
-        let generation=transportGeneration
+        let generation=transportGeneration, observed=storageObservedAt
         let through=try? await store.savedThrough(pendant:stream.pendant,stream:stream.id)
         guard generation==transportGeneration,self.stream?.id==stream.id else{return}
         lastDurablePage=through
@@ -310,6 +311,13 @@ import CollectorCore
             persistGapRecovery()
         }
         progress=CollectionProgress(oldest:storage.oldest,newest:storage.newest,free:storage.free,total:storage.total,savedThrough:through,missingPages:missing?.count)
+        if storageConfirmedGeneration == generation, storageObservations.validated,
+           !verifyingCounters, observed == storageObservedAt, peripheral?.state == .connected,
+           !CollectionFeedback.stale(observed, now: Date(), after: 45) {
+            captureAlerts.observe(missing: missingPageCount, recording: storage.recordingState,
+                lastImport: lastAudioReceived, queueFresh: !CollectionFeedback.stale(localQueueObservedAt, now: Date(), after: 60),
+                used: progress.retainedPages, total: storage.total)
+        }
         health.observeRead(lastComplete:downloading && (backfillActive || backfillCursor?.awaitingReplayObservations==true) && modeProbe?.running != true ? backfillCursor?.goal:nil,
             savedThrough:nil,progress:backfillCursor?.observedCount,at:Date())
         persistTransferCursors()
@@ -321,6 +329,7 @@ import CollectorCore
     private func observeBattery(_ value:Wire.Battery?) {
         guard let value else{return}
         if battery != value {battery=value}
+        captureAlerts.battery(value)
         batteryObservedAt=Date()
     }
     private func makeCentralManager() {
@@ -391,7 +400,7 @@ import CollectorCore
     func start() {
         guard session.signedIn || hasPairedPendant else{return}
         reconnectTask?.cancel();reconnectTask=nil;health.reset()
-        control.start();issue="";UserDefaults.standard.set(false,forKey:"collector.manuallyPaused");UserDefaults.standard.set(true,forKey:"collector.enabled");BackgroundUploads.shared.retryNow()
+        control.start();captureAlerts.resume();issue="";UserDefaults.standard.set(false,forKey:"collector.manuallyPaused");UserDefaults.standard.set(true,forKey:"collector.enabled");BackgroundUploads.shared.retryNow()
         if needsAccessorySetup {setupAccessory()}else if central?.state == .poweredOn {discover()}
         Task{await sync()}
     }
@@ -401,7 +410,7 @@ import CollectorCore
         let previous=stream
         let device=peripheral
         peripheral?.delegate=nil;resetTransport();peripheral=nil;stream=nil
-        freshStreamOnConnect=true;control.start();issue=""
+        freshStreamOnConnect=true;captureAlerts.pause();control.start();captureAlerts.resume();issue=""
         UserDefaults.standard.set(true,forKey:"collector.freshPairing")
         UserDefaults.standard.set(false,forKey:"collector.manuallyPaused")
         UserDefaults.standard.set(true,forKey:"collector.enabled")
@@ -421,7 +430,7 @@ import CollectorCore
     }
     func pause() {
         reconnectTask?.cancel();reconnectTask=nil;health.reset()
-        control.pause();UserDefaults.standard.set(true,forKey:"collector.manuallyPaused");UserDefaults.standard.set(false,forKey:"collector.enabled")
+        control.pause();captureAlerts.pause();UserDefaults.standard.set(true,forKey:"collector.manuallyPaused");UserDefaults.standard.set(false,forKey:"collector.enabled")
         if let device=peripheral,central?.state == .poweredOn {central.cancelPeripheralConnection(device)}
         resetTransport()
         status="Collection paused by you. Saved recordings continue uploading."
@@ -691,7 +700,7 @@ import CollectorCore
                     if snapshot != captureHealth {
                         captureHealth=snapshot
                         if let data=try? JSONEncoder().encode(snapshot) {UserDefaults.standard.set(data,forKey:"collector.captureHealth")}
-                        Task{await captureAlerts.update(snapshot)}
+                        captureAlerts.capture(snapshot)
                     }
                 }
                 transferReceipts.record(inserted:result.inserted)
@@ -877,10 +886,7 @@ import CollectorCore
                 if let newest=storage.newest {
                     let warning=storageWatch.warning(stream:state.id,newest:newest,used:progress.retainedPages,
                         total:storage.total,duplicates:duplicatePageCount,now:Date())
-                    if warning != storageWarning {
-                        storageWarning=warning
-                        Task{await captureAlerts.storageChanged(warning)}
-                    }
+                    if warning != storageWarning { storageWarning=warning }
                     if state.resetFrom != nil,missingPage==state.first,newest>storage.oldest,
                        newest-storage.oldest>=missingGapPages+16,Date()>=nextPrefixCheck {
                         // The first attempt can precede receipt of the 16 matching pages.
@@ -953,6 +959,7 @@ import CollectorCore
         do {
             let pending=try await store.pending();pendingUploads=pending.count
             let waiting=try await store.pendingAudio();pendingAudioSeconds=waiting.seconds;localAudioWaiting=waiting.hasRecordings;pendingAudioKnown=true;localQueueObservedAt=Date()
+            captureAlerts.queue(waiting: !pending.isEmpty, lastUpload: lastUpload)
             pagesSaved=try await store.localPageCount()
             guard session.signedIn else{return}
             if !coolingDown,!pending.isEmpty {

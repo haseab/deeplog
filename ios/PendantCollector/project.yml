@@ -19,3 +19,8 @@ targets:
         INFOPLIST_FILE: Info.plist
         CODE_SIGN_STYLE: Automatic
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_ENTITLEMENTS: "$(PENDANT_NOTIFICATION_ENTITLEMENTS)"
+      configs:
+        Release:
+          PENDANT_NOTIFICATION_ENTITLEMENTS: PendantCollector.entitlements
+      # Debug builds can opt in through local signing settings.

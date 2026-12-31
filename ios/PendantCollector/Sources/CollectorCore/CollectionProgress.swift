@@ -48,9 +48,8 @@ struct StorageWatch {
         if baseline?.stream != stream || baseline?.newest != newest {
             baseline=(stream,newest,duplicates,now)
         }
-        if let used,let total,total>0,Double(used)/Double(total)>=0.9 {
-            return used>=total ? "Pendant storage is full. New audio may be missing. Check sync now." :
-                "Pendant storage is at least 90% full. Check sync before recording stops."
+        if let level = PendantAlert.storageLevel(used: used, total: total), level > 0 {
+            return PendantAlert.storage.message(level: level)
         }
         if let baseline,now.timeIntervalSince(baseline.since)>=600,duplicates-baseline.duplicates>=500 {
             return "Pendant has replayed old pages for 10 minutes without advancing. Check recording and sync."

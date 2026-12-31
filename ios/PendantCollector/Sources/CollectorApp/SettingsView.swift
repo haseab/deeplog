@@ -56,15 +56,6 @@ struct PendantSettingsView:View {
                                 .accessibilityIdentifier("settings.autoDiscardUnreadable")
                             Text("Under 500 pages · 3 failed attempts, including a reconnect.")
                                 .font(.caption).foregroundStyle(DeepTheme.muted)
-                            LabeledContent("Audio capture alerts",value:model.captureAlerts.label)
-                            Button("Enable audio capture alerts"){Task{await model.captureAlerts.request()}}
-                                .buttonStyle(DeepButtonStyle(.secondary))
-                            if model.captureAlerts.label=="Enabled" {
-                                Button("Test audio capture alert"){Task{await model.captureAlerts.test()}}
-                                    .buttonStyle(DeepButtonStyle(.secondary))
-                            }
-                            Text("Notifies you when the Pendant reports a recent microphone or audio-processing failure. Detection requires the phone to receive device logs. Silence alone does not trigger an alert.")
-                                .font(.caption).foregroundStyle(DeepTheme.muted)
                             Button("Sync saved audio now"){model.refresh();model.retryUploads()}
                                 .buttonStyle(DeepButtonStyle(.secondary))
                             Button("Reconnect Pendant"){model.reconnect()}
@@ -74,6 +65,7 @@ struct PendantSettingsView:View {
                             }.buttonStyle(DeepButtonStyle(.secondary))
                         }
                     }
+                    PendantAlertSettings(alerts: model.captureAlerts)
                     DeepCard {
                         VStack(alignment:.leading,spacing:14) {
                             DeepSectionTitle(title:"Archive & support",icon:"questionmark.circle")
@@ -92,6 +84,54 @@ struct PendantSettingsView:View {
             }
             .modifier(DeepNavigationStyle()).navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+}
+
+private struct PendantAlertSettings: View {
+    let alerts: CaptureAlerts
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        DeepCard {
+            VStack(alignment: .leading, spacing: 14) {
+                DeepSectionTitle(title: "Pendant alerts", icon: "bell")
+                LabeledContent("Notifications", value: alerts.label)
+                ForEach(PendantAlert.allCases, id: \.self) { alert in
+                    Toggle(isOn: Binding(get: { alerts.enabled(alert) },
+                                         set: { alerts.setEnabled($0, for: alert) })) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(alert.title)
+                            Text(detail(alert)).font(.caption).foregroundStyle(DeepTheme.muted)
+                        }
+                    }
+                }
+                if alerts.label == "Enabled" {
+                    Button("Test notification") { Task { await alerts.test() } }
+                        .buttonStyle(DeepButtonStyle(.secondary))
+                } else {
+                    Button("Enable notifications") { Task { await alerts.request() } }
+                        .buttonStyle(DeepButtonStyle(.secondary))
+                    Button("Open iPhone settings") {
+                        if let url = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(url) }
+                    }
+                }
+            }
+        }
+        .task { await alerts.refresh() }
+        .onChange(of: phase) { _, value in
+            if value == .active { Task { await alerts.refresh() } }
+        }
+    }
+
+    private func detail(_ alert: PendantAlert) -> String {
+        switch alert {
+        case .stalledImport: return "30 minutes without new audio while recording with a backlog."
+        case .capture: return "A microphone error or confirmed stop. Silence alone won’t trigger this."
+        case .storage: return "At 90%, 98% and full."
+        case .battery: return "At 20% and 5% while off charge."
+        case .upload: return "An hour without upload progress, only while the Pendant has more to import."
         }
     }
 }
