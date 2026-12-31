@@ -42,6 +42,8 @@ final class ResetPrefixTests:XCTestCase {
         for n:UInt64 in 1...220 {_=try await store.append(page(n),index:n,pendant:"example",stream:old.id)}
         try await store.recoverBundles()
         for item in try await store.pending(){try await store.markUploaded(id:item.id)}
+        // A blocked import path must not prevent retention of new releases.
+        try Data().write(to:root.appendingPathComponent("ReleaseCache"))
         try await store.confirmAcknowledgement(pendant:"example",stream:old.id,through:199,verifiedThrough:220)
         let current=try await store.beginResetStream(pendant:"example",first:10,newest:221)
         for n:UInt64 in 190...220 {_=try await store.append(page(n),index:n,pendant:"example",stream:current.id)}

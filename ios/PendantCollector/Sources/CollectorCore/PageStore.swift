@@ -763,7 +763,9 @@ public actor PageStore {
         ioStatistics.directoryScans+=1
         guard let names=try? FileManager.default.contentsOfDirectory(atPath:folder.path) else{return}
         let confirmed=Set(state.chunks.lazy.filter{$0.uploaded && $0.last<=through}.map(\.id))
-        let cache=root.appendingPathComponent("ReleaseCache",isDirectory:true)
+        // Keep app-owned writes separate from imported recovery files.
+        // An imported directory can be readable but deny moves into it.
+        let cache=root.appendingPathComponent("RecentReleases",isDirectory:true)
         var changed=false
         for name in names {
             let raw=name.hasSuffix(".bin") ? UInt64(String(name.dropLast(4))):nil
@@ -841,10 +843,11 @@ extension PageStore {
             var pages=[Data]()
             var next=oldest
             for chunk in source.chunks.sorted(by:{$0.first<$1.first}) where chunk.last>=oldest && chunk.first<=end {
-                let cached=root.appendingPathComponent("ReleaseCache").appendingPathComponent(chunk.file.lastPathComponent)
+                let recent=root.appendingPathComponent("RecentReleases").appendingPathComponent(chunk.file.lastPathComponent)
+                let imported=root.appendingPathComponent("ReleaseCache").appendingPathComponent(chunk.file.lastPathComponent)
                 let released=source.acknowledged.map{chunk.last<=$0} ?? false
                 guard chunk.uploaded,max(chunk.first,oldest)==next,chunk.last-chunk.first<96,
-                      let data=(try? Data(contentsOf:chunk.file)) ?? (released ? try? Data(contentsOf:cached):nil),
+                      let data=(try? Data(contentsOf:chunk.file)) ?? (released ? ((try? Data(contentsOf:recent)) ?? (try? Data(contentsOf:imported))) : nil),
                       let bundle=try? JSONDecoder().decode(UploadBundle.self,from:data),
                       bundle.pendantId==pendant,bundle.streamId==id,bundle.firstPage==source.first,
                       bundle.pages.count==Int(chunk.last-chunk.first+1) else{return 0}

@@ -817,6 +817,7 @@ import CollectorCore
                     let restarted=try await store.beginResetStream(pendant:pendant,first:storage.oldest,newest:newest)
                     guard generation==transportGeneration,storageObservations.isCurrent(observation),peripheral === device else{return}
                     stream=restarted
+                    nextPrefixCheck=Date.distantPast
                     verifyingCounters=false;acknowledgements.resetLink()
                     recoveryMessage="Pendant recording history restarted. Earlier saved audio was retained."
                     // Invalidate every async response and queued command from the old epoch.
@@ -881,7 +882,8 @@ import CollectorCore
                     }
                     if state.resetFrom != nil,missingPage==state.first,newest>storage.oldest,
                        newest-storage.oldest>=missingGapPages+16,Date()>=nextPrefixCheck {
-                        nextPrefixCheck=Date().addingTimeInterval(300)
+                        // The first attempt can precede receipt of the 16 matching pages.
+                        nextPrefixCheck=Date().addingTimeInterval(15)
                         let restored=try await store.restoreResetPrefix(pendant:pendant,stream:state.id,
                             oldest:storage.oldest,lastComplete:newest-1)
                         if restored>0 {await updateProgress();BackgroundWork.perform{await self.sync()}}
