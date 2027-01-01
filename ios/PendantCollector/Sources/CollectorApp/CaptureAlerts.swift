@@ -42,6 +42,16 @@ private final class CaptureNotificationDelegate:NSObject,UNUserNotificationCente
         }
     }
 
+    var monitorFlags: (enabled: Int, delivered: Int) {
+        var mask = 0, local = 0
+        let flags: [(PendantAlert,Int)] = [(.stalledImport,1),(.upload,2),(.storage,4)]
+        for (alert,bit) in flags {
+            if enabled(alert) && label == "Enabled" { mask |= bit }
+            if !incidents.shouldSend(alert, level: alert == .storage ? 2 : 1) { local |= bit }
+        }
+        return (mask,local)
+    }
+
     func enabled(_ alert: PendantAlert) -> Bool { !disabled.contains(alert.rawValue) }
 
     func setEnabled(_ value: Bool, for alert: PendantAlert) {

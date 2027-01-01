@@ -78,3 +78,9 @@ next-env.d.ts
 /scripts/limitless/dist/
 
 !/scripts/test-device-sync-db.py
+
+!/scripts/pendant-watch/
+/scripts/pendant-watch/*
+!/scripts/pendant-watch/*.mjs
+!/scripts/pendant-watch/wrangler.toml
+!/scripts/pendant-watch/README.md

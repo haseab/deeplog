@@ -136,6 +136,7 @@ import CollectorCore
     private(set) var releasedThrough:UInt64?
     private(set) var processingConfirmedThrough:Date?
     private(set) var checkpointObservedAt:Date?
+    var monitorTotal: UInt64? { storageSnapshot?.total }
     private(set) var storageObservedAt:Date?
     private(set) var serverStatusError:String?
     private(set) var localQueueObservedAt:Date?
@@ -433,6 +434,7 @@ import CollectorCore
         control.pause();captureAlerts.pause();UserDefaults.standard.set(true,forKey:"collector.manuallyPaused");UserDefaults.standard.set(false,forKey:"collector.enabled")
         if let device=peripheral,central?.state == .poweredOn {central.cancelPeripheralConnection(device)}
         resetTransport()
+        PendantMonitor.shared.observe(self, force:true)
         status="Collection paused by you. Saved recordings continue uploading."
         BackgroundWork.perform{if self.saving==0 {await self.flush()}else{await self.sync()}}
     }
@@ -960,6 +962,7 @@ import CollectorCore
             let pending=try await store.pending();pendingUploads=pending.count
             let waiting=try await store.pendingAudio();pendingAudioSeconds=waiting.seconds;localAudioWaiting=waiting.hasRecordings;pendingAudioKnown=true;localQueueObservedAt=Date()
             captureAlerts.queue(waiting: !pending.isEmpty, lastUpload: lastUpload)
+            PendantMonitor.shared.observe(self)
             pagesSaved=try await store.localPageCount()
             guard session.signedIn else{return}
             if !coolingDown,!pending.isEmpty {

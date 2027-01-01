@@ -21,6 +21,9 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_ENTITLEMENTS: "$(PENDANT_NOTIFICATION_ENTITLEMENTS)"
       configs:
+        Debug:
+          PENDANT_APNS_ENV: development
         Release:
+          PENDANT_APNS_ENV: production
           PENDANT_NOTIFICATION_ENTITLEMENTS: PendantCollector.entitlements
       # Debug builds can opt in through local signing settings.

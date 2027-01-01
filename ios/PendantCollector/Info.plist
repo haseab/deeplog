@@ -2,7 +2,13 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>CollectorServerURL</key>
+	<key>WatchHost</key>
+    <string>$(PENDANT_WATCH_HOST)</string>
+    <key>WatchPublishableKey</key>
+    <string>$(PENDANT_WATCH_PUBLIC)</string>
+    <key>WatchEnvironment</key>
+    <string>$(PENDANT_APNS_ENV)</string>
+    <key>CollectorServerURL</key>
 	<string>https://$(COLLECTOR_SERVER_HOST)</string>
 	<key>CFBundleDisplayName</key>
 	<string>Pendant</string>
@@ -13,9 +19,9 @@
 	<key>CFBundleName</key>
 	<string>$(PRODUCT_NAME)</string>
 	<key>CFBundleVersion</key>
-	<string>45</string>
+	<string>46</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.7.26</string>
+	<string>0.7.27</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>LSRequiresIPhoneOS</key>
@@ -25,6 +31,7 @@
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>bluetooth-central</string>
+        <string>remote-notification</string>
 		<string>processing</string>
 	</array>
 	<key>CFBundleURLTypes</key>

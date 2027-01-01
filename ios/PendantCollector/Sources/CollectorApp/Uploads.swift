@@ -139,6 +139,18 @@ import CollectorCore
     }
     func isActivelySending(at now:Date)->Bool {activeTransfers>0 && (lastProgressAt.map{now.timeIntervalSince($0)<15} ?? false)}
     func retryNow(){retries.removeAll();systemFallbackIDs.removeAll();lastProblem=nil;saveRetries()}
+    // Preserve every file and allow requests that sent bytes to finish.
+    func reauthorizeUnsent() async {
+        guard !scheduling else { return }
+        scheduling = true
+        defer { scheduling = false }
+        for task in await session.allTasks where task.countOfBytesSent == 0 &&
+            task.state != .completed && task.state != .canceling {
+            guard let id = task.taskDescription else { continue }
+            handoffIDs.insert(id)
+            task.cancel()
+        }
+    }
     func policyChanged() async {
         for transfer in liveTasks.values { transfer.task.cancel() }
         for task in await session.allTasks { task.cancel() }
@@ -246,6 +258,7 @@ final class CollectorAppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         AppLaunch.restoringBluetooth = launchOptions?[.bluetoothCentrals] != nil
         BackgroundWork.register()
+        application.registerForRemoteNotifications()
         return true
     }
     func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String, completionHandler: @escaping () -> Void) {
@@ -253,6 +266,19 @@ final class CollectorAppDelegate: NSObject, UIApplicationDelegate {
         _ = CollectorModel.shared
         BackgroundUploads.shared.completion = completionHandler
         BackgroundUploads.shared.activate()
+    }
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken data: Data) {
+        PendantMonitor.shared.registered(data)
+    }
+    func application(_ application: UIApplication, didReceiveRemoteNotification info: [AnyHashable:Any],
+                     fetchCompletionHandler completion: @escaping (UIBackgroundFetchResult) -> Void) {
+        guard let reason = info["pendantWake"] as? String else { completion(.noData); return }
+        Task { @MainActor in
+            let model = CollectorModel.shared
+            await PendantMonitor.shared.recover(reason,model:model)
+            PendantMonitor.shared.observe(model,force:true)
+            completion(.noData)
+        }
     }
     func applicationDidEnterBackground(_ application: UIApplication) {
         BackgroundWork.schedule()
