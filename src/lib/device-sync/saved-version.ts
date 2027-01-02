@@ -103,3 +103,32 @@ export function redundantTogglPreview(row: ProtectedVersion, saved: EntryVersion
     Math.floor(Date.parse(value.stop) / 1000) === Date.parse(saved.stop) / 1000 &&
     matchesSavedVersion({ ...value, stop: saved.stop }, saved);
 }
+
+/** One pending start and a distinct live entry form a sequence. Never infer
+ * a switch from two versions of the same entry or override a recorded stop. */
+export function timerHandoff(row: ProtectedVersion, snapshot?: { current: EntryVersion | null; saved: EntryVersion[] } | null) {
+  const current = snapshot?.current;
+  // Only called for a single protection. A temporary ID can already have
+  // a permanent identity from a receipt or an acknowledged creation.
+  const saved = snapshot?.saved[0];
+  const pending = row.value;
+  if (!pending || pending.stop !== null || !current || current.stop !== null ||
+      current.id === row.entryId || row.base?.id === current.id || saved?.id === current.id ||
+      row.protectionInvalid || row.base?.stop || (row.creationUncertain && !row.dispatched)) return null;
+  const start = Date.parse(pending.start), liveStart = Date.parse(current.start);
+  const seconds = Math.floor(Math.abs(start - liveStart) / 1000);
+  if (!Number.isFinite(seconds) || seconds < 1 || Math.max(start, liveStart) > Date.now()) return null;
+  if (saved && (Date.parse(saved.start) !== start || (row.entryId > 0 && saved.id !== row.entryId))) return null;
+  if (!saved && (row.entryId > 0 || (row.base && row.base.id > 0))) return null;
+  const desired = saved && row.base?.id === saved.id
+    ? mergeEntryIntent(row.base, { ...pending, id: saved.id }, saved)
+    : pending;
+  if (saved?.stop) {
+    if (start >= liveStart) return null;
+    return { pending: { ...desired, id: pending.id, stop: saved.stop, duration: saved.duration }, current };
+  }
+  const draft = { ...desired, id: pending.id };
+  return start < liveStart
+    ? { pending: { ...draft, stop: current.start, duration: seconds }, current }
+    : { pending: draft, current: { ...current, stop: pending.start, duration: seconds } };
+}

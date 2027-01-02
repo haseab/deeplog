@@ -408,11 +408,12 @@ it("shows a pending stop and subsequent start without competing against their un
  expect(node.querySelector("[data-conflict-group-heading]")).toBeNull();
  expect(writes()).toHaveLength(0);
 });
-it("still compares a new start with an independently changed predecessor",async()=>{
+it("shows the updated predecessor alongside the new start without discarding it",async()=>{
  const start={...draft({...current,id:-12,start:"2026-01-01T11:02:00Z"},null),runningBase:{...current,description:"Earlier"}};
  await mount([start]);
  expect(desktop()).toHaveLength(2);
- expect(node.querySelector("[data-conflict-group-heading]")).toBeTruthy();
+ expect(desktop()[1].textContent).toContain("Current activity");
+ expect(desktop()[1].querySelector("button")).toBeNull();
 });
 it("recovers a single unsent switch at its original boundary",async()=>{
  const local={...current,id:-12,start:"2026-01-01T11:02:00Z"};
@@ -545,4 +546,84 @@ it("allows explicit recovery of a later edit to a confirmed missing creation wit
  expect(new Headers(writes()[0][1].headers).get("x-deeplog-request-id")).not.toBe(row.createRequestId);
  expect(JSON.parse(writes()[0][1].body)).toMatchObject({description:value.description,duration:3600});
  expect(desktop()).toHaveLength(0);
+});
+
+it.each(["toggl","deeplog"])("preserves the first eleven minutes when the newer timer is already running on %s",async backend=>{
+ namespace=backend+":17:31";
+ localStorage.setItem("toggl_session_token",backend==="deeplog"?"deeplog-storage":"invented-session");
+ const older={...current,id:-41,description:"Earlier work"};
+ const newer={...current,start:"2026-01-01T10:11:00Z"};
+ const apply=vi.fn(()=>({commit:vi.fn(),rollback:vi.fn()}));
+ api.mockImplementation(async(_url,init)=>Response.json(init?.method?{...older,id:43,stop:newer.start,duration:660}:{entry:newer}));
+ await mount([draft(older,null)],true,apply);
+ expect(node.textContent).not.toContain("Choose one entry to keep");
+ expect(node.querySelector("[data-mobile-pending-timer-row]")?.textContent).toContain("0:11:00");
+ expect(desktop()[0].textContent).toContain("0:11:00");
+ expect(desktop()[1].querySelector("button")).toBeNull();
+ expect(writes()).toHaveLength(0);
+ await choose();
+ expect(writes()).toHaveLength(1);
+ expect(writes()[0][0]).toBe("/api/time-entries");
+ expect(JSON.parse(writes()[0][1].body)).toMatchObject({stop:newer.start,duration:660,start:older.start});
+ expect(apply).toHaveBeenCalledWith(expect.objectContaining({value:{...older,stop:newer.start,duration:660}}),newer.start);
+});
+
+it("stops the older live timer at the pending start even without a recorded predecessor",async()=>{
+ const newer={...current,id:-41,start:"2026-01-01T10:11:00Z"};
+ api.mockImplementation(async(_url,init)=>Response.json(init?.method?
+   {createdEntry:{...newer,id:43},stoppedEntry:{...current,stop:newer.start,duration:660}}:{entry:current}));
+ await mount([draft(newer,null)]);
+ expect(desktop()[1].textContent).toContain("0:11:00");
+ await choose();
+ expect(writes()[0][0]).toBe("/api/time-entries/reconcile");
+ expect(JSON.parse(writes()[0][1].body)).toMatchObject({start:newer.start,stop:null,stopped_at:newer.start});
+});
+
+it("does not restart an already stopped timer when its stale backup has no edits",async()=>{
+ const old={...saved,stop:null,duration:-1};
+ const newer={...current,start:saved.stop};
+ api.mockImplementation(async url=>Response.json(url.endsWith("/current")?{entry:newer}:saved));
+ const row=draft(old,old);
+ const {sync}=await mount([row]);
+ expect(sync.resolve).toHaveBeenCalledWith(row);
+ expect(writes()).toHaveLength(0);
+ expect(desktop()).toHaveLength(0);
+});
+
+it("rechecks the newer start before saving the earlier interval",async()=>{
+ const newer={...current,start:"2026-01-01T10:11:00Z"};
+ api.mockImplementation(async()=>Response.json({entry:newer}));
+ await mount([draft({...current,id:-41},null)]);
+ newer.start="2026-01-01T10:12:00Z";
+ await choose();
+ expect(writes()).toHaveLength(0);
+ expect(node.textContent).toContain("choose again");
+ expect(desktop()[0].textContent).toContain("0:12:00");
+});
+
+it("preserves a recorded stop and server project when saving a stale timer description",async()=>{
+ const old={...saved,stop:null,duration:-1};
+ const newer={...current,start:"2026-01-01T10:11:00Z"};
+ const recorded={...saved,stop:"2026-01-01T10:09:00Z",duration:540,project_id:72};
+ api.mockImplementation(async(url,init)=>Response.json(init?.method?
+   {...recorded,description:value.description}:url.endsWith("/current")?{entry:newer}:recorded));
+ await mount([draft({...old,description:value.description},old)]);
+ expect(desktop()[0].textContent).toContain("0:09:00");
+ await choose();
+ expect(writes()).toHaveLength(1);
+ expect(writes()[0][0]).toBe("/api/time-entries/41");
+ expect(JSON.parse(writes()[0][1].body)).toMatchObject({...recorded,description:value.description});
+});
+
+it("keeps the duplicate warning for an uncertain older Toggl creation",async()=>{
+ localStorage.setItem("toggl_session_token","invented-session");
+ const newer={...current,start:"2026-01-01T10:11:00Z"};
+ const row={...draft({...current,id:-41},null),creationUncertain:true,dispatched:true};
+ putProtection(namespace,row);
+ api.mockImplementation(async()=>Response.json({entry:newer}));
+ await mount([row]);
+ expect(desktop()[0].textContent).toContain("0:11:00");
+ await choose();
+ expect(document.body.textContent).toContain("Create another timer");
+ expect(writes()).toHaveLength(0);
 });
