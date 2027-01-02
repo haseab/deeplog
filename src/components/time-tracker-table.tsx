@@ -55,6 +55,7 @@ import { TogglRateLimitError } from "@/lib/toggl-rate-limit";
 
 import { projectSelection } from "@/lib/project-selection";
 import { parseContextEntryIds } from "@/lib/entry-context-link";
+import { reconcileSplit } from "@/lib/reconcile-split";
 import { useOptimisticEntries } from "@/hooks/use-optimistic-entries";
 import { EntryDependencyError, isDefinitiveRejection } from "@/lib/entry-operation-order";
 import { entryMutations, CURRENT_TIMER_RESOURCE } from "@/lib/entry-mutations";
@@ -5279,29 +5280,8 @@ function OwnerController({
               // Swap temp ID with real ID in encrypted entries tracking
               encryption.swapEncryptedEntryId(tempId, realId);
 
-              // Reconcile server identity without overwriting newer optimistic
-              // commands that may have changed either split segment meanwhile.
               setTimeEntries((prev) =>
-                prev.map((entry) => {
-                  if (entry.id === tempId) {
-                    return {
-                      ...createdEntry,
-                      ...entry,
-                      id: realId,
-                      tempId,
-                      syncStatus: "syncing" as SyncStatus,
-                    } as TimeEntry;
-                  }
-                  // Also update the original entry if it was modified (non-negative split)
-                  if (!isNegativeSplit && entry.id === splitSnapshot.id && updatedEntry) {
-                    return {
-                      ...updatedEntry,
-                      ...entry,
-                      id: updatedEntry.id,
-                    } as TimeEntry;
-                  }
-                  return entry;
-                })
+                reconcileSplit(prev, tempId, createdEntry, splitSnapshot.id, isNegativeSplit ? undefined : updatedEntry)
               );
 
               // Move sync status from temp ID to real ID
