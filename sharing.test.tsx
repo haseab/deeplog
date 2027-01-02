@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { triggerToastSubmit, triggerUndo } from "./src/lib/toast";
+import { SyncStatusBadge } from "./src/components/sync-status-badge";
 import { PairMonitor } from "./src/components/together";
 import { readVisiblePair } from "./src/lib/together";
 import { act } from "react";
@@ -654,10 +655,10 @@ it("keeps the sharing dialog open until the last entry is marked reviewed", asyn
     })),
   }));
   await act(async () => root.render(<PairMonitor />));
-  act(() => { window.dispatchEvent(new Event("deeplog-shared-session")); });
+  act(() => { window.dispatchEvent(new CustomEvent("deeplog-shared-session",{detail:"all"})); });
   const dialog = () => document.querySelector('[role="dialog"]');
   const buttons = () => Array.from(dialog()!.querySelectorAll("button"))
-    .filter(button => button.textContent === "Mark reviewed");
+    .filter(button => button.textContent === "Dismiss reminder");
   expect(buttons()).toHaveLength(2);
   act(() => buttons()[0].click());
   expect(dialog()?.textContent).toContain("Entry 2");
@@ -666,4 +667,68 @@ it("keeps the sharing dialog open until the last entry is marked reviewed", asyn
   act(() => buttons()[0].click());
   expect(dialog()).toBeNull();
   act(() => { triggerUndo(); triggerUndo(); });
+});
+
+const earlier = {description:"Reading",start:"2026-01-01T10:00:00Z",stop:"2026-01-01T11:00:00Z"};
+const pending = {operation:"test-operation",source:12,kind:"edit",fields:["stop"],started:earlier.start};
+const connected = {pair:"test-pair",connected:true,entries:[12],expires:new Date(Date.now()+600000).toISOString(),until:"",reviews:[pending]};
+it("clears matching fields without replaying an edit or touching unrelated details",async()=>{
+  const {setPair,reconcileReviews,readPair}=await import("./src/lib/together");
+  setPair(connected);
+  fetcher.mockResolvedValueOnce(Response.json({mine:earlier,theirs:{...earlier,description:"Different",stop:"2026-01-01T11:00:00.125Z"},versions:{}}))
+    .mockResolvedValueOnce(Response.json(true));
+  await Promise.all([reconcileReviews(connected),reconcileReviews(connected)]);
+  expect(fetcher.mock.calls.map(([,init])=>JSON.parse(init.body).action)).toEqual(["compare","reviewed"]);
+  expect(readPair()?.reviews).toEqual([]);
+  setPair(null);
+});
+it("shows both copies and sends only the chosen difference after rechecking",async()=>{
+  vi.useFakeTimers();
+  const result={mine:earlier,theirs:{...earlier,stop:null},versions:{stop:"prior"}};
+  fetcher.mockResolvedValueOnce(Response.json(connected)).mockResolvedValueOnce(Response.json(result));
+  await act(async()=>root.render(<><PairMonitor/><SyncStatusBadge status="synced" /></>));
+  expect(container.textContent).not.toContain("Review sharing");
+  await act(async()=>vi.advanceTimersByTimeAsync(1));
+  act(()=>{Array.from(container.querySelectorAll("button")).find(b=>b.textContent==="Review sharing")!.click();});
+  const dialog=document.querySelector('[role="dialog"]')!;
+  expect(dialog.textContent).toContain("Reading");
+  expect(dialog.textContent).toContain("running");
+  expect(dialog.textContent).toContain("Keep both as is");
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  fetcher.mockResolvedValueOnce(Response.json(result)).mockResolvedValueOnce(Response.json(true)).mockResolvedValueOnce(Response.json(true));
+  await act(async()=>{Array.from(dialog.querySelectorAll("button")).find(b=>b.textContent==="Send my stop time")!.click();});
+  const calls=fetcher.mock.calls.map(([,init])=>JSON.parse(init.body));
+  expect(calls.map(c=>c.action)).toEqual(["status","compare","compare","save","reviewed"]);
+  expect(calls[3]).toMatchObject({fields:["stop"],versions:result.versions,create:false,expected:earlier});
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it("retains uncertain, disconnected and private changes without presenting them as conflicts",async()=>{
+  const {setPair,reconcileReviews,readPair,comparisonFor}=await import("./src/lib/together");
+  const pair={...connected,reviews:[pending,
+    {...pending,operation:"unlinked",source:99,kind:"share"},
+    {...pending,operation:"private",kind:"continuation"},
+    {...pending,operation:"tags",fields:["tags"]}]};
+  setPair(pair);
+  fetcher.mockRejectedValueOnce(Error("offline"));
+  await reconcileReviews(pair);
+  expect(fetcher).toHaveBeenCalledOnce();
+  expect(readPair()?.reviews).toEqual(pair.reviews);
+  expect(comparisonFor(pending)).toBeNull();
+  setPair(null);
+});
+
+it("does not overwrite a newer partner change after opening a comparison",async()=>{
+  vi.useFakeTimers();
+  const result={mine:earlier,theirs:{...earlier,stop:null},versions:{}};
+  const updated={...result,theirs:{...earlier,stop:"2026-01-01T11:30:00Z"}};
+  fetcher.mockResolvedValueOnce(Response.json(connected)).mockResolvedValueOnce(Response.json(result))
+    .mockResolvedValueOnce(Response.json(updated)).mockResolvedValueOnce(Response.json(updated));
+  await act(async()=>root.render(<PairMonitor/>));
+  await act(async()=>vi.advanceTimersByTimeAsync(1));
+  act(()=>{window.dispatchEvent(new Event("deeplog-shared-session"));});
+  const dialog=document.querySelector('[role="dialog"]')!;
+  await act(async()=>{Array.from(dialog.querySelectorAll("button")).find(b=>b.textContent==="Send my stop time")!.click();});
+  expect(dialog.textContent).toContain("entries changed");
+  expect(fetcher.mock.calls.map(([,init])=>JSON.parse(init.body).action)).toEqual(["status","compare","compare","compare"]);
 });

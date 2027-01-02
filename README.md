@@ -585,8 +585,14 @@ before continuing.
 DeepLog mirrors confirmed edits while the connection is active. Changes made
 directly in Toggl and offline reconciliation after expiry are outside
 this flow. Deleting a linked entry requires confirmation and removes both copies.
-Bulk editing linked entries is unavailable. The status badge opens a review
-of unconfirmed writes. Review both timelines before resolving an item.
+Bulk editing linked entries is unavailable. While the tracker is visible, DeepLog checks
+unconfirmed linked saves and shares against both descriptions and time ranges.
+For edits it compares only the affected description or time fields. Matching
+reminders clear automatically. **Review sharing** shows both copies when they
+differ. Send just the listed differences or keep both copies unchanged.
+Checks never replay timeline writes. **Settings → Sharing → Unconfirmed changes**
+also lists changes that cannot be safely compared, including unlinked or
+reconnected copies, project and tag edits, and timer switches.
 Use **Reauthenticate** to renew an expired guest key for the same account
 and workspace. The guest browser stores a random handle alongside a sealed
 HttpOnly cookie. A failed partner write leaves the initiating save intact. Check both

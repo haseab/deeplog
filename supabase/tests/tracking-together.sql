@@ -48,6 +48,12 @@ begin
   if (select array_agg(tag_source_id order by ordinal) from public.time_entry_tags where owner_id=who)
     is distinct from array[71,72]::bigint[] then raise exception 'Shared tags must be additive and unique'; end if;
   if (select count(*) from public.tracking_tags where owner_id=who)<>4 then raise exception 'Unexpected catalog edit'; end if;
+  saved:=public.tracking_pair_compare(who,'guest',invite->>'pair',19);
+  if saved#>>'{entry,description}' is distinct from 'sample' or saved::text like '%test-only%'
+    or public.tracking_pair_compare(who,'other',invite->>'pair',19) is not null
+    or public.tracking_pair_compare(who,'guest',invite->>'pair',999) is not null
+    or has_function_privilege('authenticated','public.tracking_pair_compare(uuid,text,text,bigint)','EXECUTE')
+    then raise exception 'Comparison scope'; end if;
   saved:=public.tracking_pair(who,'guest','status','{}');
   if not (saved->'entries' @> '[19,12]') or saved::text like '%test-only%' then raise exception 'Status'; end if;
   change:=invite||jsonb_build_object('source',999,'removed',103,'operation',gen_random_uuid());
@@ -140,6 +146,9 @@ begin
       then raise exception 'Unlinked entry changed or still linked'; end if;
     if public.tracking_pair(who,'guest','relink',invite||'{"source":20,"confirmed":20}') is distinct from 'true'::jsonb
       or tracking_private.entry_json(who,original) is distinct from snapshot then raise exception 'Guest relink'; end if;
+    if public.tracking_pair_compare(who,'guest',invite->>'pair',20) is not null
+      or public.tracking_pair_compare(who,'owner',invite->>'pair',original) is not null
+      then raise exception 'Private details exposed after relink'; end if;
     insert into tracking_private.paired_entries(pair,native_id,guest_id) values(pid::uuid,333,444);
     perform public.tracking_pair_link(who,'owner',pid,original,true);
     if public.tracking_pair_link(who,'guest',pid,20,false,original)

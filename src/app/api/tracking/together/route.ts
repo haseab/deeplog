@@ -117,7 +117,7 @@ export const POST = trackingRoute(async (request: NextRequest) => {
     return data;
   }
   const { action, pair, source } = body;
-  if (host && !["invite", "status", "save", "unlink", "relink", "reviewed", "disconnect"].includes(action))
+  if (host && !["invite", "status", "compare", "save", "unlink", "relink", "reviewed", "disconnect"].includes(action))
     return fail("Open the invitation on the website.", 403);
   try {
     if (action === "preview" || action === "accept" || action === "decline") {
@@ -184,6 +184,37 @@ export const POST = trackingRoute(async (request: NextRequest) => {
     }
     if (!validId(source)) return fail("Invalid entry.", 400);
     const operation = typeof body.operation === "string" && /^[a-f0-9-]{36}$/i.test(body.operation) ? body.operation : undefined;
+    if (action === "compare") {
+      const lookup = async () => {
+        const { data, error } = await db.rpc("tracking_pair_compare", {
+          p_owner: settings.ownerId, p_actor: actor, p_pair: pair, p_source: source,
+        });
+        if (error) throw Error("Comparison unavailable");
+        return data;
+      };
+      const grant = await lookup();
+      if (!validId(grant?.guest) || !validId(grant.user) || !validId(grant.workspace)) return ended();
+      const credential = store ? (await rpc("health", { pair }))?.token : token;
+      if (!credential) return ended();
+      const verify = async () => {
+        if (JSON.stringify(await lookup()) !== JSON.stringify(grant)) throw Error("Link changed");
+      };
+      const response = await external(credential, "me/time_entries/" + grant.guest, { authorize: verify });
+      if (response.status === 401) await rpc("expired", { pair });
+      if (!response.ok) return fail("Could not read the linked entry.");
+      const row = await response.json();
+      if (row?.id !== grant.guest || row.server_deleted_at ||
+          (row.user_id ?? row.uid) !== grant.user || (row.workspace_id ?? row.wid) !== grant.workspace)
+        return ended();
+      const guest = { description: row.description ?? "", start: row.start, stop: row.stop };
+      for (const entry of [guest, grant.entry]) {
+        if (typeof entry?.description !== "string" || isEncryptedDescription(entry.description) ||
+            !Number.isFinite(Date.parse(entry.start)) ||
+            (entry.stop !== null && !Number.isFinite(Date.parse(entry.stop)))) return ended();
+      }
+      await verify();
+      return reply({ mine: store ? grant.entry : guest, theirs: store ? guest : grant.entry, versions: grant.versions });
+    }
     if (action === "reviewed" && operation) return (await rpc("reviewed", { pair, source, operation })) ? reply(true) : ended();
     async function link(unlink: boolean, target?: number) {
       const { data, error } = await db.rpc("tracking_pair_link", {

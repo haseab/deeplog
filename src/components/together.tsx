@@ -2,7 +2,8 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Check, Copy, Ellipsis, Unlink, Users } from "lucide-react";
 import { browserTrackingBackend } from "@/lib/tracking-backend";
-import { Pair, sharedReviews, markReviewed, acknowledgeReview, saveForBoth, pairRequest, readVisiblePair, refreshPair, setPair, subscribePair } from "@/lib/together";
+import { differences, type TimelineCopy } from "@/lib/shared-comparison";
+import { canCompare, compareCopies, comparisonFor, readPair, reconcileReviews, Pair, sharedReviews, markReviewed, acknowledgeReview, saveForBoth, pairRequest, readVisiblePair, refreshPair, setPair, subscribePair } from "@/lib/together";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "./ui/dialog";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -57,8 +58,33 @@ export function PairMonitor() {
     check();
     return () => clearTimeout(timer);
   }, [state]);
+  const queue = state?.connected ? JSON.stringify([state.pair,state.reauthenticate,
+    sharedReviews(state).map(item => [item.operation, canCompare(state,item)])]) : "";
+  useEffect(() => {
+    if (!queue) return;
+    const check = () => {
+      const pair = readPair();
+      if (pair) void reconcileReviews(pair);
+    };
+    const initial = setTimeout(check, 0);
+    const timer = setInterval(check, 60000);
+    document.addEventListener("visibilitychange",check);
+    return () => {
+      clearTimeout(initial);
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange",check);
+    };
+  }, [queue]);
   useEffect(() => () => setPair(null), []);
   return state?.connected ? <SharedReviewDialog key={state.pair} state={state} /> : null;
+}
+
+function EntryCopy({label, entry}: {label: string; entry: TimelineCopy}) {
+  return <div className="min-w-0 rounded-md bg-muted p-2">
+    <p className="text-xs font-medium text-muted-foreground">{label}</p>
+    <p className="whitespace-pre-wrap break-words">{entry.description || "Untitled activity"}</p>
+    <p>{new Date(entry.start).toLocaleString()} to {entry.stop ? new Date(entry.stop).toLocaleString() : "running"}</p>
+  </div>;
 }
 
 function SharedReviewDialog({state}: {state:Pair}) {
@@ -67,9 +93,17 @@ function SharedReviewDialog({state}: {state:Pair}) {
   const [error,setError] = useState("");
   const [busy,setBusy] = useState(false);
   const guest = browserTrackingBackend() === "toggl";
-  const reviews = sharedReviews(state);
+  const [showAll,setShowAll] = useState(false);
+  const reviews = sharedReviews(state).filter(item =>
+    showAll || state.reauthenticate || (canCompare(state,item) && comparisonFor(item)));
   useEffect(() => {
-    const show = () => setOpen(true);
+    if (!reviews.length && !state.reauthenticate) setOpen(false);
+  },[reviews.length,state.reauthenticate]);
+  useEffect(() => {
+    const show = (event: Event) => {
+      setShowAll(event instanceof CustomEvent && event.detail === "all");
+      setOpen(true);
+    };
     window.addEventListener("deeplog-shared-session",show);
     return () => window.removeEventListener("deeplog-shared-session",show);
   },[]);
@@ -86,7 +120,7 @@ function SharedReviewDialog({state}: {state:Pair}) {
         <DialogDescription>{state.reauthenticate
           ? guest ? "Your Toggl session expired. Use a new session key for the same account. Existing links will stay intact."
             : "Your partner’s Toggl session expired. They need to reauthenticate on their device. Your own session is unchanged."
-          : "Check both timelines before taking action. Unconfirmed changes are never resent automatically."}</DialogDescription>
+          : "Matching changes clear automatically. Keeping both leaves each timeline as it is."}</DialogDescription>
       </DialogHeader>
       {guest && state.reauthenticate && <form className="space-y-3" onSubmit={event=>{
         event.preventDefault();
@@ -100,27 +134,61 @@ function SharedReviewDialog({state}: {state:Pair}) {
           value={key} onChange={event=>setKey(event.target.value)} />
         <Button disabled={busy || !key.trim()}>Reauthenticate</Button>
       </form>}
-      {reviews.map(item=><div className="space-y-2 rounded-md border p-3 text-sm" key={item.operation}>
-        <p className="font-medium">Entry {item.source} · {item.kind} {item.fields.join(", ")}</p>
-        <p>{new Date(item.started).toLocaleString()}</p>
+      {reviews.map(item => {
+        const comparable = canCompare(state,item);
+        const result = comparable && !state.reauthenticate ? comparisonFor(item) : null;
+        const fields = result ? differences(item,result) : [];
+        return <div className="space-y-2 rounded-md border p-3 text-sm" key={item.operation}>
+        {result ? <>
+          <p className="font-medium">{fields.map(f => f === "description" ? "Description" : f === "start" ? "Start time" : "Stop time").join(", ")} {fields.length === 1 ? "differs" : "differ"}</p>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <EntryCopy label="Yours" entry={result.mine} />
+            <EntryCopy label="Partner’s" entry={result.theirs} />
+          </div>
+        </> : <>
+          <p className="font-medium">Unconfirmed {item.kind} {item.fields.join(", ")}</p>
+          <p className="text-muted-foreground">Entry {item.source} · {new Date(item.started).toLocaleString()}</p>
+          <p>{!state.entries.includes(item.source)
+            ? "No confirmed link. Check for an existing copy before sharing again."
+            : comparable ? result === undefined ? "Checking both timelines…" : "Couldn’t verify both copies. We’ll check again automatically."
+            : "This change can’t be verified automatically. Check both timelines before dismissing."}</p>
         {item.kind === "continuation" && <p>Check that your partner’s private timer started when the shared timer ended.</p>}
         {item.kind === "switch" && item.snapshot?.start && <p>Check whether the previous timer stopped and the new one started at {new Date(item.snapshot.start).toLocaleString()}.</p>}
         {item.snapshot?.absorbed?.start && <p>Second entry · {new Date(item.snapshot.absorbed.start).toLocaleString()} to {item.snapshot.absorbed.stop ? new Date(item.snapshot.absorbed.stop).toLocaleString() : "running"}</p>}
         {item.kind !== "switch" && item.snapshot?.start && <p>Before the change · {new Date(item.snapshot.start).toLocaleString()} to {item.snapshot.stop ? new Date(item.snapshot.stop).toLocaleString() : "running"}</p>}
+        </>}
         <div className="flex flex-wrap gap-2">
-          {item.kind==="edit" && state.entries.includes(item.source) && <Button size="sm" disabled={busy || state.reauthenticate} onClick={()=>void run(async()=>{
-            const success = await saveForBoth(state.pair,item.source,undefined,false,{
-              fields:item.fields, matchProject:item.fields.includes("project"),matchTags:item.fields.includes("tags"),
+          {result && fields.length > 0 && <Button size="sm" disabled={busy} onClick={()=>void run(async()=>{
+            const latest = await compareCopies(state,item);
+            if (JSON.stringify(latest) !== JSON.stringify(result)) {
+              const pair = readPair();
+              if (pair) await reconcileReviews(pair);
+              throw Error("The entries changed. Check the latest versions before sending.");
+            }
+            const success = await saveForBoth(state.pair,item.source,result.mine,false,{
+              fields, versions: result.versions,
             });
-            if(success) await acknowledgeReview(state,item);
-          })}>Send my current fields</Button>}
+            if (!success) throw Error("Couldn’t confirm the update. Both timelines will be checked again.");
+            await acknowledgeReview(state,item);
+          })}>Send my {fields.length === 3 ? "version" : fields.map(f => f === "description" ? f : f + " time").join(", ")}</Button>}
+          {!comparable && item.kind === "edit" && state.entries.includes(item.source) &&
+            !state.versions?.[item.source]?.link && item.fields.length > 0 &&
+            item.fields.every(field => field === "project" || field === "tags") &&
+            <Button size="sm" disabled={busy || state.reauthenticate} onClick={()=>void run(async()=>{
+              const success = await saveForBoth(state.pair,item.source,undefined,false,{
+                fields:item.fields, matchProject:item.fields.includes("project"),matchTags:item.fields.includes("tags"),
+              });
+              if (success) await acknowledgeReview(state,item);
+            })}>Send my {item.fields.join(", ")}</Button>}
+          {comparable && !result && !state.reauthenticate && <Button size="sm" disabled={busy}
+            onClick={()=>void run(async()=>{ await refreshPair(); const pair = readPair(); if (pair) await reconcileReviews(pair); })}>Check again</Button>}
           <Button size="sm" variant="outline" disabled={busy} onClick={() => {
             markReviewed(state, item);
             setError("");
             if (reviews.length === 1 && !state.reauthenticate) setOpen(false);
-          }}>Mark reviewed</Button>
+          }}>{result ? "Keep both as is" : "Dismiss reminder"}</Button>
         </div>
-      </div>)}
+      </div>; })}
       {error && <p role="alert" className="text-destructive">{error}</p>}
     </DialogContent>
   </Dialog>;
@@ -250,6 +318,12 @@ export function PairSettings() {
                   : "Connected"
                 : "Waiting for acceptance"}
             </div>
+            {state.connected && sharedReviews(state).length > 0 && (
+              <Button variant="outline" size="sm" onClick={() =>
+                window.dispatchEvent(new CustomEvent("deeplog-shared-session", {detail:"all"}))}>
+                Unconfirmed changes ({sharedReviews(state).length})
+              </Button>
+            )}
             <p>Sharing ends {new Date(state.expires).toLocaleString()}</p>
             {state.connected ? (
               <p className="text-muted-foreground">
