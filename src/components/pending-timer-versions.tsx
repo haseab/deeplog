@@ -7,7 +7,7 @@ import { Dialog,DialogContent,DialogHeader,DialogTitle,DialogDescription } from 
 import { Button } from "./ui/button";
 import { EntryConflictGroup,type ConflictSnapshot } from "./entry-conflict-group";
 import { conflictGroups, timelineRecoveries } from "@/lib/device-sync/conflict-groups";
-import { matchesCreationReceipt, stoppedCreation, followsRunningTimer,changedFields,mergeEntryIntent,matchesSavedVersion,savedIntent,redundantTogglPreview } from "@/lib/device-sync/saved-version";
+import { timerHandoff, matchesCreationReceipt, stoppedCreation, followsRunningTimer,changedFields,mergeEntryIntent,matchesSavedVersion,savedIntent,redundantTogglPreview } from "@/lib/device-sync/saved-version";
 import { apiFetch } from "@/lib/api-fetch";
 import { clearSaveFeedback, responseFailure } from "@/lib/save-feedback";
 import { entryVersion,validVersion,type EntryVersion,type ProtectedVersion } from "@/lib/device-sync/model";
@@ -143,9 +143,12 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
   const restore=async(row:ProtectedVersion,snapshot?:ConflictSnapshot,peers:ProtectedVersion[]=[row])=>{
     if(!row.value||working.current.has(row.id))return false;
     working.current.add(row.id);setSelected(row);updateRow(row.id,{busy:true,phase:"queued",reviewing:false,error:""});
-    const reviewed=mergeEntryIntent(row.base,row.value,snapshot?.saved.find(entry=>entry.id===row.entryId));
+    const handoff = !competingStarts && peers.length === 1
+      ? timerHandoff(row, snapshot)
+      : null;
+    const reviewed=handoff?.pending ?? mergeEntryIntent(row.base,row.value,snapshot?.saved.find(entry=>entry.id===row.entryId));
     // Recover an interrupted switch at its recorded boundary, not at review time.
-    const actionTime=!competingStarts && peers.length===1 && followsRunningTimer(row,snapshot?.current)
+    const actionTime=handoff ? (reviewed.stop ?? reviewed.start) : !competingStarts && peers.length===1 && followsRunningTimer(row,snapshot?.current)
       ? reviewed.start : new Date().toISOString();
     const token=localStorage.getItem("toggl_session_token"),backend=browserTrackingBackend();
     let attempted=row,sourceId=row.id,sent=false,committed=false;
@@ -156,7 +159,10 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
       // Immutable recovery work must not be changed by a later editor's local journal capture.
       if(!isRemote(row))attempted=forkRecoveryProtection(namespace,row);
       const running=!reviewed.stop;
-      const affected=[...peers.map(peer=>peer.entryId),...(running?[CURRENT_TIMER_RESOURCE,...loadedEntries.filter(entry=>!entry.stop).map(entry=>entry.id)]:[])];
+      const affected = peers.map(peer => peer.entryId);
+      if (running || handoff) affected.push(CURRENT_TIMER_RESOURCE);
+      if (handoff) affected.push(handoff.current.id);
+      if (running) affected.push(...loadedEntries.filter(entry => !entry.stop).map(entry => entry.id));
       operation=entryMutations.reserve(affected,async()=>{
         if(localStorage.getItem("toggl_session_token")!==token||browserTrackingBackend()!==backend)throw Error("The tracking account changed. Your queued local copy is retained.");
         updateRow(row.id,{phase:"saving"});optimistic?.start?.();
@@ -177,10 +183,10 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
         const missing=checked.missing?{id:inspected.entryId,receiptId:original?.id}:undefined;
         const fresh=recheckLocalProtection(namespace,activeRow,checked.server,activeRow.entryId<0||checked.missing,missing);attempted=fresh;
         if(optimistic)hide([fresh]);
-        const value=mergeEntryIntent(intentBase,fresh.value!,checked.server);
+        const value=handoff ? {...handoff.pending,id:fresh.entryId} : mergeEntryIntent(intentBase,fresh.value!,checked.server);
         const fields=intentBase && intentBase.id===fresh.entryId && checked.server
           ?changedFields(intentBase,fresh.value!):null;
-        const metadata=fields && fields.length && !fields.includes("time")
+        const metadata=(!handoff || checked.server?.stop) && fields && fields.length && !fields.includes("time")
           ? Object.fromEntries(fields.map(field=>[field,value[field as keyof EntryVersion]])):null;
         const running=!(metadata && backend==="deeplog") && !value.stop;
         if(value!==fresh.value){
@@ -194,7 +200,7 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
         const result=await readTimerResponse(response,"Timer save") as {code?:string;error?:string;createdEntry?:Partial<EntryVersion>;stoppedEntry?:EntryVersion|null} & Partial<EntryVersion>;
         if(!response.ok)throw Error(result.code?.startsWith("DEEPLOG_")?responseFailure(response.status,result).message:result.error??"The entries changed. Choose the entry to keep.");
         const raw=result.createdEntry??result,confirmed=entryVersion({...raw,id:raw.id??0});
-        if(confirmed.id<=0||!validVersion(confirmed)||(running&&confirmed.stop!==null))throw Error("The server did not confirm the local timer. Your pending copy is retained.");
+        if(confirmed.id<=0||!validVersion(confirmed)||(running&&confirmed.stop!==null)||(handoff&&value.stop&&(!confirmed.stop||Math.floor(Date.parse(confirmed.stop)/1000)!==Math.floor(Date.parse(value.stop)/1000))))throw Error("The server did not confirm the local timer. Your pending copy is retained.");
         const stopped=result.stoppedEntry?entryVersion(result.stoppedEntry):null;
         if(stopped&&!validVersion(stopped))throw Error("The previous timer could not be confirmed. Your pending copy is retained.");
         committed=true;
@@ -283,6 +289,14 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
           // identity. A deletion needs a confirmed missing-entry response.
           if(browserTrackingBackend()==="toggl" && checked.server && peer.device===sync.device &&
               redundantTogglPreview(peer,checked.server))continue;
+          // A stale running snapshot is already accounted for by the saved
+          // interval. Retire it only when it carries no independent edit.
+          if (checked.server?.stop && checked.server.duration >= 0 && peer.value?.stop === null &&
+              !peer.action && !peer.protectionInvalid && Date.parse(checked.server.start) === Date.parse(peer.value.start)) {
+            const prior = {...peer.value, id: checked.server.id};
+            if (matchesSavedVersion(peer.base, prior) ||
+                matchesSavedVersion({...prior, stop: checked.server.stop, duration: checked.server.duration}, checked.server)) continue;
+          }
           const desired=peer.value && {...stoppedCreation(peer.value),id:inspected.entryId};
           if(desired ? !checked.server || !savedIntent(peer.entryId<0?null:peer.base,desired,checked.server) : !checked.missing)confirmed=false;
         }

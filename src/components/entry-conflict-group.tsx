@@ -1,6 +1,6 @@
 "use client";
 import * as React from "react";
-import { followsRunningTimer, matchesSavedVersion, mergeEntryIntent } from "@/lib/device-sync/saved-version";
+import { timerHandoff, followsRunningTimer, matchesSavedVersion, mergeEntryIntent } from "@/lib/device-sync/saved-version";
 import { LocalSavesContext } from "@/contexts/sync-activity-context";
 import { auditTimer } from "@/lib/timer-audit";
 import type { EntryVersion, ProtectedVersion } from "@/lib/device-sync/model";
@@ -36,6 +36,8 @@ export function EntryConflictGroup({rows,competingStarts,comparisonKey,projects,
     return()=>{active=false;};
   },[signature,revision,comparisonKey,localOnly]);
   const running=rows.some(row=>row.value?.stop===null);
+  const handoff = React.useMemo(() => !competingStarts && rows.length === 1
+    ? timerHandoff(rows[0], snapshot) : null, [competingStarts, rows, snapshot]);
   const saved=React.useMemo(()=>{
     const alternatives=running&&snapshot?.current?[snapshot.current]:snapshot?.saved??[];
     const [row]=rows;
@@ -51,15 +53,15 @@ export function EntryConflictGroup({rows,competingStarts,comparisonKey,projects,
     return alternatives;
   },[rows,running,snapshot,competingStarts]);
   const allCandidates=React.useMemo(()=>{
-  const alternatives=[...rows.map(row=>({key:row.id,row,value:row.value?mergeEntryIntent(row.base,row.value,snapshot?.saved.find(entry=>entry.id===row.entryId)):row.base,label:row.value?"":"Pending deletion"})),
-    ...saved.map(value=>({key:`saved:${value.id}`,row:null,value,label:value.stop?"Saved entry":"Running now"}))];
+  const alternatives=[...rows.map(row=>({key:row.id,row,value:handoff?.pending ?? (row.value?mergeEntryIntent(row.base,row.value,snapshot?.saved.find(entry=>entry.id===row.entryId)):row.base),label:row.value?"":"Pending deletion"})),
+    ...saved.map(value=>({key:`saved:${value.id}`,row:null,value:handoff?.current ?? value,label:handoff?.current.stop?"Ends at the next start":value.stop?"Saved entry":"Running now"}))];
   // Identical copies are one visible choice. Their journal records remain
   // separate and are all settled only after that choice succeeds.
   const content=(value:EntryVersion|null)=>value&&JSON.stringify([value.id,value.stop?value.duration:null,value.description,Date.parse(value.start),value.stop?Date.parse(value.stop):null,value.project_id,[...value.tag_ids].sort((a,b)=>a-b)]);
   const distinct=new Map<string|null,typeof alternatives[number]>();
   for(const candidate of alternatives)distinct.set((candidate.row?.value===null?"deleted:":"")+content(candidate.value),candidate);
   return [...distinct.values()];
-  },[rows,saved,snapshot]);
+  },[rows,saved,snapshot,handoff]);
   const auditSignature=JSON.stringify(allCandidates.map(candidate=>[candidate.key,candidate.row?.version,candidate.value?.id,candidate.value?.start,candidate.value?.stop,candidate.value?.duration,candidate.value?.description,candidate.value?.project_id,candidate.value?.tag_ids]));
   const audited=React.useRef("");
   React.useEffect(()=>{
@@ -87,7 +89,7 @@ export function EntryConflictGroup({rows,competingStarts,comparisonKey,projects,
     }); }
   },[auditSignature,snapshot,allCandidates,saved]);
   const candidates=choosing?allCandidates.filter(candidate=>candidate.key===selection):allCandidates;
-  const conflict=!choosing&&candidates.length>1;
+  const conflict=!handoff&&!choosing&&candidates.length>1;
   const showSeconds=candidates.some((candidate,index)=>candidate.value&&candidates.some((other,otherIndex)=>index!==otherIndex&&other.value&&(["start","stop"] as const).some(field=>{
     const left=candidate.value![field],right=other.value![field];
     return left&&right&&Date.parse(left)!==Date.parse(right)&&Math.floor(Date.parse(left)/60000)===Math.floor(Date.parse(right)/60000);
@@ -120,17 +122,17 @@ export function EntryConflictGroup({rows,competingStarts,comparisonKey,projects,
       </React.Fragment> : mobile;
     })}</>;
   }
-  const onDiscard=!conflict&&!choosing?()=>void discardPending():undefined;
+  const onDiscard=(!handoff||unconfirmed)&&!conflict&&!choosing?()=>void discardPending():undefined;
   const issue=loadError||error;
   const missing=!!snapshot?.missingIds?.length && !!rows[0]?.value && !conflict && !issue;
-  const notice=<>{missing&&<p role="status">The saved entry is missing. Choose Save entry to create a new copy or Discard to leave it deleted.</p>}{!snapshot&&!loadError&&<p role="status">Loading entries…</p>}{issue&&<p role="alert">{issue}</p>}{loadError&&<button type="button" className="mt-1 underline" onClick={reload}>Try again</button>}</>;
+  const notice=<>{handoff&&<p role="status">{unconfirmed?"Check whether the earlier save succeeded before saving again. ":""}Save both entries with the newer timer running.</p>}{missing&&<p role="status">The saved entry is missing. Choose Save entry to create a new copy or Discard to leave it deleted.</p>}{!snapshot&&!loadError&&<p role="status">Loading entries…</p>}{issue&&<p role="alert">{issue}</p>}{loadError&&<button type="button" className="mt-1 underline" onClick={reload}>Try again</button>}</>;
   const cards=<section aria-label={conflict?"Conflicting time entries":"Unsaved time entry"} data-entry-conflict-group className={`overflow-hidden rounded-xl border ${conflict?"border-amber-500/40":"border-border"} bg-card`}>
     {conflict&&<div className="border-b border-amber-500/15 px-4 py-3 text-xs">{heading}</div>}
     <div className="divide-y divide-amber-500/15">{candidates.map(candidate=><div key={candidate.key} className="conflict-entry" data-conflict-candidate={candidate.key}>
       <PendingTimerRow value={candidate.value} projects={projects} tags={tags} timeZone={timeZone} label={candidate.label} showSeconds={showSeconds}/>
-      {!choosing&&<div className="flex justify-end px-3 pb-2" data-desktop-recovery-actions><ConflictChoice onDiscard={candidate.row?onDiscard:undefined} grouped conflict={conflict} busy={choosing||busy} disabled={disabled||!!candidate.row&&!candidate.row.value} onChoose={()=>void select(candidate.row,candidate.key)}/></div>}
+      {!choosing&&(!handoff||candidate.row)&&<div className="flex justify-end px-3 pb-2" data-desktop-recovery-actions><ConflictChoice onDiscard={candidate.row?onDiscard:undefined} grouped conflict={conflict} busy={choosing||busy} disabled={disabled||!!candidate.row&&!candidate.row.value} onChoose={()=>void select(candidate.row,candidate.key)}/></div>}
     </div>)}</div>
-    {(!snapshot||issue||missing)&&<div className="border-t px-4 py-3 text-sm text-muted-foreground">{notice}</div>}
+    {(handoff||!snapshot||issue||missing)&&<div className="border-t px-4 py-3 text-sm text-muted-foreground">{notice}</div>}
   </section>;
   if(!table)return cards;
   return <>
@@ -140,8 +142,8 @@ export function EntryConflictGroup({rows,competingStarts,comparisonKey,projects,
       <TableRow data-conflict-group-heading data-conflict-edge="first" className="conflict-entry hidden md:table-row bg-amber-500/5 hover:bg-amber-500/5"><TableCell colSpan={9} className="px-4 py-2 text-xs">{heading}</TableCell></TableRow>
     </>}
     {candidates.map((candidate,index)=><PendingTimerTableRow key={candidate.key} protectionId={candidate.row?.id} value={candidate.value} projects={projects} tags={tags} timeZone={timeZone} fullscreen={fullscreen} label={candidate.label} busy={false} conflict={conflict} grouped showSeconds={showSeconds} edge={conflict&&index===candidates.length-1?"last":undefined}
-      onDiscard={candidate.row?onDiscard:undefined} onUse={choosing?undefined:()=>{if(!disabled)void select(candidate.row,candidate.key);}} choiceDisabled={disabled||!!candidate.row&&!candidate.row.value}/>) }
+      onDiscard={candidate.row?onDiscard:undefined} onUse={choosing||(handoff&&!candidate.row)?undefined:()=>{if(!disabled)void select(candidate.row,candidate.key);}} choiceDisabled={disabled||!!candidate.row&&!candidate.row.value}/>) }
     {conflict&&<TableRow aria-hidden className="hidden md:table-row border-0 hover:bg-transparent"><TableCell colSpan={9} className="h-3 p-0"/></TableRow>}
-    {(!snapshot||issue||missing)&&<TableRow className="hidden md:table-row"><TableCell colSpan={9} className="whitespace-normal px-4 py-2 text-sm text-muted-foreground">{notice}</TableCell></TableRow>}
+    {(handoff||!snapshot||issue||missing)&&<TableRow className="hidden md:table-row"><TableCell colSpan={9} className="whitespace-normal px-4 py-2 text-sm text-muted-foreground">{notice}</TableCell></TableRow>}
   </>;
 }
