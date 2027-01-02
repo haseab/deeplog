@@ -1,3 +1,4 @@
+import { comparableFields, differences, type Comparison } from "./shared-comparison";
 import { browserTrackingBackend } from "./tracking-backend";
 import { undoWindow } from "./undo-window";
 import { entryMutations } from "./entry-mutations";
@@ -88,6 +89,11 @@ function publishPair() {
 }
 export function setPair(value: Pair | null) {
   generation++;
+  if (current?.pair !== value?.pair || value?.reauthenticate) comparisons.clear();
+  else if (value && comparisons.size) {
+    const live = new Set(sharedReviews(value).filter(item => canCompare(value,item)).map(item => item.operation));
+    for (const op of comparisons.keys()) if (!live.has(op)) comparisons.delete(op);
+  }
   current = value;
   for (const change of pendingLinks.values()) {
     if (!value?.connected || change.pair !== value.pair) change.cancel();
@@ -390,5 +396,54 @@ export async function mirrorSavedEntries(pair: Pair, url: string, response: Resp
       ...(fields.includes("project") && { matchProject:true }),
       ...(fields.includes("tags") && { matchTags:true }),
     });
+  }
+}
+
+// Keep comparisons in memory only, outside persisted pair status and entry caches.
+const comparisons = new Map<string, Comparison | null>();
+export const comparisonFor = (item: SharedReview) => comparisons.get(item.operation);
+export function canCompare(pair: Pair, item: SharedReview) {
+  return pair.entries.includes(item.source) && !pair.versions?.[item.source]?.link &&
+    comparableFields(item).length > 0;
+}
+export function compareCopies(pair: Pair, item: SharedReview) {
+  return pairRequest<Comparison>("compare", { pair: pair.pair, source: item.source });
+}
+
+let checking: { pair: string; work: Promise<void> } | undefined;
+export function reconcileReviews(pair: Pair) {
+  if (checking?.pair === pair.pair) return checking.work;
+  const work = checkReviews(pair).finally(() => {
+    if (checking?.work === work) checking = undefined;
+  });
+  checking = { pair: pair.pair, work };
+  return work;
+}
+
+async function checkReviews(pair: Pair) {
+  if (current !== pair || pair.reauthenticate || document.hidden) return;
+  const reviews = sharedReviews(pair);
+  for (const item of reviews) {
+    if (current?.pair !== pair.pair || current.reauthenticate || document.hidden) return;
+    if (!canCompare(current,item) || writes.has(pair.pair + ":" + item.source)) continue;
+    // A save can still be awaiting a response in another tab.
+    if (Date.now() - Date.parse(item.started) < 60000) continue;
+    const stillPending = () => current?.pair === pair.pair && !current.reauthenticate &&
+      canCompare(current,item) && !writes.has(pair.pair + ":" + item.source) &&
+      sharedReviews(current).some(review => review.operation === item.operation);
+    try {
+      const result = await compareCopies(pair,item);
+      if (!stillPending()) continue;
+      if (!differences(item,result).length) {
+        await acknowledgeReview(pair,item);
+        comparisons.delete(item.operation);
+        continue;
+      }
+      comparisons.set(item.operation,result);
+    } catch {
+      if (!stillPending()) continue;
+      comparisons.set(item.operation,null);
+    }
+    if (current?.pair === pair.pair) setPair({...current});
   }
 }

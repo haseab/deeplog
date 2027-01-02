@@ -16,7 +16,7 @@ import {
   WifiOff,
 } from "lucide-react";
 import React from "react";
-import { readPair, setPair, sharedReviews, subscribePair } from "@/lib/together";
+import { canCompare, comparisonFor, readPair, setPair, sharedReviews, subscribePair } from "@/lib/together";
 import { browserTrackingBackend } from "@/lib/tracking-backend";
 import { offlineWriteCount, subscribeOfflineWrites } from "@/lib/offline-writes";
 import { TrackingFreshnessContext, SyncActivityContext, SyncActivityActionContext } from "@/contexts/sync-activity-context";
@@ -49,7 +49,7 @@ export function SyncStatusBadge({
 }: SyncStatusBadgeProps) {
   const pair = React.useSyncExternalStore(subscribePair, readPair, () => null);
   const expired = pair?.connected && (pair.reauthenticate || (status === "session_expired" && browserTrackingBackend() === "toggl"));
-  const review = pair?.connected && sharedReviews(pair).length > 0;
+  const review = pair?.connected && sharedReviews(pair).some(item => canCompare(pair, item) && comparisonFor(item));
   const freshness = React.useContext(TrackingFreshnessContext);
   const activity = React.useContext(SyncActivityContext);
   const activityAction = React.useContext(SyncActivityActionContext);

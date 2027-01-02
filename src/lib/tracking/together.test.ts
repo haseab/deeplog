@@ -416,3 +416,26 @@ it("uses only the verified stop for the atomic native switch",async()=>{
     p_args:{pair:save.pair,source:save.source,operation:change.operation,patch:{stop:entry.stop}},
   }));
 });
+
+const compare = {action:"compare", pair:"test", source:21};
+const lookup = {guest:33, user:9, workspace:17, entry, versions:{}};
+it.each([true,false])("compares only the linked copies with owner=%s", async owner => {
+  fixture.owner = owner;
+  fixture.rpc.mockImplementation(async name => ({data:name === "tracking_pair_compare" ? lookup : {token:"fixture"}}));
+  fixture.external.mockResolvedValueOnce(Response.json({...row,id:33,description:"Other"}));
+  const result = await call({...compare, source:owner ? 21 : 33, target:888});
+  const other = {...entry,description:"Other"};
+  expect(await result.json()).toEqual({mine:owner ? entry : other,theirs:owner ? other : entry,versions:{}});
+  expect(fixture.external).toHaveBeenCalledOnce();
+  expect(fixture.external.mock.calls[0][0]).toMatch(/me\/time_entries\/33$/);
+  expect(fixture.external.mock.calls[0][1].method).toBeUndefined();
+});
+it("withholds both copies if unlinked during the read or in a different workspace", async () => {
+  fixture.rpc.mockResolvedValueOnce({data:lookup}).mockResolvedValueOnce({data:{token:"fixture"}})
+    .mockResolvedValueOnce({data:null});
+  fixture.external.mockResolvedValueOnce(Response.json({...row,id:33}));
+  expect((await call(compare)).ok).toBe(false);
+  fixture.rpc.mockImplementation(async name => ({data:name === "tracking_pair_compare" ? lookup : {token:"fixture"}}));
+  fixture.external.mockResolvedValueOnce(Response.json({...row,id:33,workspace_id:18}));
+  expect((await call(compare)).ok).toBe(false);
+});
