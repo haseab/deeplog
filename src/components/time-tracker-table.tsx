@@ -9589,7 +9589,7 @@ function OwnerController({
           </div>
         ) : searchMode && !appliedSearch ? null : (
           <TimelineCard isFullscreen={isFullscreen} isTransitioning={isTransitioning}>
-            <PendingTimerVersions onApply={previewTimerRecovery} sync={deviceProtections} liveIds={displayStatuses} loadedEntries={decryptedEntries} projects={projects} tags={availableTags} timeZone={timeZone} onRestored={(id) => { releaseDeviceProtection(id); void fetchData(false); }}>
+            <PendingTimerVersions onApply={previewTimerRecovery} sync={deviceProtections} liveIds={displayStatuses} loadedEntries={mobileTimer.isMobile && mobileCurrent && !decryptedEntries.some(entry => entry.id === mobileCurrent?.id) ? [...decryptedEntries, mobileCurrent] : decryptedEntries} projects={projects} tags={availableTags} timeZone={timeZone} onRestored={(id) => { releaseDeviceProtection(id); void fetchData(false); }}>
             {(renderLocal,recoveryVersions,hiddenRecoveryEntries) => <TimelineGrid isFullscreen={isFullscreen} selectedRows={selectedRows}
               decryptedEntriesLength={decryptedEntries.length} setSelectedRows={setSelectedRows}
               lastSelectionDirectionRef={lastSelectionDirectionRef}>

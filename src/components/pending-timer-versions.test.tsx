@@ -627,3 +627,21 @@ it("keeps the duplicate warning for an uncertain older Toggl creation",async()=>
  expect(document.body.textContent).toContain("Create another timer");
  expect(writes()).toHaveLength(0);
 });
+
+it("previews eleven completed minutes before the current read and corrects the interval before enabling save",async()=>{
+ const row=draft({...current,id:-41},null);
+ const sync={...state(),device:row.device,versions:[row]};
+ const live={...current,start:"2026-01-01T10:11:00Z",stop:"",tags:[],project_name:"Example",project_color:"#123456"};
+ let finish!:(response:Response)=>void;
+ api.mockReturnValue(new Promise<Response>(resolve=>{finish=resolve;}));
+ await act(async()=>root.render(<PendingTimerVersions sync={sync} liveIds={new Map()} loadedEntries={[live]} onRestored={()=>{}}>
+   {renderRow=><table><tbody>{renderRow(row,{fullscreen:false})}</tbody></table>}
+ </PendingTimerVersions>));
+ expect(node.querySelector("[data-mobile-pending-timer-row]")?.textContent).toContain("0:11:00");
+ expect(desktop()[0].textContent).toContain("0:11:00");
+ expect(desktop()[0].querySelector("button")?.disabled).toBe(true);
+ await act(async()=>finish(Response.json({entry:{...current,start:"2026-01-01T10:12:00Z"}})));
+ expect(desktop()[0].textContent).toContain("0:12:00");
+ expect(desktop()[0].querySelector("button")?.disabled).toBe(false);
+ expect(writes()).toHaveLength(0);
+});

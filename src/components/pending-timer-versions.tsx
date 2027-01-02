@@ -268,7 +268,14 @@ export function PendingTimerVersions({sync,liveIds,onRestored,projects=[],tags=[
     const states=peers.map(peer=>rowStates.get(peer.id));
     const cached=peers.map(peer=>comparisonCache.current.get(`${namespace}:${peer.entryId}`));
     const initialSnapshot=cached.every(value=>value!==undefined)?{missingIds:cached.flatMap((value,index)=>value?.missing?[peers[index].entryId]:[]),saved:[...new Map(cached.flatMap(value=>value?.saved?[[value.saved.id,value.saved] as const]:[])).values()],current:cached.find(value=>value?.current)?.current??null}:null;
-    return <EntryConflictGroup key={peers.map(peer=>peer.id).join(":")} rows={peers} projects={projects} tags={tags} timeZone={timeZone} table={!!layout} fullscreen={layout?.fullscreen}
+    // Local data may preview the interval, but only the verified snapshot
+    // can authorize a choice. Exclude the stale row from current candidates.
+    const live = loadedEntries.filter(entry => entry.id > 0 && !entry.stop && entry.id !== row.entryId);
+    const prior = loadedEntries.find(entry => entry.id === row.entryId && entry.id > 0);
+    const preview = peers.length === 1 && !competingStarts && live.length === 1
+      ? timerHandoff(row, { current: entryVersion(live[0]), saved: prior ? [entryVersion(prior)] : [] })
+      : null;
+    return <EntryConflictGroup preview={preview} key={peers.map(peer=>peer.id).join(":")} rows={peers} projects={projects} tags={tags} timeZone={timeZone} table={!!layout} fullscreen={layout?.fullscreen}
       competingStarts={competingStarts}
       comparisonKey={peers.some(peer=>peer.value?.stop===null || peer.base?.stop===null)
         ? JSON.stringify([currentEntry?.id,currentEntry?.start]) : ""}
