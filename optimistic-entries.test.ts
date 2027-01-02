@@ -3,6 +3,8 @@ import * as React from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { useOptimisticEntries } from "./src/hooks/use-optimistic-entries";
+import { reconcileSplit } from "./src/lib/reconcile-split";
+import type { TimeEntry } from "./src/types";
 
 it("chains combine and time edits against the latest rows before a render", async () => {
   type Entry = { id: number; start: number; stop: number; description: string };
@@ -70,4 +72,33 @@ it("a failed split rollback preserves a newer entry and newer edits through the 
       expect(state[2].current).toEqual([{id:41,start:0,stop:10,description:"newer description"},{id:-2,start:10,stop:20,description:"new entry"}]);
     });
   } finally {await React.act(async()=>root.unmount());vi.unstubAllGlobals();}
+});
+
+const saved: TimeEntry = {
+  id: 12, description: "", project_id: null, project_name: "", project_color: "",
+  start: "2025-01-01T10:00:00Z", stop: "2025-01-01T10:06:00Z", duration: 360,
+  tags: [], tag_ids: [],
+};
+const preview = { ...saved, id: -1, tempId: -1, description: "draft" };
+const source = { ...saved, id: 11, start: "2025-01-01T09:54:00Z", stop: saved.start };
+
+it("keeps one edited extension when refresh beats the negative split response", () => {
+  const refreshed = [saved, preview, source];
+  const rows = reconcileSplit(refreshed, preview.id, saved, source.id);
+  expect(rows).toEqual([{ ...preview, id: saved.id, syncStatus: "syncing" }, source]);
+  expect(reconcileSplit(rows, preview.id, saved, source.id)).toEqual(rows);
+});
+
+it("keeps a refreshed child if the preview has already gone", () => {
+  expect(reconcileSplit([saved, source], preview.id, saved, source.id)).toEqual([saved, source]);
+});
+
+it("confirms a normal split without losing newer source edits or an unrelated equal-time row", () => {
+  const other = { ...saved, id: 13 };
+  const updated = { ...source, revision: "2" };
+  const edited = { ...source, description: "newer" };
+  const rows = reconcileSplit([preview, other, saved, edited], preview.id, saved, source.id, updated);
+  expect(rows).toEqual([
+    { ...preview, id: saved.id, syncStatus: "syncing" }, other, { ...updated, ...edited },
+  ]);
 });
