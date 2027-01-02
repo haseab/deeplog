@@ -1,13 +1,11 @@
 "use client";
+import { mobileQuery, onMobileResume, trackerVisible } from "@/lib/mobile-resume";
 import * as React from "react";
 import { trackerCacheScope, readTrackerCache, writeTrackerCache } from "@/lib/local-tracker-cache";
 import { apiFetch } from "@/lib/api-fetch";
 import { isRunningTimeEntry } from "@/lib/time-entry-state";
 import type { TimeEntry, Project, Tag } from "@/types";
-const mobileQuery = "(max-width: 767px)";
-export function isMobileTrackingLayout() {
-  return typeof window !== "undefined" && window.matchMedia?.(mobileQuery)?.matches === true;
-}
+export { isMobileTrackingLayout } from "@/lib/mobile-resume";
 
 type Current = {
   id: number;
@@ -63,7 +61,7 @@ export function useMobileCurrentEntry(
         disposed ||
         inflight ||
         !media.matches ||
-        document.visibilityState === "hidden"
+        !trackerVisible()
       )
         return;
       inflight = true;
@@ -120,9 +118,10 @@ export function useMobileCurrentEntry(
     };
     window.addEventListener("deeplog-tracking-current", changed);
     media.addEventListener("change", refresh);
-    window.addEventListener("focus", refresh);
-    window.addEventListener("online", refresh);
-    document.addEventListener("visibilitychange", refresh);
+    const stopResume = onMobileResume(() => {
+      if (inflight) return "defer";
+      refresh();
+    });
     const timer = native ? undefined : setInterval(refresh, 30000);
     refresh();
     return () => {
@@ -131,9 +130,7 @@ export function useMobileCurrentEntry(
       clearInterval(timer);
       window.removeEventListener("deeplog-tracking-current", changed);
       media.removeEventListener("change", refresh);
-      window.removeEventListener("focus", refresh);
-      window.removeEventListener("online", refresh);
-      document.removeEventListener("visibilitychange", refresh);
+      stopResume();
     };
   }, [generation, account, attempt, native]);
   const localRunning = entries.find(isRunningTimeEntry);

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import * as React from "react";
+import { configureDeepLogFrontend } from "./src/lib/frontend-runtime";
 import { IDBFactory } from "fake-indexeddb";
 import { trackerCacheScope, writeTrackerCache } from "./src/lib/local-tracker-cache";
 import { createRoot } from "react-dom/client";
@@ -146,4 +147,60 @@ it("does not let a delayed timer poll regress a newer change-feed revision", asy
   await React.act(async () => window.dispatchEvent(new CustomEvent("deeplog-tracking-current", { detail: { generation: 0, revision: "3", entry: { ...remote, id: 42 } } })));
   await React.act(async () => resolve(Response.json({ entry: remote, revision: "2" })));
   expect(host.querySelector("[data-current]")?.getAttribute("data-current")).toBe("42");
+});
+
+it.each([false, true])("refreshes the timer on each mobile return (native=%s)", async native => {
+  vi.useFakeTimers();
+  let visible = true;
+  let changed: (() => void) | undefined;
+  configureDeepLogFrontend({
+    isTrackingVisible: () => visible,
+    subscribeTrackingVisibility: listener => {
+      changed = listener;
+      return () => { changed = undefined; };
+    },
+  });
+  try {
+    request.mockImplementation(() => Promise.resolve(Response.json({ entry: remote })));
+    await React.act(async () => root.render(<Harness native={native} />));
+    expect(request).toHaveBeenCalledTimes(1);
+    visible = false;
+    changed?.();
+    window.dispatchEvent(new Event("focus"));
+    await React.act(async () => vi.advanceTimersByTimeAsync(100));
+    expect(request).toHaveBeenCalledTimes(1);
+    visible = true;
+    changed?.();
+    window.dispatchEvent(new Event("focus"));
+    document.dispatchEvent(new Event("visibilitychange"));
+    await React.act(async () => vi.advanceTimersByTimeAsync(100));
+    expect(request).toHaveBeenCalledTimes(2);
+    request.mockResolvedValueOnce(Response.json({ entry: null }));
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    await React.act(async () => vi.advanceTimersByTimeAsync(100));
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(host.querySelector("[data-current]")?.getAttribute("data-current")).toBe("none");
+  } finally {
+    configureDeepLogFrontend({});
+    vi.useRealTimers();
+  }
+});
+
+it("checks again after a pre-resume timer request settles", async () => {
+  vi.useFakeTimers();
+  try {
+    let finish!: (response: Response) => void;
+    request.mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce(Response.json({ entry: remote }));
+    await React.act(async () => root.render(<Harness />));
+    window.dispatchEvent(new Event("focus"));
+    await React.act(async () => vi.advanceTimersByTimeAsync(100));
+    expect(request).toHaveBeenCalledTimes(1);
+    await React.act(async () => finish(Response.json({ entry: null })));
+    await React.act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(host.querySelector("[data-current]")?.getAttribute("data-current")).toBe("41");
+  } finally {
+    vi.useRealTimers();
+  }
 });

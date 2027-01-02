@@ -99,11 +99,16 @@ export function useTrackingChanges(options: {
       if (!active()) { disconnect(); controller?.abort(); schedule(1000); return; }
       requestCheck(0);
     };
+    const restore = (event: PageTransitionEvent) => {
+      if (event.persisted) wake();
+    };
+    window.addEventListener("pageshow", restore);
     window.addEventListener("focus", wake); window.addEventListener("online", wake); window.addEventListener("offline", wake);
     document.addEventListener("visibilitychange", wake); window.addEventListener("deeplog-tracking-saved", wake);
     const stopVisibility = deepLogFrontendHost().subscribeTrackingVisibility?.(wake);
     schedule(0);
     return () => {
+      window.removeEventListener("pageshow", restore);
       stopVisibility?.();
       disposed = true; clearTimeout(timer); controller?.abort(); disconnect();
       window.removeEventListener("focus", wake); window.removeEventListener("online", wake); window.removeEventListener("offline", wake);

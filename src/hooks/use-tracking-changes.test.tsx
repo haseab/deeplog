@@ -71,3 +71,14 @@ it("uses five-second revision recovery during a push outage, backing off failed 
   mock.request.mockRejectedValueOnce(Error("Offline transport"));await tick(1);expect(host.textContent).toBe("error");
   await tick(4999);expect(mock.request).toHaveBeenCalledOnce();await tick(1);expect(mock.request).toHaveBeenCalledTimes(2);
 });
+
+it("checks for changes on a cached page restore without waiting for polling", async () => {
+  await launch();
+  mock.request.mockClear();
+  mock.request.mockResolvedValueOnce(Response.json({ revision: "2" }))
+    .mockResolvedValueOnce(Response.json(delta("2")));
+  window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+  await tick();
+  expect(mock.request).toHaveBeenCalledTimes(2);
+  expect(apply).toHaveBeenCalledWith(delta("2"));
+});
