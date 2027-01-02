@@ -3,6 +3,7 @@ import { auditTimer } from "@/lib/timer-audit";
 import { useTrackerFocusGuards } from "@/lib/embedded-focus-guards";
 import { openPendant } from "@/lib/frontend-runtime";
 import { TRACKING_PUSH_ENABLED } from "@/lib/cross-device-sync";
+import { onMobileResume } from "@/lib/mobile-resume";
 import { useTrackingChanges } from "@/hooks/use-tracking-changes";
 import { mergeTrackingChanges, type TrackingChanges } from "@/lib/tracking-changes";
 import {useTrackerPerformance,useTrackerRender} from "@/lib/tracker-performance";
@@ -6421,7 +6422,8 @@ function OwnerController({
     async (
       showLoadingState = true,
       resetData = true,
-      rangeChanged = false
+      rangeChanged = false,
+      mobileResume = false
     ) => {
       if (resetData && bulkStoreRef.current?.hasUnsettled()) { if (showLoadingState) toast.info("Finish or undo pending bulk edits before reloading."); return; }
       if (specialMode) {
@@ -6439,7 +6441,7 @@ function OwnerController({
       // BUT: allow Load More calls (resetData=false) to always go through
       const now = Date.now();
       if (
-        now - lastFetchTimeRef.current < FETCH_DEBOUNCE_DELAY &&
+        !mobileResume && now - lastFetchTimeRef.current < FETCH_DEBOUNCE_DELAY &&
         !showLoadingState &&
         resetData // Only debounce background refreshes, not pagination
       ) {
@@ -6987,6 +6989,8 @@ function OwnerController({
         .map(row => row.id + ":" + row.version).sort().join(",")
     : "";
   const refreshedRemoteRevision = React.useRef("");
+  const resumeTimeline = React.useRef<() => void | "defer">(() => {});
+  React.useEffect(() => onMobileResume(() => resumeTimeline.current()), []);
   // Refresh data when tab becomes visible or window gains focus (with debouncing)
   React.useEffect(() => {
     // Track if this is the initial mount
@@ -7004,8 +7008,8 @@ function OwnerController({
       }
     }, 2000);
 
-    const debouncedFetch = () => {
-      if (!isMounted || specialMode || nativeTracking) return; // Search membership and centered context stay stable while editing
+    const debouncedFetch = (resume = false): void | "defer" => {
+      if (specialMode || (!resume && (!isMounted || nativeTracking))) return; // Search membership and centered context stay stable while editing
 
       // Check live registrations before rolling the date range as well as
       // fetching. Either can replace rows and discard an open editor's draft.
@@ -7020,7 +7024,7 @@ function OwnerController({
         isActionsMenuOpen ||
         isTimeEditorOpen
       ) {
-        return;
+        return "defer";
       }
 
       if (isRollingDateRange) {
@@ -7033,10 +7037,14 @@ function OwnerController({
         }
       }
 
+      // Native accounts already check revisions on resume.
+      if (nativeTracking) return;
+      if (resume && (activeSyncAbortControllerRef.current || bulkStoreRef.current?.hasUnsettled())) return "defer";
+
       // Don't sync if there's an active toast to prevent accidental data loss
       const toastActive = hasActiveToast();
       if (toastActive) {
-        return;
+        return "defer";
       }
 
       // Don't sync if any entries are currently syncing, pending, or recently synced
@@ -7044,11 +7052,11 @@ function OwnerController({
         (status) => status === "syncing" || status === "pending" || status === "synced"
       );
       if (hasActiveSync || protectedEntryIdsRef.current.size > 0) {
-        return;
+        return "defer";
       }
 
       const now = Date.now();
-      if (now - lastFetchTime < DEBOUNCE_DELAY) {
+      if (!resume && now - lastFetchTime < DEBOUNCE_DELAY) {
         return; // Skip if we fetched recently
       }
       lastFetchTime = now;
@@ -7057,21 +7065,22 @@ function OwnerController({
         refreshedRemoteRevision.current = remoteTogglRevision;
         // Silently refresh every page currently loaded so auto-sync does not
         // collapse the expanded result set back to the first page.
-        void fetchData(false, true);
+        void fetchData(false, true, false, resume);
       }
     };
 
+    resumeTimeline.current = () => debouncedFetch(true);
     const handleVisibilityChange = () => {
       if (document.visibilityState === "visible") {
-        debouncedFetch();
+        if (!isMobileTrackingLayout()) debouncedFetch();
       }
     };
 
     const handleFocus = () => {
-      debouncedFetch();
+      if (!isMobileTrackingLayout()) debouncedFetch();
     };
 
-    const handleOnline = () => { isMounted = true; lastFetchTime = 0; debouncedFetch(); };
+    const handleOnline = () => { isMounted = true; lastFetchTime = 0; if (!isMobileTrackingLayout()) debouncedFetch(); };
     document.addEventListener("visibilitychange", handleVisibilityChange);
     window.addEventListener("focus", handleFocus);
     window.addEventListener("online", handleOnline);
