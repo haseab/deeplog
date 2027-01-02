@@ -12,7 +12,7 @@ it.each(["keyboard", "buttons"])("previews both snaps via %s until Escape or sub
   document.body.append(host);
   const root = createRoot(host);
   const onSave = vi.fn();
-  const times = { startTime: "2026-01-01T23:55:00Z", endTime: "2026-01-01T23:59:00Z" };
+  const times = { startTime: "2026-01-01T23:55:00Z", endTime: "2026-01-01T23:59:00.250Z" };
   const time = () => host.querySelector('[data-testid="time"]')?.textContent;
   const conflicts = () => Array.from(host.querySelectorAll("[data-boundary]"),
     marker => marker.closest("button")?.dataset.testid);
@@ -37,16 +37,16 @@ it.each(["keyboard", "buttons"])("previews both snaps via %s until Escape or sub
       <TimelineDraftProvider>
         <TimeDraftProvider rowKey={3} previousKey={2}>
           <TimeEditor data-testid="next" timeZone="UTC" prevEntryEnd={times.endTime}
-            startTime="2026-01-02T00:01:00Z" endTime="2026-01-02T00:10:00Z" />
+            startTime="2026-01-02T00:01:00.125Z" endTime="2026-01-02T00:10:00Z" />
         </TimeDraftProvider>
         <TimeDraftProvider rowKey={2} previousKey={1} nextKey={3}>
           <TimeEditor {...times} data-testid="time" timeZone="UTC" onSave={onSave}
-            prevEntryEnd="2026-01-01T23:56:30Z" nextEntryStart="2026-01-02T00:01:00Z" />
+            prevEntryEnd="2026-01-01T23:56:30.125Z" nextEntryStart="2026-01-02T00:01:00.125Z" />
           <DurationEditor {...times} data-testid="duration" duration={240} />
         </TimeDraftProvider>
         <TimeDraftProvider rowKey={1} nextKey={2}>
           <TimeEditor data-testid="previous" timeZone="UTC" nextEntryStart={times.startTime}
-            startTime="2026-01-01T23:50:00Z" endTime="2026-01-01T23:56:30Z" />
+            startTime="2026-01-01T23:50:00Z" endTime="2026-01-01T23:56:30.125Z" />
         </TimeDraftProvider>
       </TimelineDraftProvider>
     ));
@@ -71,7 +71,7 @@ it.each(["keyboard", "buttons"])("previews both snaps via %s until Escape or sub
     expect(duration()).toBe("00:02:30");
     expect(onSave).not.toHaveBeenCalled();
     await key("Enter");
-    expect(onSave).toHaveBeenCalledExactlyOnceWith("2026-01-01T23:56:30.000Z", "2026-01-01T23:59:00.000Z");
+    expect(onSave).toHaveBeenCalledExactlyOnceWith("2026-01-01T23:56:30.125Z", "2026-01-01T23:59:00.250Z");
   } finally {
     await React.act(async () => root.unmount());
     host.remove();

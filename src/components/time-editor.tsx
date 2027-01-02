@@ -73,6 +73,8 @@ export function TimeEditor({
   const [endTimeMinutes, setEndTimeMinutes] = React.useState("");
   const [endTimeSeconds, setEndTimeSeconds] = React.useState("");
   const [error, setError] = React.useState("");
+  const [exactStart, setExactStart] = React.useState(startTime);
+  const [exactEnd, setExactEnd] = React.useState(endTime);
   const [startDisambiguation, setStartDisambiguation] = React.useState<WallTimeDisambiguation | null>(null);
   const [endDisambiguation, setEndDisambiguation] = React.useState<WallTimeDisambiguation | null>(null);
   const [startIsAmbiguous, setStartIsAmbiguous] = React.useState(false);
@@ -106,6 +108,8 @@ export function TimeEditor({
   // Initialize values before the popover selects the hours field.
   React.useLayoutEffect(() => {
     if (isOpen) {
+      setExactStart(startTime);
+      setExactEnd(endTime);
       const start = getZonedParts(startTime, timeZone);
       setStartDateValue(formatDateInTimeZone(startTime, timeZone));
       setStartTimeHours(start.hour.toString().padStart(2, "0"));
@@ -205,17 +209,15 @@ export function TimeEditor({
       if (reportErrors) setError(`That ${kind} time does not exist in ${timeZone} because of a daylight-saving transition.`);
       return null;
     }
-    if (candidates.length === 1) {
-      if (reportErrors) setAmbiguous(false);
-      return candidates[0];
-    }
-
-    if (reportErrors) setAmbiguous(true);
-    const originalMs = originalTime ? new Date(originalTime).getTime() : NaN;
-    const originalCandidate = candidates.find((candidate) => candidate.getTime() === originalMs);
-    if (originalCandidate && !disambiguation) return originalCandidate;
-    if (disambiguation === "earlier") return candidates[0];
-    if (disambiguation === "later") return candidates[candidates.length - 1];
+    if (reportErrors) setAmbiguous(candidates.length > 1);
+    // Inputs expose whole seconds. Keep the exact original or snapped
+    // boundary when its displayed second and DST occurrence still match.
+    const exact = originalTime ? Date.parse(originalTime) : NaN;
+    const match = candidates.find(candidate => candidate.getTime() === Math.floor(exact / 1000) * 1000);
+    const selected = candidates.length === 1 || disambiguation === "earlier"
+      ? candidates[0]
+      : disambiguation === "later" ? candidates[candidates.length - 1] : match;
+    if (selected) return selected === match ? new Date(exact) : selected;
 
     if (reportErrors) setError(`That ${kind} time occurs twice in ${timeZone}. Choose the first or second occurrence.`);
     return null;
@@ -228,7 +230,7 @@ export function TimeEditor({
       startTimeMinutes,
       startTimeSeconds,
       "start",
-      startTime,
+      exactStart,
       startDisambiguation,
       reportErrors
     );
@@ -246,7 +248,7 @@ export function TimeEditor({
         endTimeMinutes,
         endTimeSeconds,
         "end",
-        endTime,
+        exactEnd,
         endDisambiguation,
         reportErrors
       );
@@ -367,6 +369,8 @@ export function TimeEditor({
   const snapStartToPrevEnd = () => {
     if (!prevEntryEnd) return;
 
+    setExactStart(prevEntryEnd);
+    setStartDisambiguation(null);
     const prevEnd = getZonedParts(prevEntryEnd, timeZone);
     setStartDateValue(formatDateInTimeZone(prevEntryEnd, timeZone));
     setStartTimeHours(prevEnd.hour.toString().padStart(2, "0"));
@@ -378,6 +382,8 @@ export function TimeEditor({
   const snapEndToNextStart = () => {
     if (!nextEntryStart) return;
 
+    setExactEnd(nextEntryStart);
+    setEndDisambiguation(null);
     const nextStart = getZonedParts(nextEntryStart, timeZone);
     setEndDateValue(formatDateInTimeZone(nextEntryStart, timeZone));
     setEndTimeHours(nextStart.hour.toString().padStart(2, "0"));

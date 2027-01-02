@@ -6,6 +6,7 @@ const mock = vi.hoisted(() => ({ request: vi.fn(), subscribe: vi.fn(), close: vi
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: mock.request }));
 vi.mock("@/lib/sync-diagnostics", () => ({ recordSyncDiagnostic: vi.fn() }));
 vi.mock("@/lib/tracking-notifications", () => ({ subscribeTrackingNotifications: mock.subscribe }));
+import { baseline, observeEntries, runningBaseline, selectBaselineAccount } from "@/lib/device-sync/local";
 import { useTrackingChanges } from "./use-tracking-changes";
 const generation = { current: 0 }, revision = { current: "1" as string | null };
 let root: ReturnType<typeof createRoot>, host: HTMLDivElement;
@@ -51,7 +52,10 @@ it("fetches changed entries after a missed notification on return to the app",as
 it("discards a delta overtaken by a local mutation without advancing its cursor",async()=>{
   await launch();let resolve!:(value:Response)=>void;mock.request.mockReturnValueOnce(new Promise<Response>(done=>resolve=done));
   await notify({revision:"2"});await tick(100);generation.current++;
-  await React.act(async()=>resolve(Response.json(delta("2"))));
+  await React.act(async()=>resolve(Response.json({
+    ...delta("2"), timeEntries: [{ id: 73, start: "2026-01-01T09:00:00Z", stop: "2026-01-01T10:00:00Z" }],
+  })));
+  expect(baseline(73)).toBeNull();
   expect(apply).not.toHaveBeenCalled();expect(revision.current).toBe("1");
 });
 it("does not regress a cursor advanced by a manual refresh",async()=>{
@@ -81,4 +85,26 @@ it("checks for changes on a cached page restore without waiting for polling", as
   await tick();
   expect(mock.request).toHaveBeenCalledTimes(2);
   expect(apply).toHaveBeenCalledWith(delta("2"));
+});
+
+it("uses the stopped time from a live switch for the next edit", async () => {
+  selectBaselineAccount("example-account");
+  const first = { id: 41, start: "2026-01-01T10:00:00.125Z", stop: null, duration: -1 };
+  const boundary = "2026-01-01T11:00:00.375Z";
+  const current = { ...first, id: 42, start: boundary };
+  try {
+    observeEntries([first]);
+    await launch();
+    mock.request.mockResolvedValueOnce(Response.json({
+      ...delta("2"), current,
+      timeEntries: [current, { ...first, stop: boundary, duration: 3600 }],
+    }));
+    await notify({ revision: "2" });
+    await tick(100);
+    expect(apply).toHaveBeenCalledOnce();
+    expect(baseline(first.id)?.stop).toBe(boundary);
+    expect(runningBaseline()?.id).toBe(current.id);
+  } finally {
+    selectBaselineAccount("");
+  }
 });

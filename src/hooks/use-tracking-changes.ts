@@ -1,5 +1,6 @@
 "use client";
 import * as React from "react";
+import { baselineReadVersion, observeCurrent, observeEntries } from "@/lib/device-sync/local";
 import { apiFetch } from "@/lib/api-fetch";
 import { deepLogFrontendHost } from "@/lib/frontend-runtime";
 import { subscribeTrackingNotifications } from "@/lib/tracking-notifications";
@@ -73,6 +74,7 @@ export function useTrackingChanges(options: {
         let more = after === null || remote !== after;
         for (let batch = 0; more && batch < 10; batch++) {
           const params = new URLSearchParams({ from_date: options.from!, to_date: options.to!, timezone: options.timeZone, ...(after !== null ? { after } : {}) });
+          const readVersion = baselineReadVersion();
           const response = await apiFetch(`/api/tracking/changes?${params}`, { cache: "no-store", signal });
           if (!response.ok) throw Error("Changes unavailable");
           const data: TrackingChanges = await response.json();
@@ -81,6 +83,10 @@ export function useTrackingChanges(options: {
           if (data.reset) { latest.current.revision.current = null; latest.current.reset(); dirty = true; return; }
           if (after !== null && BigInt(data.revision) < BigInt(after)) throw Error("Out of order changes");
           if (data.hasMoreChanges && data.revision === after) throw Error("Non-advancing changes");
+          // Live updates bypass the /time-entries read path. Advance the saved
+          // comparison times only for accepted batches, never pending drafts.
+          observeEntries(data.timeEntries, readVersion);
+          if (!data.hasMoreChanges) observeCurrent(data.current, readVersion);
           latest.current.apply(data);
           latest.current.revision.current = data.revision; after = data.revision;
           more = data.hasMoreChanges;
